@@ -1,0 +1,764 @@
+const crypto = require('crypto');
+const dns = require('dns').promises;
+const http = require('http');
+const https = require('https');
+const net = require('net');
+const db = require('../config/db');
+const { appendFileLog } = require('../utils/logger');
+
+const ORIGINAL_GLOBAL_FETCH = globalThis.fetch;
+
+class WebhookService {
+  constructor() {
+    this.io = null;
+    this.circuitState = new Map();
+    this.inFlightCount = 0;
+    this.metrics = {
+      dispatchedTotal: 0,
+      deliveredTotal: 0,
+      failedTotal: 0,
+      circuitBlockedTotal: 0,
+    };
+  }
+
+  getMetrics() {
+    const now = Date.now();
+    let openCircuits = 0;
+    for (const [k, st] of this.circuitState.entries()) {
+      if (st.openUntil > now) openCircuits += 1;
+      else if (now - (st.lastFailureAt || 0) > 15 * 60_000 && st.consecutiveFailures === 0) {
+        this.circuitState.delete(k);
+      }
+    }
+    return { ...this.metrics, openCircuits, inFlightCount: this.inFlightCount };
+  }
+
+  _getCircuitKey(sessionId, rawUrl) {
+    try {
+      const origin = new URL(rawUrl).origin;
+      return `${sessionId || 'global'}:${origin}`;
+    } catch {
+      return `${sessionId || 'global'}:invalid`;
+    }
+  }
+
+  _isCircuitOpen(key) {
+    const st = this.circuitState.get(key);
+    if (!st) return false;
+    if (st.openUntil && st.openUntil > Date.now()) return true;
+    if (st.openUntil && st.openUntil <= Date.now()) {
+      // Allow half-open single probe after cooldown expires.
+      st.openUntil = 0;
+      st.consecutiveFailures = Math.max(0, Number(process.env.WEBHOOK_CB_THRESHOLD || 5) - 1);
+    }
+    return false;
+  }
+
+  _recordCircuitResult(key, success) {
+    if (!key) return;
+    if (success) {
+      this.circuitState.delete(key);
+      return;
+    }
+    const threshold = Math.max(2, Number(process.env.WEBHOOK_CB_THRESHOLD || 5));
+    const cooldownMs = Math.max(5000, Number(process.env.WEBHOOK_CB_COOLDOWN_MS || 60000));
+    const prev = this.circuitState.get(key) || { consecutiveFailures: 0, openUntil: 0, lastFailureAt: 0 };
+    const nextFailures = prev.consecutiveFailures + 1;
+    const openUntil = nextFailures >= threshold ? Date.now() + cooldownMs : 0;
+    this.circuitState.set(key, {
+      consecutiveFailures: nextFailures,
+      openUntil,
+      lastFailureAt: Date.now(),
+    });
+    if (this.circuitState.size > 500) {
+      this.circuitState.delete(this.circuitState.keys().next().value);
+    }
+  }
+
+  setSocketIO(io) {
+    this.io = io;
+  }
+
+  _normalizeIpv6Hextets(rawIp) {
+    let ip = String(rawIp || '').split('%')[0].toLowerCase();
+    const lastColon = ip.lastIndexOf(':');
+    if (lastColon !== -1 && ip.slice(lastColon + 1).includes('.')) {
+      const ipv4Part = ip.slice(lastColon + 1);
+      if (net.isIPv4(ipv4Part)) {
+        const octets = ipv4Part.split('.').map(Number);
+        const hi = ((octets[0] << 8) | octets[1]).toString(16);
+        const lo = ((octets[2] << 8) | octets[3]).toString(16);
+        ip = `${ip.slice(0, lastColon)}:${hi}:${lo}`;
+      }
+    }
+    const halves = ip.split('::');
+    if (halves.length > 2) return null;
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+    if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+    const full = [...left, ...Array(missing).fill('0'), ...right].map((g) => parseInt(g || '0', 16));
+    if (full.some((n) => !Number.isFinite(n) || n < 0 || n > 0xffff)) return null;
+    return full;
+  }
+
+  _extractMappedIpv4(host) {
+    const clean = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+    if (net.isIPv6(clean)) {
+      const hextets = this._normalizeIpv6Hextets(clean);
+      if (hextets) {
+        const isV4Mapped =
+          hextets[0] === 0 &&
+          hextets[1] === 0 &&
+          hextets[2] === 0 &&
+          hextets[3] === 0 &&
+          hextets[4] === 0 &&
+          (hextets[5] === 0xffff || hextets[5] === 0);
+        // Preserve :: and ::1 as IPv6 rather than extracting 0.0.0.0 / 0.0.0.1 unless high bits exist
+        if (isV4Mapped && (hextets[5] === 0xffff || hextets[6] !== 0 || hextets[7] > 1)) {
+          return `${(hextets[6] >> 8) & 255}.${hextets[6] & 255}.${(hextets[7] >> 8) & 255}.${hextets[7] & 255}`;
+        }
+      }
+    }
+    const dotted = clean.match(/^(?:(?:0+:){5}|::)ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+    return dotted ? dotted[1] : null;
+  }
+
+  isBlockedIpAddress(rawIp, blockPrivate = String(process.env.BLOCK_PRIVATE_WEBHOOKS || '').toLowerCase() === 'true') {
+    const clean = String(rawIp || '').toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+    const ip = this._extractMappedIpv4(clean) || clean;
+    if (!ip) return true;
+
+    if (net.isIPv6(ip)) {
+      const hextets = this._normalizeIpv6Hextets(ip);
+      if (!hextets) return true;
+      const allZeroFirst7 = hextets.slice(0, 7).every((x) => x === 0);
+      // Block :: (unspecified), fe80::/10 (link-local), and fd00:ec2::254 (AWS IPv6 IMDS).
+      if (allZeroFirst7 && hextets[7] === 0) return true;
+      if ((hextets[0] & 0xffc0) === 0xfe80) return true;
+      if (
+        hextets[0] === 0xfd00 &&
+        hextets[1] === 0x0ec2 &&
+        hextets.slice(2, 7).every((x) => x === 0) &&
+        hextets[7] === 0x0254
+      ) {
+        return true;
+      }
+      if (blockPrivate) {
+        if (allZeroFirst7 && hextets[7] === 1) return true; // ::1
+        if ((hextets[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+      }
+      return false;
+    }
+
+    // Always block cloud metadata (169.254.0.0/16, Alibaba 100.100.100.200) and unspecified 0.0.0.0/8.
+    if (ip === '0.0.0.0' || ip.startsWith('0.') || ip.startsWith('169.254.') || ip === '100.100.100.200') {
+      return true;
+    }
+
+    if (blockPrivate) {
+      if (
+        ip.startsWith('127.') ||
+        ip.startsWith('10.') ||
+        ip.startsWith('192.168.') ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
+        /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  isValidHttpUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+
+      const rawHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+      const host = this._extractMappedIpv4(rawHost) || rawHost;
+      const blockPrivate = String(process.env.BLOCK_PRIVATE_WEBHOOKS || '').toLowerCase() === 'true';
+
+      if (
+        !host ||
+        host === 'metadata.google.internal' ||
+        host === 'metadata' ||
+        this.isBlockedIpAddress(host, blockPrivate)
+      ) {
+        return false;
+      }
+
+      if (
+        blockPrivate &&
+        (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local'))
+      ) {
+        return false;
+      }
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async validateResolvedUrl(rawUrl, options = {}) {
+    if (!this.isValidHttpUrl(rawUrl)) {
+      return { ok: false, reason: 'URL tidak valid atau diblokir oleh kebijakan SSRF' };
+    }
+
+    const parsed = new URL(rawUrl);
+    const rawHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const blockPrivate =
+      options.blockPrivate !== undefined
+        ? Boolean(options.blockPrivate)
+        : String(process.env.BLOCK_PRIVATE_WEBHOOKS || '').toLowerCase() === 'true';
+
+    if (net.isIP(rawHost)) {
+      if (this.isBlockedIpAddress(rawHost, blockPrivate)) {
+        return { ok: false, reason: 'Alamat IP tujuan diblokir oleh kebijakan SSRF' };
+      }
+      return { ok: true };
+    }
+
+    const lookupFn = options.lookupFn || dns.lookup;
+    try {
+      const records = await lookupFn(rawHost, { all: true });
+      const list = Array.isArray(records) ? records : records?.address ? [records] : [];
+      if (list.length === 0) {
+        return { ok: false, reason: 'Domain host tidak mengembalikan alamat IP' };
+      }
+      for (const rec of list) {
+        if (rec?.address && this.isBlockedIpAddress(rec.address, blockPrivate)) {
+          return {
+            ok: false,
+            reason: `DNS host mengarah ke IP terlarang (${rec.address})`,
+          };
+        }
+      }
+      return {
+        ok: true,
+        resolvedRecord: {
+          address: list[0].address,
+          family: list[0].family || (net.isIPv6(list[0].address) ? 6 : 4),
+        },
+        records: list,
+      };
+    } catch {
+      return {
+        ok: false,
+        reason: 'Domain webhook/media tidak dapat di-resolve oleh DNS',
+      };
+    }
+  }
+
+  _buildPinnedRequestResponse(
+    targetUrl,
+    { method = 'GET', headers = {}, body = null, signal, resolvedRecord, maxBytes = 0, truncateOnLimit = false }
+  ) {
+    return new Promise((resolve, reject) => {
+      const parsed = new URL(targetUrl);
+      const transport = parsed.protocol === 'https:' ? https : http;
+      let settled = false;
+      const safeResolve = (val) => {
+        if (!settled) {
+          settled = true;
+          resolve(val);
+        }
+      };
+      const safeReject = (err) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+
+      const req = transport.request(
+        parsed,
+        {
+          method,
+          headers,
+          lookup: resolvedRecord
+            ? (_hostname, _opts, cb) => cb(null, resolvedRecord.address, resolvedRecord.family || 4)
+            : undefined,
+        },
+        (res) => {
+          const headerMap = new Headers();
+          for (const [k, v] of Object.entries(res.headers || {})) {
+            if (Array.isArray(v)) {
+              v.forEach((item) => headerMap.append(k, String(item)));
+            } else if (v !== undefined) {
+              headerMap.set(k, String(v));
+            }
+          }
+          const chunks = [];
+          let totalBytes = 0;
+          let limitHit = false;
+          const finishResponse = () => {
+            const rawBuf = Buffer.concat(chunks);
+            const slicedBuf = maxBytes > 0 && rawBuf.length > maxBytes ? rawBuf.subarray(0, maxBytes) : rawBuf;
+            safeResolve({
+              ok: res.statusCode >= 200 && res.statusCode < 300,
+              status: res.statusCode || 0,
+              headers: headerMap,
+              body: null,
+              arrayBuffer: async () =>
+                slicedBuf.buffer.slice(slicedBuf.byteOffset, slicedBuf.byteOffset + slicedBuf.byteLength),
+              text: async () => slicedBuf.toString('utf8'),
+            });
+          };
+
+          res.on('data', (chunk) => {
+            if (limitHit || settled) return;
+            totalBytes += chunk.byteLength || chunk.length || 0;
+            if (maxBytes > 0 && totalBytes > maxBytes) {
+              limitHit = true;
+              if (truncateOnLimit) {
+                const remain = Math.max(0, maxBytes - (totalBytes - chunk.length));
+                if (remain > 0) chunks.push(chunk.subarray(0, remain));
+                res.destroy();
+                finishResponse();
+                return;
+              }
+              const err = new Error(`Ukuran respons melebihi batas (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+              err.nonRetryable = true;
+              res.destroy();
+              req.destroy(err);
+              safeReject(err);
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on('end', () => {
+            if (!limitHit) finishResponse();
+          });
+          res.on('error', (err) => {
+            if (!limitHit) safeReject(err);
+          });
+        }
+      );
+
+      req.on('error', safeReject);
+
+      const onAbort = () => {
+        const abortErr = new Error('The operation was aborted.');
+        abortErr.name = 'AbortError';
+        req.destroy(abortErr);
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      req.on('close', () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+      });
+      if (body) req.write(body);
+      req.end();
+    });
+  }
+
+  async _performHttpRequest(targetUrl, fetchInit = {}, resolvedRecord = null) {
+    // Use native pinned lookup when global fetch isn't mocked in tests to prevent DNS rebinding TOCTOU.
+    if (globalThis.fetch !== ORIGINAL_GLOBAL_FETCH || !resolvedRecord) {
+      return globalThis.fetch(targetUrl, fetchInit);
+    }
+    return this._buildPinnedRequestResponse(targetUrl, {
+      method: fetchInit.method || 'GET',
+      headers: fetchInit.headers || {},
+      body: fetchInit.body || null,
+      signal: fetchInit.signal,
+      resolvedRecord,
+      maxBytes: Number(fetchInit.maxBytes || 0),
+      truncateOnLimit: Boolean(fetchInit.truncateOnLimit),
+    });
+  }
+
+  buildSignature(rawBody, secret) {
+    if (!secret) return '';
+    return crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+  }
+
+  emitLog(sessionId, level, message, extra = {}) {
+    if (level === 'error' || level === 'warn') {
+      appendFileLog(level, `[Webhook:${sessionId}] ${message}`);
+    }
+    if (!this.io) return;
+    this.io.emit('session:log', {
+      session_id: sessionId,
+      level,
+      message,
+      timestamp: new Date().toISOString(),
+      ...extra,
+    });
+  }
+
+  _recordWebhookLog(entry) {
+    try {
+      if (entry.session_id && db.getSessionById(entry.session_id)) {
+        db.createWebhookLog(entry);
+      }
+    } catch {
+      // Ignore DB logging when unit tests call WebhookService without an initialized DB.
+    }
+  }
+
+  async _readCappedBody(response, maxBytes = 16384) {
+    if (!response?.body || typeof response.body.getReader !== 'function') {
+      const txt = await response.text().catch(() => '');
+      return txt.slice(0, maxBytes);
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (total < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(Buffer.from(value));
+          total += value.byteLength || value.length || 0;
+        }
+      }
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+    return Buffer.concat(chunks).subarray(0, maxBytes).toString('utf8');
+  }
+
+  async _fetchBufferWithSsrfGuard(rawUrl, options = {}) {
+    const maxBytes = Number(options.maxBytes || 30 * 1024 * 1024);
+    const timeoutMs = Number(options.timeoutMs || 15000);
+    const maxRedirects = Number(options.maxRedirects ?? 2);
+    let currentUrl = rawUrl;
+
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const check = await this.validateResolvedUrl(currentUrl, options);
+      if (!check.ok) {
+        const err = new Error(check.reason || 'URL ditolak kebijakan SSRF');
+        err.nonRetryable = true;
+        throw err;
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await this._performHttpRequest(
+          currentUrl,
+          {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: { 'User-Agent': 'wa-multi-gateway/1.0' },
+            maxBytes,
+          },
+          check.resolvedRecord || null
+        );
+        if (res.status >= 300 && res.status < 400) {
+          res.body?.cancel?.().catch(() => {});
+          const location = res.headers.get('location');
+          if (!location || hop >= maxRedirects) {
+            const err = new Error('Redirect media tidak diizinkan atau melebihi batas');
+            err.nonRetryable = true;
+            throw err;
+          }
+          currentUrl = new URL(location, currentUrl).toString();
+          continue;
+        }
+        if (!res.ok) {
+          const err = new Error(`Gagal mengunduh media URL (HTTP ${res.status})`);
+          err.nonRetryable = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+          throw err;
+        }
+
+        const contentLen = Number(res.headers.get('content-length') || 0);
+        if (contentLen > maxBytes) {
+          const err = new Error(`Ukuran media remote melebihi batas (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+          err.nonRetryable = true;
+          throw err;
+        }
+
+        const mimetype =
+          String(res.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
+        if (!res.body || typeof res.body.getReader !== 'function') {
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length > maxBytes) {
+            const err = new Error(`Ukuran media remote melebihi batas (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+            err.nonRetryable = true;
+            throw err;
+          }
+          return { buffer: buf, mimetype, url: currentUrl };
+        }
+
+        const reader = res.body.getReader();
+        const chunks = [];
+        let total = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              total += value.byteLength || value.length || 0;
+              if (total > maxBytes) {
+                const err = new Error(`Ukuran media remote melebihi batas (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+                err.nonRetryable = true;
+                throw err;
+              }
+              chunks.push(Buffer.from(value));
+            }
+          }
+        } finally {
+          reader.cancel().catch(() => {});
+        }
+        return { buffer: Buffer.concat(chunks), mimetype, url: currentUrl };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const err = new Error('Terlalu banyak pengalihan URL media');
+    err.nonRetryable = true;
+    throw err;
+  }
+
+  _isEventSubscribed(session, event) {
+    if (!session?.webhook_events || event === 'webhook.test' || event === 'webhook.retry') return true;
+    try {
+      const parsed =
+        typeof session.webhook_events === 'string'
+          ? JSON.parse(session.webhook_events)
+          : session.webhook_events;
+      if (!Array.isArray(parsed) || parsed.length === 0) return true;
+      return parsed.includes('*') || parsed.includes(event);
+    } catch {
+      return true;
+    }
+  }
+
+  async dispatch(session, event, data, options = {}) {
+    const initialUrl = options.overrideUrl || session?.webhook_url;
+    if (!session || !this.isValidHttpUrl(initialUrl)) {
+      return { delivered: false, success: false, skipped: true, reason: 'no valid webhook_url' };
+    }
+    if (!this._isEventSubscribed(session, event)) {
+      return { delivered: false, success: false, skipped: true, reason: 'event filtered by session settings' };
+    }
+
+    const circuitKey = this._getCircuitKey(session.session_id, initialUrl);
+    if (!options.bypassCircuitBreaker && this._isCircuitOpen(circuitKey)) {
+      this.metrics.circuitBlockedTotal += 1;
+      return { delivered: false, success: false, skipped: true, reason: 'circuit_open' };
+    }
+    const maxConcurrent = Math.max(5, Number(process.env.WEBHOOK_MAX_CONCURRENT || 25));
+    if (!options.bypassQueueLimit && this.inFlightCount >= maxConcurrent) {
+      this.emitLog(session.session_id, 'warn', `Webhook ${event} dilewati sementara karena antrean paralel penuh`);
+      return { delivered: false, success: false, skipped: true, reason: 'webhook_queue_saturated' };
+    }
+
+    const timeoutMs = Number.isFinite(Number(options.timeoutMs ?? process.env.WEBHOOK_TIMEOUT_MS))
+      ? Math.max(500, Number(options.timeoutMs ?? process.env.WEBHOOK_TIMEOUT_MS))
+      : 5000;
+    const rawRetries = Number(options.retries ?? options.maxRetries ?? process.env.WEBHOOK_RETRIES ?? 2);
+    const maxRetries = Number.isFinite(rawRetries) ? Math.max(0, Math.min(5, Math.floor(rawRetries))) : 2;
+    const secret = session.webhook_secret || process.env.WEBHOOK_SECRET || session.api_key || '';
+
+    const payload = {
+      event,
+      session_id: session.session_id,
+      account_name: session.account_name,
+      category: session.category,
+      timestamp: new Date().toISOString(),
+      data,
+    };
+
+    const rawBody = JSON.stringify(payload);
+    const storedPayloadJson =
+      rawBody.length <= 16384
+        ? rawBody
+        : JSON.stringify({
+            event,
+            session_id: session.session_id,
+            timestamp: payload.timestamp,
+            truncated: true,
+            preview: rawBody.slice(0, 12000),
+          });
+    const signature = this.buildSignature(rawBody, secret);
+
+    let lastError = null;
+    let lastStatus = null;
+    let lastSnippet = '';
+    let attemptsMade = 0;
+    let activeTargetUrl = initialUrl;
+    this.metrics.dispatchedTotal += 1;
+    this.inFlightCount += 1;
+    let handledFinal = false;
+
+    try {
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        attemptsMade = attempt + 1;
+        let currentUrl = initialUrl;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+        try {
+          let response = null;
+          for (let hop = 0; hop <= 2; hop += 1) {
+            const dnsCheck = await this.validateResolvedUrl(currentUrl, {
+              lookupFn: options.lookupFn,
+              blockPrivate: options.blockPrivate,
+            });
+            if (!dnsCheck.ok) {
+              this._recordWebhookLog({
+                session_id: session.session_id,
+                event,
+                target_url: currentUrl,
+                http_status: null,
+                response_snippet: null,
+                success: false,
+                attempt: hop === 0 ? 0 : attemptsMade,
+                error_message: dnsCheck.reason,
+                payload_json: storedPayloadJson,
+              });
+              handledFinal = true;
+              return { delivered: false, success: false, skipped: false, reason: dnsCheck.reason, error: dnsCheck.reason };
+            }
+
+            activeTargetUrl = currentUrl;
+            response = await this._performHttpRequest(
+              currentUrl,
+              {
+                method: 'POST',
+                redirect: 'manual',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'User-Agent': 'wa-multi-gateway/1.0',
+                  'X-Webhook-Event': event,
+                  'X-Session-Id': session.session_id,
+                  ...(signature ? { 'X-Webhook-Signature': `sha256=${signature}` } : {}),
+                },
+                body: rawBody,
+                signal: controller.signal,
+                maxBytes: 16384,
+                truncateOnLimit: true,
+              },
+              dnsCheck.resolvedRecord || null
+            );
+
+            if (response.status >= 300 && response.status < 400) {
+              response.body?.cancel?.().catch(() => {});
+              const loc = response.headers.get('location');
+              if (!loc || hop >= 2) {
+                throw new Error(`Webhook redirect blocked (HTTP ${response.status})`);
+              }
+              currentUrl = new URL(loc, currentUrl).toString();
+              continue;
+            }
+            break;
+          }
+
+          lastStatus = response.status;
+          lastSnippet = (await this._readCappedBody(response, 8192)).slice(0, 300);
+
+          if (response.ok) {
+            this.metrics.deliveredTotal += 1;
+            this._recordCircuitResult(circuitKey, true);
+            this.emitLog(session.session_id, 'info', `Webhook ${event} delivered (${response.status})`);
+            this._recordWebhookLog({
+              session_id: session.session_id,
+              event,
+              target_url: activeTargetUrl,
+              http_status: response.status,
+              response_snippet: lastSnippet,
+              success: true,
+              attempt: attemptsMade,
+              payload_json: storedPayloadJson,
+            });
+            handledFinal = true;
+            return {
+              delivered: true,
+              success: true,
+              status: response.status,
+              responseSnippet: lastSnippet,
+              attempt: attemptsMade,
+            };
+          }
+
+          lastError = `HTTP ${response.status}`;
+          if (
+            response.status >= 400 &&
+            response.status < 500 &&
+            response.status !== 408 &&
+            response.status !== 429
+          ) {
+            break;
+          }
+        } catch (err) {
+          lastStatus = null;
+          lastError = err.name === 'AbortError' ? `Timeout after ${timeoutMs}ms` : err.message;
+        } finally {
+          clearTimeout(timer);
+        }
+
+        if (attempt < maxRetries) {
+          await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+        }
+      }
+
+      this.metrics.failedTotal += 1;
+      if (!lastStatus || lastStatus >= 500 || lastStatus === 408 || lastStatus === 429) {
+        this._recordCircuitResult(circuitKey, false);
+      }
+      this.emitLog(session.session_id, 'warn', `Webhook ${event} failed: ${lastError}`);
+      this._recordWebhookLog({
+        session_id: session.session_id,
+        event,
+        target_url: activeTargetUrl,
+        http_status: lastStatus,
+        response_snippet: lastSnippet || null,
+        success: false,
+        attempt: attemptsMade,
+        error_message: lastError,
+        payload_json: storedPayloadJson,
+      });
+      return {
+        delivered: false,
+        success: false,
+        skipped: false,
+        status: lastStatus,
+        responseSnippet: lastSnippet,
+        error: lastError,
+      };
+    } finally {
+      this.inFlightCount = Math.max(0, this.inFlightCount - 1);
+      if (!handledFinal && lastError && !lastStatus) {
+        // Already counted if normal loop fell through cleanly.
+      }
+    }
+  }
+
+  async testWebhook(session, customUrl = null) {
+    const startedAt = Date.now();
+    const res = await this.dispatch(
+      session,
+      'webhook.test',
+      {
+        message: 'Uji pengiriman webhook dari wa-multi-gateway',
+        tested_at: new Date().toISOString(),
+      },
+      {
+        retries: 0,
+        overrideUrl: customUrl || undefined,
+        bypassCircuitBreaker: true,
+        bypassQueueLimit: true,
+      }
+    );
+    return {
+      ...res,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+}
+
+module.exports = new WebhookService();
+module.exports.WebhookService = WebhookService;

@@ -1,0 +1,1064 @@
+import { state } from './state.js';
+import {
+  animatePanelEntrance,
+  byId,
+  createRequestTracker,
+  initPaginationBar,
+  openConfirmModal,
+  refreshIcons,
+  setTabActive,
+  showToast,
+  syncPaginationBar,
+} from './ui.js';
+import { apiFetch, copyToClipboard, downloadAuthorizedFile } from './api.js';
+import { applySinglePickedTarget, loadBulkTagsForSession, loadCampaignSessionTargets } from './messaging.js';
+import { switchView, syncDashboardHash } from './router.js';
+
+const { debounce, escapeHtml } = window.GwUtils;
+
+const contactsTracker = createRequestTracker();
+const groupsTracker = createRequestTracker();
+
+export function switchKontakEditorSubtab(tab) {
+  state.activeKontakEditorSubtab = tab === 'import' ? 'import' : 'manual';
+  const isImport = state.activeKontakEditorSubtab === 'import';
+  const manualTab = byId('tabContactEditorManual');
+  const importTab = byId('tabContactEditorImport');
+  if (manualTab && importTab) setTabActive([manualTab, importTab], (b) => (isImport ? b === importTab : b === manualTab));
+  const formEl = byId('contactForm');
+  const importEl = byId('contactImportForm');
+  const formWasHidden = formEl?.classList.contains('hidden');
+  const importWasHidden = importEl?.classList.contains('hidden');
+  formEl?.classList.toggle('hidden', isImport);
+  importEl?.classList.toggle('hidden', !isImport);
+  if (!isImport && formWasHidden) animatePanelEntrance(formEl);
+  if (isImport && importWasHidden) animatePanelEntrance(importEl);
+}
+
+export function resetContactForm() {
+  byId('contactFormId').value = '';
+  byId('contactFormTitle').textContent = 'Tambah / Ubah Kontak';
+  byId('contactPhoneInput').value = '';
+  byId('contactNameInput').value = '';
+  byId('contactCustomFieldsInput').value = '';
+  if (byId('contactNotesInput')) byId('contactNotesInput').value = '';
+  byId('contactOptOutCheck').checked = false;
+  document.querySelectorAll('.contact-tag-check').forEach((cb) => {
+    cb.checked = false;
+  });
+}
+
+function updateContactSelectionToolbar() {
+  const visibleIds = state.contacts.map((c) => Number(c.id));
+  const selectedCount = state.selectedContactIds.size;
+  const hasTagSelected = Boolean(byId('bulkContactTagSelect').value);
+  byId('selectedContactsCount').textContent = String(selectedCount);
+  byId('btnBulkDeleteContacts').disabled = selectedCount === 0;
+  byId('btnBulkAddTag').disabled = selectedCount === 0 || !hasTagSelected;
+  if (byId('btnBulkRemoveTag')) {
+    byId('btnBulkRemoveTag').disabled = selectedCount === 0 || !hasTagSelected;
+  }
+  byId('btnBulkOptOut').disabled = selectedCount === 0;
+  byId('btnBulkOptIn').disabled = selectedCount === 0;
+  byId('btnDeleteAllContacts').disabled = (state.contactsPagination.total || 0) === 0;
+  byId('checkSelectAllContacts').checked =
+    visibleIds.length > 0 && visibleIds.every((id) => state.selectedContactIds.has(id));
+  const selectionBar = byId('contactsSelectionBar');
+  if (selectionBar) {
+    selectionBar.classList.toggle('border-[var(--brand-primary)]', selectedCount > 0);
+    selectionBar.classList.toggle('bg-[var(--brand-surface)]', selectedCount > 0);
+  }
+}
+
+function safeHexColor(raw, fallback = '#0f766e') {
+  const s = String(raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s : fallback;
+}
+
+function renderContactTags() {
+  const tagFilter = byId('contactTagFilter');
+  const prevFilter = tagFilter.value;
+  tagFilter.innerHTML =
+    '<option value="">Semua Tag</option>' +
+    state.contactTags
+      .map((t) => `<option value="${t.id}">${escapeHtml(t.name)} (${t.contact_count || 0})</option>`)
+      .join('');
+  if (state.contactTags.some((t) => String(t.id) === prevFilter)) {
+    tagFilter.value = prevFilter;
+  }
+
+  const importTagSel = byId('contactImportTagIdSelect');
+  if (importTagSel) {
+    const prevImp = importTagSel.value;
+    importTagSel.innerHTML =
+      '<option value="">Gunakan nama tag baru / kosong...</option>' +
+      state.contactTags.map((t) => `<option value="${t.id}">${escapeHtml(t.name)}</option>`).join('');
+    if (state.contactTags.some((t) => String(t.id) === prevImp)) importTagSel.value = prevImp;
+  }
+
+  byId('contactTagsList').innerHTML =
+    state.contactTags.length === 0
+      ? '<p class="text-xs app-text-muted">Belum ada tag segmen pada akun ini.</p>'
+      : state.contactTags
+          .map((t) => {
+            const swatch = safeHexColor(t.color);
+            return `
+              <span class="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium app-text-primary shadow-xs">
+                <span class="w-2.5 h-2.5 rounded-full shrink-0 border border-black/15" style="background-color: ${swatch}" aria-hidden="true"></span>
+                <span>${escapeHtml(t.name)} <span class="font-mono text-[11px] app-text-muted tabular-nums">(${t.contact_count || 0})</span></span>
+                <button type="button" data-edit-tag="${t.id}" data-tag-name="${escapeHtml(t.name)}" data-tag-color="${swatch}" aria-label="Ubah nama tag ${escapeHtml(t.name)}" title="Ubah nama tag" class="min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] inline-flex items-center justify-center rounded-md app-text-secondary hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] transition-colors">
+                  <i data-lucide="pencil" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                </button>
+                <button type="button" data-del-tag="${t.id}" aria-label="Hapus tag ${escapeHtml(t.name)}" title="Hapus tag" class="min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] -mr-0.5 inline-flex items-center justify-center rounded-md text-[var(--danger-text)] hover:bg-[var(--danger-surface)] transition-colors">
+                  <i data-lucide="x" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                </button>
+              </span>
+            `;
+          })
+          .join('');
+
+  byId('contactTagCheckboxes').innerHTML =
+    state.contactTags.length === 0
+      ? '<span class="app-text-muted">Buat tag di atas untuk mengelompokkan kontak.</span>'
+      : state.contactTags
+          .map((t) => {
+            const swatch = safeHexColor(t.color);
+            return `
+              <label class="min-h-[44px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] cursor-pointer">
+                <input type="checkbox" value="${t.id}" class="contact-tag-check app-checkbox w-4 h-4" />
+                <span class="w-2 h-2 rounded-full shrink-0" style="background-color: ${swatch}" aria-hidden="true"></span>
+                <span>${escapeHtml(t.name)}</span>
+              </label>
+            `;
+          })
+          .join('');
+
+  const bulkTagSel = byId('bulkContactTagSelect');
+  const prevBulkTag = bulkTagSel.value;
+  bulkTagSel.innerHTML =
+    '<option value="">Pilih Tag untuk Terpilih...</option>' +
+    state.contactTags.map((t) => `<option value="${t.id}">${escapeHtml(t.name)}</option>`).join('');
+  if (state.contactTags.some((t) => String(t.id) === prevBulkTag)) {
+    bulkTagSel.value = prevBulkTag;
+  }
+  updateContactSelectionToolbar();
+  refreshIcons();
+}
+
+function renderContactsDirectory() {
+  const p = state.contactsPagination;
+  syncPaginationBar(byId('contactsPaginationBar'), p, state.contacts.length, 'kontak');
+
+  const topLabel = byId('contactsTotalLabel');
+  if (topLabel) {
+    if (p.total === 0) {
+      topLabel.textContent = '0 kontak tersimpan';
+    } else {
+      const start = (p.page - 1) * p.limit + 1;
+      const end = start + Math.max(0, state.contacts.length - 1);
+      topLabel.textContent = `Menampilkan ${start}-${end} dari ${p.total} kontak tersimpan`;
+    }
+  }
+
+  const container = byId('contactsListContainer');
+  if (!container) return;
+  if (state.contacts.length === 0) {
+    state.selectedContactIds.clear();
+    updateContactSelectionToolbar();
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-8 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada kontak sesuai filter. Tambah manual, impor CSV, atau klik Sinkron Kontak WA.</p>';
+    return;
+  }
+
+  const rowsHtml = state.contacts
+    .map((c) => {
+      const cfEntries = Object.entries(c.custom_fields || {});
+      const checked = state.selectedContactIds.has(Number(c.id)) ? 'checked' : '';
+      const tagBadges =
+        c.tags && c.tags.length > 0
+          ? c.tags
+              .map((t) => {
+                const swatch = safeHexColor(t.color);
+                return `<span class="app-badge app-badge-neutral text-[11px] inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full shrink-0" style="background-color: ${swatch}" aria-hidden="true"></span>${escapeHtml(t.name)}</span>`;
+              })
+              .join(' ')
+          : '<span class="app-text-muted">-</span>';
+      const attrSummary =
+        cfEntries.length > 0
+          ? `<span class="font-mono text-[11px] app-text-muted break-words">${cfEntries.map(([k, v]) => `${escapeHtml(k)}: ${escapeHtml(v)}`).join(' | ')}</span>`
+          : '<span class="app-text-muted">-</span>';
+
+      return `
+        <tr>
+          <td class="w-10">
+            <label class="min-h-[44px] sm:min-h-[36px] min-w-[44px] sm:min-w-[36px] flex items-center justify-center cursor-pointer">
+              <input type="checkbox" class="contact-row-check app-checkbox" data-contact-check="${c.id}" aria-label="Pilih kontak ${escapeHtml(c.name || c.phone_number)}" ${checked} />
+            </label>
+          </td>
+          <td class="min-w-[140px]">
+            <div class="flex items-start gap-2">
+              <span class="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-center font-mono font-bold text-xs app-text-primary shrink-0" aria-hidden="true">${escapeHtml(String(c.name || c.phone_number || '?').trim().charAt(0).toUpperCase() || '?')}</span>
+              <div class="min-w-0">
+                <div class="font-bold app-text-primary break-words">${escapeHtml(c.name || 'Tanpa Nama')}</div>
+                <div class="font-mono text-[11px] app-text-muted tabular-nums">${escapeHtml(c.phone_number)}</div>
+                ${c.last_messaged_at ? `<div class="text-[11px] font-mono app-text-muted">Pesan terakhir: ${escapeHtml(window.GwUtils.formatTime(c.last_messaged_at))}</div>` : ''}
+                ${c.notes ? `<div class="text-[11px] app-text-secondary break-words mt-0.5">${escapeHtml(c.notes)}</div>` : ''}
+              </div>
+            </div>
+          </td>
+          <td>
+            <div class="flex flex-wrap gap-1">${tagBadges}</div>
+          </td>
+          <td class="max-w-[170px]">${attrSummary}</td>
+          <td class="whitespace-nowrap">
+            ${
+              c.is_opted_out
+                ? '<span class="app-badge app-badge-danger">Opt-Out</span>'
+                : '<span class="app-badge app-badge-emerald">Aktif</span>'
+            }
+          </td>
+          <td class="whitespace-nowrap">
+            <div class="flex items-center gap-1.5">
+              <button type="button" data-contact-edit="${c.id}" class="app-btn app-btn-xs app-btn-secondary">Ubah</button>
+              <button type="button" data-contact-del="${c.id}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="app-table-wrap app-scroll-thin">
+      <table class="app-table">
+        <thead>
+          <tr>
+            <th class="w-10">Pilih</th>
+            <th>Nama &amp; Nomor</th>
+            <th>Tag Segmen</th>
+            <th>Atribut Custom</th>
+            <th>Status</th>
+            <th>Aksi</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+  updateContactSelectionToolbar();
+  refreshIcons(container);
+}
+
+function updateGroupSelectionToolbar() {
+  const visible = state.syncedGroups;
+  const p = state.groupsPagination;
+  const selectedCount = state.selectedGroupJidsManage.size;
+  byId('syncedGroupsTabCount').textContent = String(p.total ?? visible.length);
+  byId('selectedGroupsCount').textContent = String(selectedCount);
+  byId('btnBulkDeleteGroups').disabled = selectedCount === 0;
+  byId('btnDeleteAllGroups').disabled = (p.total ?? visible.length) === 0;
+  byId('checkSelectAllGroups').checked =
+    visible.length > 0 && visible.every((g) => state.selectedGroupJidsManage.has(g.id));
+}
+
+export function renderSyncedGroupsDirectory() {
+  const list = state.syncedGroups;
+  const p = state.groupsPagination;
+  syncPaginationBar(byId('groupsPaginationBar'), p, list.length, 'grup WA');
+
+  const topLabel = byId('syncedGroupsTotalLabel');
+  if (topLabel) {
+    if ((p.total || 0) === 0) {
+      topLabel.textContent = '0 grup WhatsApp tersinkron';
+    } else {
+      const start = (p.page - 1) * p.limit + 1;
+      const end = start + Math.max(0, list.length - 1);
+      topLabel.textContent = `Menampilkan ${start}-${end} dari ${p.total} grup WhatsApp tersinkron`;
+    }
+  }
+
+  const container = byId('syncedGroupsListContainer');
+  if (!container) return;
+  if (list.length === 0) {
+    state.selectedGroupJidsManage.clear();
+    updateGroupSelectionToolbar();
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-8 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada grup WhatsApp tersinkron untuk filter ini. Hubungkan akun WA lalu klik Sinkron Grup WA.</p>';
+    return;
+  }
+
+  const rowsHtml = list
+    .map((g) => {
+      const checked = state.selectedGroupJidsManage.has(g.id) ? 'checked' : '';
+      return `
+        <tr>
+          <td class="w-10">
+            <label class="min-h-[44px] sm:min-h-[36px] min-w-[44px] sm:min-w-[36px] flex items-center justify-center cursor-pointer">
+              <input type="checkbox" class="group-manage-check app-checkbox" data-manage-group-check="${escapeHtml(g.id)}" aria-label="Pilih grup ${escapeHtml(g.name || g.id)}" ${checked} />
+            </label>
+          </td>
+          <td class="min-w-[180px]">
+            <div class="flex items-center gap-2.5">
+              <span class="w-8 h-8 rounded-lg bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0" aria-hidden="true">
+                <i data-lucide="users" class="w-4 h-4"></i>
+              </span>
+              <span class="font-bold app-text-primary break-words">${escapeHtml(g.name || 'Grup WhatsApp')}</span>
+            </div>
+          </td>
+          <td class="font-mono text-[11px] app-text-muted break-all">${escapeHtml(g.id)}</td>
+          <td class="whitespace-nowrap">
+            <span class="app-badge app-badge-emerald tabular-nums">${Number(g.participantCount || 0)} anggota</span>
+          </td>
+          <td class="whitespace-nowrap">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" data-manage-group-copy="${escapeHtml(g.id)}" class="app-btn app-btn-xs app-btn-secondary">Salin ID</button>
+              <button type="button" data-manage-group-send="${escapeHtml(g.id)}" data-manage-group-name="${escapeHtml(g.name || 'Grup WhatsApp')}" class="app-btn app-btn-xs app-btn-primary">Kirim</button>
+              <button type="button" data-manage-group-del="${escapeHtml(g.id)}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="app-table-wrap app-scroll-thin">
+      <table class="app-table">
+        <thead>
+          <tr>
+            <th class="w-10">Pilih</th>
+            <th>Nama Grup</th>
+            <th>ID Grup (@g.us)</th>
+            <th>Anggota</th>
+            <th>Aksi</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+  refreshIcons(container);
+  updateGroupSelectionToolbar();
+}
+
+export async function loadSyncedGroupsDirectory(page = 1) {
+  const sid = byId('contactsSessionSelect')?.value || state.sessions[0]?.session_id || '';
+  if (!sid) {
+    state.syncedGroups = [];
+    state.groupsPagination = { ...state.groupsPagination, total: 0, page: 1, totalPages: 1 };
+    renderSyncedGroupsDirectory();
+    return;
+  }
+
+  const token = groupsTracker.next();
+  const limit = Number(state.groupsPagination.limit) || 25;
+  try {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+    const q = byId('groupSearchInput')?.value.trim() || '';
+    if (q) params.set('q', q);
+
+    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups?${params.toString()}`, {
+      signal: groupsTracker.signal(),
+    });
+    if (!groupsTracker.isLatest(token)) return;
+    state.syncedGroups = res.data || [];
+    state.groupsPagination = res.pagination || {
+      page,
+      limit,
+      total: state.syncedGroups.length,
+      totalPages: 1,
+    };
+    renderSyncedGroupsDirectory();
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !groupsTracker.isLatest(token)) return;
+    byId('syncedGroupsListContainer').innerHTML = `<p class="text-xs text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+export async function refreshTargetPickersIfSessionMatches(sid) {
+  if (state.targetPickers.bulk.sessionId === sid) {
+    await loadBulkTagsForSession({ keepSelection: true });
+  }
+  if (state.targetPickers.camp.sessionId === sid) {
+    await loadCampaignSessionTargets({ keepSelection: true });
+  }
+}
+
+export function switchKontakSubtab(subtab) {
+  state.activeKontakSubtab = subtab === 'groups' ? 'groups' : 'contacts';
+  if (state.activeView === 'kontak') syncDashboardHash('kontak', state.activeKontakSubtab);
+  const isGroups = state.activeKontakSubtab === 'groups';
+  const contactsPanel = byId('kontakContactsPanel');
+  const groupsPanel = byId('kontakGroupsPanel');
+  const cWasHidden = contactsPanel?.classList.contains('hidden');
+  const gWasHidden = groupsPanel?.classList.contains('hidden');
+  contactsPanel?.classList.toggle('hidden', isGroups);
+  groupsPanel?.classList.toggle('hidden', !isGroups);
+  if (!isGroups && cWasHidden) animatePanelEntrance(contactsPanel);
+  if (isGroups && gWasHidden) animatePanelEntrance(groupsPanel);
+  const tabMain = byId('tabKontakMain');
+  const tabGroups = byId('tabKontakGroups');
+  if (tabMain && tabGroups) setTabActive([tabMain, tabGroups], (b) => (isGroups ? b === tabGroups : b === tabMain));
+  if (isGroups) loadSyncedGroupsDirectory(1);
+}
+
+export async function loadContactsViewData(page = 1) {
+  const sid = byId('contactsSessionSelect')?.value || state.sessions[0]?.session_id || '';
+  const listEl = byId('contactsListContainer');
+  if (!sid) {
+    byId('contactTagsList').innerHTML = '<p class="text-xs app-text-muted">Belum ada akun WhatsApp.</p>';
+    if (listEl) listEl.innerHTML = '';
+    byId('contactsTotalLabel').textContent = 'Belum ada akun WhatsApp tersedia.';
+    return;
+  }
+
+  const token = contactsTracker.next();
+  if (listEl && state.contacts.length === 0) {
+    listEl.innerHTML = '<p class="text-xs app-text-muted py-6 text-center">Memuat buku kontak...</p>';
+  }
+
+  const limit = Number(state.contactsPagination.limit) || 25;
+  const gLimit = Number(state.groupsPagination.limit) || 25;
+  try {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+    const qVal = byId('contactSearchInput')?.value.trim() || '';
+    const tagVal = byId('contactTagFilter')?.value || '';
+    const statusVal = byId('contactStatusFilter')?.value ?? '';
+    if (qVal) params.set('q', qVal);
+    if (tagVal) params.set('tagId', tagVal);
+    if (statusVal !== '') params.set('optedOut', statusVal);
+
+    const contactSignal = contactsTracker.signal();
+    const [tagsRes, contactsRes, groupsRes] = await Promise.all([
+      apiFetch(`/api/sessions/${encodeURIComponent(sid)}/tags`, { signal: contactSignal }),
+      apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts?${params.toString()}`, { signal: contactSignal }),
+      apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups?page=1&limit=${gLimit}`, { signal: contactSignal }).catch(() => ({ data: [] })),
+    ]);
+    if (!contactsTracker.isLatest(token)) return;
+
+    state.contactTags = tagsRes.data || [];
+    state.contacts = contactsRes.data || [];
+    state.contactsPagination = contactsRes.pagination || { total: state.contacts.length, page, limit, totalPages: 1 };
+    state.syncedGroups = groupsRes.data || [];
+    state.groupsPagination = groupsRes.pagination || {
+      total: state.syncedGroups.length,
+      page: 1,
+      limit: gLimit,
+      totalPages: 1,
+    };
+
+    renderContactTags();
+    renderContactsDirectory();
+    renderSyncedGroupsDirectory();
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !contactsTracker.isLatest(token)) return;
+    if (listEl) listEl.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-4">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+export function bindContactEvents() {
+  initPaginationBar(byId('contactsPaginationBar'), {
+    idPrefix: 'contacts',
+    defaultLimit: state.contactsPagination.limit,
+    ariaLabel: 'Navigasi halaman kontak',
+    onPageChange: (page) => loadContactsViewData(page),
+    onLimitChange: (limit) => {
+      state.contactsPagination.limit = limit;
+      loadContactsViewData(1);
+    },
+  });
+
+  initPaginationBar(byId('groupsPaginationBar'), {
+    idPrefix: 'groups',
+    defaultLimit: state.groupsPagination.limit,
+    ariaLabel: 'Navigasi halaman grup WhatsApp',
+    onPageChange: (page) => loadSyncedGroupsDirectory(page),
+    onLimitChange: (limit) => {
+      state.groupsPagination.limit = limit;
+      loadSyncedGroupsDirectory(1);
+    },
+  });
+
+  byId('tabKontakMain')?.addEventListener('click', () => switchKontakSubtab('contacts'));
+  byId('tabKontakGroups')?.addEventListener('click', () => switchKontakSubtab('groups'));
+  byId('tabContactEditorManual')?.addEventListener('click', () => switchKontakEditorSubtab('manual'));
+  byId('tabContactEditorImport')?.addEventListener('click', () => switchKontakEditorSubtab('import'));
+
+  byId('contactsSessionSelect')?.addEventListener('change', () => {
+    state.selectedContactIds.clear();
+    state.selectedGroupJidsManage.clear();
+    resetContactForm();
+    loadContactsViewData(1);
+  });
+
+  byId('btnSyncWaContacts')?.addEventListener('click', async () => {
+    const sid = byId('contactsSessionSelect').value;
+    if (!sid) return showToast('Pilih akun WhatsApp terlebih dahulu', 'warn');
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/sync`, { method: 'POST' });
+      showToast(`Sinkronisasi ${res.data.syncedCount} kontak WhatsApp selesai`, 'success');
+      await loadContactsViewData(1);
+      await refreshTargetPickersIfSessionMatches(sid);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  byId('btnSyncWaGroups')?.addEventListener('click', async () => {
+    const btn = byId('btnSyncWaGroups');
+    const sid = byId('contactsSessionSelect').value;
+    if (!sid) return showToast('Pilih akun WhatsApp terlebih dahulu', 'warn');
+    btn.disabled = true;
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups/sync`, { method: 'POST' });
+      showToast(`Sinkronisasi ${res.data.syncedCount} grup WA selesai`, 'success');
+      await loadSyncedGroupsDirectory(1);
+      await refreshTargetPickersIfSessionMatches(sid);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  const debouncedGroupSearch = debounce(() => loadSyncedGroupsDirectory(1), 300);
+  byId('groupSearchInput')?.addEventListener('input', debouncedGroupSearch);
+  byId('btnRefreshSyncedGroups')?.addEventListener('click', () => loadSyncedGroupsDirectory(1));
+
+  byId('checkSelectAllGroups')?.addEventListener('change', (e) => {
+    const check = e.target.checked;
+    for (const g of state.syncedGroups) {
+      if (check) state.selectedGroupJidsManage.add(g.id);
+      else state.selectedGroupJidsManage.delete(g.id);
+    }
+    document.querySelectorAll('.group-manage-check').forEach((cb) => {
+      cb.checked = check;
+    });
+    updateGroupSelectionToolbar();
+  });
+
+  byId('syncedGroupsListContainer')?.addEventListener('change', (e) => {
+    const cb = e.target.closest('input[data-manage-group-check]');
+    if (!cb) return;
+    const jid = cb.dataset.manageGroupCheck;
+    if (cb.checked) state.selectedGroupJidsManage.add(jid);
+    else state.selectedGroupJidsManage.delete(jid);
+    updateGroupSelectionToolbar();
+  });
+
+  byId('syncedGroupsListContainer')?.addEventListener('click', (e) => {
+    const copyBtn = e.target.closest('button[data-manage-group-copy]');
+    if (copyBtn) {
+      copyToClipboard(copyBtn.dataset.manageGroupCopy, 'ID Grup WA');
+      return;
+    }
+    const sendBtn = e.target.closest('button[data-manage-group-send]');
+    if (sendBtn) {
+      const sid = byId('contactsSessionSelect')?.value || '';
+      const singleSess = byId('singleSessionSelect');
+      if (sid && singleSess && Array.from(singleSess.options).some((o) => o.value === sid)) {
+        singleSess.value = sid;
+        window.LiveSelect?.syncSelect(singleSess);
+      }
+      applySinglePickedTarget({
+        kind: 'group',
+        target: sendBtn.dataset.manageGroupSend,
+        name: sendBtn.dataset.manageGroupName || sendBtn.dataset.manageGroupSend,
+      });
+      switchView('kirim');
+      return;
+    }
+    const delBtn = e.target.closest('button[data-manage-group-del]');
+    if (!delBtn) return;
+    const sid = byId('contactsSessionSelect').value;
+    const jid = delBtn.dataset.manageGroupDel;
+    if (!sid || !jid) return;
+    openConfirmModal(
+      'Hapus Grup Tersinkron',
+      `Hapus grup "${jid}" dari daftar tersinkron akun "${sid}"?`,
+      async () => {
+        try {
+          await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups/${encodeURIComponent(jid)}`, {
+            method: 'DELETE',
+          });
+          state.selectedGroupJidsManage.delete(jid);
+          showToast('Grup dihapus dari daftar tersinkron', 'success');
+          await loadSyncedGroupsDirectory(state.groupsPagination.page);
+          await refreshTargetPickersIfSessionMatches(sid);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    );
+  });
+
+  byId('btnBulkDeleteGroups')?.addEventListener('click', () => {
+    const sid = byId('contactsSessionSelect').value;
+    const jids = Array.from(state.selectedGroupJidsManage);
+    if (!sid || jids.length === 0) return;
+    openConfirmModal(
+      'Hapus Grup Terpilih',
+      `Hapus ${jids.length} grup tersinkron yang dipilih dari akun "${sid}"?`,
+      async () => {
+        try {
+          const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups/bulk-delete`, {
+            method: 'POST',
+            body: JSON.stringify({ groupJids: jids }),
+          });
+          state.selectedGroupJidsManage.clear();
+          showToast(`${res.data.deletedCount} grup dihapus`, 'success');
+          await loadSyncedGroupsDirectory(1);
+          await refreshTargetPickersIfSessionMatches(sid);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    );
+  });
+
+  byId('btnDeleteAllGroups')?.addEventListener('click', () => {
+    const sid = byId('contactsSessionSelect').value;
+    const q = byId('groupSearchInput').value.trim();
+    const totalCount = state.groupsPagination.total || state.syncedGroups.length;
+    if (!sid || totalCount === 0) return;
+    const msg = q
+      ? `Hapus semua (${totalCount}) grup tersinkron yang cocok dengan filter "${q}" pada akun "${sid}"?`
+      : `Hapus SELURUH (${totalCount}) grup WhatsApp tersinkron pada akun "${sid}"? Anda dapat klik Sinkron Grup WA lagi kapan saja.`;
+    openConfirmModal('Hapus Semua Grup Tersinkron', msg, async () => {
+      try {
+        const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups/bulk-delete`, {
+          method: 'POST',
+          body: JSON.stringify({ all: true, q: q || undefined }),
+        });
+        state.selectedGroupJidsManage.clear();
+        showToast(`${res.data.deletedCount} grup berhasil dihapus`, 'success');
+        await loadSyncedGroupsDirectory(1);
+        await refreshTargetPickersIfSessionMatches(sid);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  byId('contactTagForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const sid = byId('contactsSessionSelect').value;
+    const input = byId('contactTagNameInput');
+    const colorInput = byId('contactTagColorInput');
+    if (!sid) return showToast('Pilih akun WhatsApp dahulu', 'warn');
+    try {
+      await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/tags`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: input.value.trim(),
+          ...(colorInput?.value ? { color: safeHexColor(colorInput.value) } : {}),
+        }),
+      });
+      input.value = '';
+      showToast('Tag segmen ditambahkan', 'success');
+      await loadContactsViewData(state.contactsPagination.page);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  byId('contactTagsList')?.addEventListener('click', async (e) => {
+    const editBtn = e.target.closest('button[data-edit-tag]');
+    if (editBtn) {
+      const sid = byId('contactsSessionSelect').value;
+      const tagId = editBtn.dataset.editTag;
+      const prevName = editBtn.dataset.tagName || '';
+      if (!sid || !tagId) return;
+      let nextName = null;
+      if (window.Swal && typeof window.Swal.fire === 'function') {
+        const res = await window.Swal.fire({
+          title: 'Ubah Nama Tag Segmen',
+          input: 'text',
+          inputValue: prevName,
+          inputLabel: 'Nama tag baru',
+          showCancelButton: true,
+          confirmButtonText: 'Simpan',
+          cancelButtonText: 'Batal',
+          customClass: {
+            popup: 'app-swal-popup',
+            title: 'app-swal-title',
+            htmlContainer: 'app-swal-text',
+            input: 'app-swal-input',
+            inputLabel: 'app-swal-input-label',
+            actions: 'app-swal-actions',
+            confirmButton: 'app-btn app-btn-primary text-xs',
+            cancelButton: 'app-btn app-btn-secondary text-xs',
+          },
+          buttonsStyling: false,
+        });
+        if (!res.isConfirmed) return;
+        nextName = String(res.value || '').trim();
+      } else {
+        const prompted = window.prompt('Nama tag segmen baru:', prevName);
+        if (prompted === null) return;
+        nextName = prompted.trim();
+      }
+      if (!nextName) return showToast('Nama tag tidak boleh kosong', 'warn');
+      try {
+        await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/tags/${tagId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name: nextName }),
+        });
+        showToast('Nama tag diperbarui', 'success');
+        await loadContactsViewData(state.contactsPagination.page);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+
+    const btn = e.target.closest('button[data-del-tag]');
+    if (!btn) return;
+    const sid = byId('contactsSessionSelect').value;
+    const tagId = btn.dataset.delTag;
+    if (!sid || !tagId) return;
+    openConfirmModal(
+      'Hapus Tag Segmen',
+      'Hapus tag segmen ini dari daftar? Data kontak tidak ikut terhapus.',
+      async () => {
+        try {
+          await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/tags/${tagId}`, { method: 'DELETE' });
+          showToast('Tag dihapus', 'info');
+          await loadContactsViewData(state.contactsPagination.page);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    );
+  });
+
+  byId('btnResetContactForm')?.addEventListener('click', resetContactForm);
+  byId('contactForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const sid = byId('contactsSessionSelect').value;
+    if (!sid) return showToast('Pilih akun WhatsApp dahulu', 'warn');
+
+    const custom_fields = {};
+    for (const pair of String(byId('contactCustomFieldsInput').value || '').split(',')) {
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx > 0) {
+        const k = pair.slice(0, eqIdx).trim().toLowerCase();
+        const v = pair.slice(eqIdx + 1).trim();
+        if (k && v) custom_fields[k] = v;
+      }
+    }
+    const tagIds = Array.from(document.querySelectorAll('.contact-tag-check:checked')).map((cb) => Number(cb.value));
+    const id = byId('contactFormId').value;
+    const payload = {
+      phone_number: byId('contactPhoneInput').value.trim(),
+      name: byId('contactNameInput').value.trim(),
+      notes: byId('contactNotesInput')?.value.trim() || '',
+      custom_fields,
+      is_opted_out: byId('contactOptOutCheck').checked,
+      tagIds,
+    };
+
+    const submitBtn = e.submitter || e.target.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      if (id) {
+        await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        showToast('Kontak diperbarui', 'success');
+      } else {
+        await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        showToast('Kontak disimpan', 'success');
+      }
+      resetContactForm();
+      await loadContactsViewData(1);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  byId('contactImportCsvFile')?.addEventListener('change', (e) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      byId('contactImportTextarea').value = String(reader.result || '').trim();
+      input.value = '';
+    };
+    reader.onerror = () => {
+      showToast('Gagal membaca file CSV kontak', 'error');
+      input.value = '';
+    };
+    reader.readAsText(file);
+  });
+
+  byId('btnDownloadContactCsvSample')?.addEventListener('click', () => {
+    const sample = '\uFEFFnomor,nama,poli,unit\n081234567890,"Budi Santoso, S.Kep",Poli Anak,Rawat Jalan\n6285200001122,"Siti Aminah",Poli Gigi,Poliklinik\n';
+    const blob = new Blob([sample], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'contoh-impor-kontak.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
+
+  byId('btnDryRunContactImport')?.addEventListener('click', async () => {
+    const sid = byId('contactsSessionSelect')?.value;
+    const csvText = byId('contactImportTextarea')?.value || '';
+    const box = byId('contactDryRunResultBox');
+    if (!sid) return showToast('Pilih akun WhatsApp dahulu', 'warn');
+    if (!csvText.trim()) return showToast('Masukkan data CSV untuk diuji terlebih dahulu.', 'warn');
+    const btn = byId('btnDryRunContactImport');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/import-dry-run`, {
+        method: 'POST',
+        body: JSON.stringify({ csvText }),
+      });
+      const d = res.data || {};
+      if (box) {
+        const sampleErrs = Array.isArray(d.invalidRows) && d.invalidRows.length > 0
+          ? `<ul class="list-disc pl-4 space-y-0.5 text-[var(--danger-text)]">${d.invalidRows
+              .slice(0, 3)
+              .map((errItem) => `<li>Baris ${escapeHtml(String(errItem.line || errItem.row || '?'))} (${escapeHtml(errItem.raw || '-')}): ${escapeHtml(errItem.reason || 'Format tidak valid')}</li>`)
+              .join('')}</ul>`
+          : '';
+        box.innerHTML =
+          `<p class="font-semibold app-text-primary tabular-nums">Dry-Run: ${Number(d.validCount || 0)} valid dari ${Number(d.totalRows || 0)} baris</p>` +
+          `<p class="app-text-secondary tabular-nums">Duplikat di CSV: ${Number(d.duplicateCount || 0)} | Baris dilewati/tidak valid: ${Number(d.invalidCount || 0)}</p>` +
+          sampleErrs;
+        box.classList.remove('hidden');
+      }
+      showToast('Simulasi dry-run CSV selesai', 'info');
+    } catch (err) {
+      if (box) box.classList.add('hidden');
+      showToast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  byId('contactImportForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const sid = byId('contactsSessionSelect').value;
+    if (!sid) return showToast('Pilih akun WhatsApp dahulu', 'warn');
+    const selectedTagId = byId('contactImportTagIdSelect')?.value || '';
+    const customTagName = byId('contactImportTagInput')?.value.trim() || '';
+    const submitBtn = e.submitter || e.target.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/import`, {
+        method: 'POST',
+        body: JSON.stringify({
+          csvText: byId('contactImportTextarea').value,
+          ...(selectedTagId ? { tagId: Number(selectedTagId) } : {}),
+          ...(!selectedTagId && customTagName ? { tagName: customTagName } : {}),
+        }),
+      });
+      byId('contactImportTextarea').value = '';
+      byId('contactImportTagInput').value = '';
+      byId('contactDryRunResultBox')?.classList.add('hidden');
+      if (byId('contactImportTagIdSelect')) byId('contactImportTagIdSelect').value = '';
+      if (byId('contactImportCsvFile')) byId('contactImportCsvFile').value = '';
+      showToast(`${res.data.importedCount} kontak diimpor ke akun ${sid}`, 'success');
+      await loadContactsViewData(1);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  const debouncedContactSearch = debounce(() => loadContactsViewData(1), 300);
+  byId('contactSearchInput')?.addEventListener('input', debouncedContactSearch);
+  byId('contactTagFilter')?.addEventListener('change', () => loadContactsViewData(1));
+  byId('contactStatusFilter')?.addEventListener('change', () => loadContactsViewData(1));
+
+  byId('checkSelectAllContacts')?.addEventListener('change', (e) => {
+    const check = e.target.checked;
+    for (const c of state.contacts) {
+      const cid = Number(c.id);
+      if (check) state.selectedContactIds.add(cid);
+      else state.selectedContactIds.delete(cid);
+    }
+    document.querySelectorAll('.contact-row-check').forEach((cb) => {
+      cb.checked = check;
+    });
+    updateContactSelectionToolbar();
+  });
+
+  byId('contactsListContainer')?.addEventListener('change', (e) => {
+    const cb = e.target.closest('input[data-contact-check]');
+    if (!cb) return;
+    const cid = Number(cb.dataset.contactCheck);
+    if (cb.checked) state.selectedContactIds.add(cid);
+    else state.selectedContactIds.delete(cid);
+    updateContactSelectionToolbar();
+  });
+
+  byId('btnBulkDeleteContacts')?.addEventListener('click', () => {
+    const sid = byId('contactsSessionSelect').value;
+    const ids = Array.from(state.selectedContactIds);
+    if (!sid || ids.length === 0) return;
+
+    openConfirmModal(
+      'Hapus Kontak Terpilih',
+      `Hapus ${ids.length} kontak yang dipilih dari akun "${sid}"? Tindakan ini tidak dapat dibatalkan.`,
+      async () => {
+        try {
+          const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/bulk-delete`, {
+            method: 'POST',
+            body: JSON.stringify({ contactIds: ids }),
+          });
+          state.selectedContactIds.clear();
+          resetContactForm();
+          showToast(`${res.data.deletedCount} kontak dihapus`, 'success');
+          await loadContactsViewData(1);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    );
+  });
+
+  byId('btnDeleteAllContacts')?.addEventListener('click', () => {
+    const sid = byId('contactsSessionSelect').value;
+    const total = state.contactsPagination.total || 0;
+    if (!sid || total === 0) return;
+
+    const qVal = byId('contactSearchInput').value.trim();
+    const tagVal = byId('contactTagFilter').value;
+    const statusVal = byId('contactStatusFilter').value;
+    const hasFilter = Boolean(qVal || tagVal || statusVal !== '');
+    const msg = hasFilter
+      ? `Hapus semua (${total}) kontak sesuai filter aktif pada akun "${sid}"?`
+      : `Hapus SELURUH (${total}) kontak pada akun "${sid}"? Akun lain tidak akan terpengaruh.`;
+
+    openConfirmModal('Hapus Semua Kontak', msg, async () => {
+      try {
+        const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/bulk-delete`, {
+          method: 'POST',
+          body: JSON.stringify({
+            all: true,
+            q: qVal || undefined,
+            tagId: tagVal || undefined,
+            optedOut: statusVal !== '' ? statusVal : undefined,
+          }),
+        });
+        state.selectedContactIds.clear();
+        resetContactForm();
+        showToast(`${res.data.deletedCount} kontak berhasil dihapus`, 'success');
+        await loadContactsViewData(1);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  byId('btnExportContactsCsv')?.addEventListener('click', () => {
+    const sid = byId('contactsSessionSelect').value;
+    if (!sid) return showToast('Pilih akun WhatsApp dahulu', 'warn');
+    const params = new URLSearchParams();
+    const qVal = byId('contactSearchInput').value.trim();
+    const tagVal = byId('contactTagFilter').value;
+    const statusVal = byId('contactStatusFilter').value;
+    if (qVal) params.set('q', qVal);
+    if (tagVal) params.set('tagId', tagVal);
+    if (statusVal !== '') params.set('optedOut', statusVal);
+    downloadAuthorizedFile(
+      `/api/sessions/${encodeURIComponent(sid)}/contacts/export?${params.toString()}`,
+      `contacts-${sid}.csv`
+    );
+  });
+
+  async function runContactsBulkAction(action, extra = {}, successMsg = 'Aksi massal selesai') {
+    const sid = byId('contactsSessionSelect').value;
+    const contactIds = Array.from(state.selectedContactIds);
+    if (!sid || contactIds.length === 0) return;
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/bulk-action`, {
+        method: 'POST',
+        body: JSON.stringify({ contactIds, action, ...extra }),
+      });
+      showToast(`${successMsg} (${res.data.affectedCount} kontak)`, 'success');
+      await loadContactsViewData(state.contactsPagination.page);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  byId('bulkContactTagSelect')?.addEventListener('change', updateContactSelectionToolbar);
+  byId('btnBulkAddTag')?.addEventListener('click', () => {
+    const tagId = Number(byId('bulkContactTagSelect').value);
+    if (!tagId) return showToast('Pilih tag terlebih dahulu', 'warn');
+    runContactsBulkAction('add_tag', { tagId }, 'Tag ditambahkan ke kontak terpilih');
+  });
+  byId('btnBulkRemoveTag')?.addEventListener('click', () => {
+    const tagId = Number(byId('bulkContactTagSelect').value);
+    if (!tagId) return showToast('Pilih tag yang ingin dilepas dahulu', 'warn');
+    runContactsBulkAction('remove_tag', { tagId }, 'Tag dilepas dari kontak terpilih');
+  });
+  byId('btnBulkOptOut')?.addEventListener('click', () => {
+    runContactsBulkAction('opt_out', {}, 'Kontak ditandai Opt-Out');
+  });
+  byId('btnBulkOptIn')?.addEventListener('click', () => {
+    runContactsBulkAction('opt_in', {}, 'Kontak diaktifkan kembali');
+  });
+
+  byId('contactsListContainer')?.addEventListener('click', async (e) => {
+    const sid = byId('contactsSessionSelect').value;
+    const editBtn = e.target.closest('button[data-contact-edit]');
+    if (editBtn) {
+      const c = state.contacts.find((x) => String(x.id) === editBtn.dataset.contactEdit);
+      if (c) {
+        switchKontakEditorSubtab('manual');
+        byId('contactFormId').value = String(c.id);
+        byId('contactFormTitle').textContent = `Ubah Kontak (${c.phone_number})`;
+        byId('contactPhoneInput').value = c.phone_number;
+        byId('contactNameInput').value = c.name || '';
+        if (byId('contactNotesInput')) byId('contactNotesInput').value = c.notes || '';
+        byId('contactCustomFieldsInput').value = Object.entries(c.custom_fields || {})
+          .map(([k, v]) => `${k}=${v}`)
+          .join(', ');
+        byId('contactOptOutCheck').checked = Boolean(c.is_opted_out);
+        const tagSet = new Set((c.tags || []).map((t) => String(t.id)));
+        document.querySelectorAll('.contact-tag-check').forEach((cb) => {
+          cb.checked = tagSet.has(cb.value);
+        });
+        byId('contactForm')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return;
+    }
+
+    const delBtn = e.target.closest('button[data-contact-del]');
+    if (delBtn) {
+      const contactId = delBtn.dataset.contactDel;
+      openConfirmModal(
+        'Hapus Kontak',
+        `Hapus kontak ini dari buku kontak akun "${sid}"?`,
+        async () => {
+          try {
+            await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/${contactId}`, {
+              method: 'DELETE',
+            });
+            state.selectedContactIds.delete(Number(contactId));
+            showToast('Kontak dihapus', 'info');
+            await loadContactsViewData(state.contactsPagination.page);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        }
+      );
+    }
+  });
+}

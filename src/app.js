@@ -1,0 +1,655 @@
+require('dotenv').config();
+const http = require('http');
+const path = require('path');
+const express = require('express');
+const cors = require('cors');
+const { Server } = require('socket.io');
+
+const db = require('./config/db');
+const { initRedis, getRedisStatus, pingRedis, closeRedis } = require('./config/redis');
+const { createGzipMiddleware } = require('./middlewares/compressionMiddleware');
+const {
+  resolveAuthFromRequest,
+  isAdminOrMaster,
+  hasApiScope,
+  enforceSameOriginOnCookieAuth,
+  createApiRateLimiter,
+} = require('./middlewares/authMiddleware');
+const AuthService = require('./services/AuthService');
+const SessionManager = require('./services/SessionManager');
+const QueueService = require('./services/QueueService');
+const SchedulerService = require('./services/SchedulerService');
+const WebhookService = require('./services/WebhookService');
+const { appendFileLog } = require('./utils/logger');
+const { getSafeErrorMessage } = require('./utils/errorSanitizer');
+const authRoutes = require('./routes/authRoutes');
+const userRoutes = require('./routes/userRoutes');
+const sessionRoutes = require('./routes/sessionRoutes');
+const messageRoutes = require('./routes/messageRoutes');
+const automationRoutes = require('./routes/automationRoutes');
+const systemRoutes = require('./routes/systemRoutes');
+const systemController = require('./controllers/systemController');
+
+function createSocketAuthMiddleware() {
+  return (socket, next) => {
+    const resolved = resolveAuthFromRequest({
+      apiKeyHeader: socket.handshake.auth?.apiKey || socket.handshake.headers['x-api-key'],
+      authHeader: socket.handshake.auth?.token ? `Bearer ${socket.handshake.auth.token}` : socket.handshake.headers.authorization,
+      cookieHeader: socket.handshake.headers.cookie,
+      clientIp: socket.handshake.address || socket.conn?.remoteAddress || null,
+    });
+
+    if (!resolved.ok) {
+      return next(new Error(`Unauthorized: ${resolved.error}`));
+    }
+
+    socket.data.auth = resolved.auth;
+    return next();
+  };
+}
+
+function wrapRoomScopedEmitter(io) {
+  const originalEmit = io.emit.bind(io);
+  return {
+    originalEmit,
+    scopedEmit(eventName, payload) {
+      if (payload && payload.session_id && payload.session_id !== 'system') {
+        io.to('master').to(`session:${payload.session_id}`).emit(eventName, payload);
+        return true;
+      }
+      io.to('master').emit(eventName, payload);
+      return true;
+    },
+  };
+}
+
+function createApp(options = {}) {
+  db.initDb(options.dbPath);
+  AuthService.ensureInitialAdmin();
+
+  const app = express();
+  const server = http.createServer(app);
+  const rawTrustProxy = String(process.env.TRUST_PROXY ?? 'loopback').trim();
+  if (rawTrustProxy) {
+    if (rawTrustProxy === 'true') app.set('trust proxy', true);
+    else if (rawTrustProxy === 'false') app.set('trust proxy', false);
+    else if (/^\d+$/.test(rawTrustProxy)) app.set('trust proxy', Number(rawTrustProxy));
+    else app.set('trust proxy', rawTrustProxy);
+  }
+
+  const rawCors = String(process.env.CORS_ORIGIN || '').trim();
+  const corsOptions = !rawCors
+    ? { origin: false, credentials: false }
+    : rawCors === '*'
+      ? { origin: '*', credentials: false }
+      : {
+          origin: rawCors
+            .split(',')
+            .map((o) => o.trim())
+            .filter(Boolean),
+          credentials: true,
+        };
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.secure || process.env.COOKIE_SECURE === 'true') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
+    );
+    next();
+  });
+  app.use(cors(corsOptions));
+  app.use(createGzipMiddleware({ thresholdBytes: 1024 }));
+
+  const largeJsonParser = express.json({ limit: process.env.MEDIA_BODY_LIMIT || '45mb' });
+  const defaultJsonParser = express.json({ limit: process.env.JSON_BODY_LIMIT || '2mb' });
+  app.use(
+    [
+      '/api/messages/send',
+      '/api/messages/send-bulk',
+      '/api/sessions/:sessionId/contacts/import',
+      '/api/auto-replies',
+      '/api/auto-replies/:id',
+      '/api/schedules',
+      '/api/schedules/:id',
+      '/api/campaigns',
+      '/api/campaigns/:id',
+    ],
+    largeJsonParser
+  );
+  app.use(defaultJsonParser);
+  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+
+  app.use('/api', enforceSameOriginOnCookieAuth);
+  const globalApiLimiter = createApiRateLimiter({
+    scope: 'global-api',
+    maxRequests: Number(process.env.GLOBAL_API_RATE_LIMIT_MAX || 600),
+  });
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health' || req.path === '/livez' || req.path === '/readyz') return next();
+    return globalApiLimiter(req, res, next);
+  });
+
+  const io = new Server(server, {
+    cors: corsOptions,
+  });
+
+  io.use(createSocketAuthMiddleware());
+  io.on('connection', (socket) => {
+    const auth = socket.data.auth;
+    socket.data.jti = auth?.jti || null;
+    socket.data.apiKeyId = auth?.apiKeyId || null;
+    if (auth?.userId) {
+      socket.join(`user:${auth.userId}`);
+    }
+    const canJoinMasterRoom =
+      (auth?.type === 'user' && isAdminOrMaster(auth)) ||
+      auth?.role === 'master' ||
+      (isAdminOrMaster(auth) && (hasApiScope(auth, '*') || (hasApiScope(auth, 'sessions:read') && hasApiScope(auth, 'messages:read'))));
+
+    if (canJoinMasterRoom) {
+      socket.join('master');
+    } else if (auth?.sessionId) {
+      socket.join(`session:${auth.sessionId}`);
+    } else if (auth?.userId) {
+      for (const sid of db.getUserSessionIds(auth.userId)) {
+        socket.join(`session:${sid}`);
+      }
+    }
+
+    socket.emit('gateway:hello', {
+      type: auth?.type || 'guest',
+      role: auth?.role || 'guest',
+      username: auth?.username || null,
+      fullName: auth?.fullName || null,
+      canCreateSessions: isAdminOrMaster(auth) ? true : Boolean(auth?.canCreateSessions),
+      maxSessions: isAdminOrMaster(auth) ? 0 : Number(auth?.maxSessions || 0),
+      sessionId: auth?.sessionId || null,
+      queueMode: QueueService.getMode(),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  const sanitizeSocketPayload = (payload) => {
+    if (payload && typeof payload === 'object' && !Array.isArray(payload) && 'api_key' in payload) {
+      const { api_key: _ak, ...safe } = payload;
+      return safe;
+    }
+    return payload;
+  };
+
+  // Route per-session events to master/admin operators and authorized session rooms only.
+  const ioBridge = {
+    emit(eventName, rawPayload) {
+      const payload = sanitizeSocketPayload(rawPayload);
+      if (eventName === 'queue:updated' && payload?.queues) {
+        io.to('master').emit('queue:updated', payload);
+        for (const [sid, qStats] of Object.entries(payload.queues)) {
+          io.to(`session:${sid}`).emit('queue:updated', {
+            mode: payload.mode,
+            queues: { [sid]: qStats },
+            totals: qStats,
+          });
+        }
+        return;
+      }
+      if (payload && payload.session_id && payload.session_id !== 'system') {
+        io.to('master').to(`session:${payload.session_id}`).emit(eventName, payload);
+        return;
+      }
+      io.to('master').emit(eventName, payload);
+    },
+    to(room) {
+      return io.to(room);
+    },
+    disconnectUserSockets(userId) {
+      const userRoom = `user:${userId}`;
+      const sockets = io.sockets.adapter.rooms.get(userRoom);
+      if (!sockets) return;
+      for (const socketId of Array.from(sockets)) {
+        const clientSocket = io.sockets.sockets.get(socketId);
+        if (clientSocket) {
+          clientSocket.emit('auth:revoked', { reason: 'Sesi pengguna telah dihentikan atau dicabut' });
+          clientSocket.disconnect(true);
+        }
+      }
+    },
+    disconnectUserSocketsByJti(userId, jti) {
+      const userRoom = `user:${userId}`;
+      const sockets = io.sockets.adapter.rooms.get(userRoom);
+      if (!sockets || !jti) return;
+      for (const socketId of Array.from(sockets)) {
+        const clientSocket = io.sockets.sockets.get(socketId);
+        if (clientSocket && clientSocket.data?.jti === jti) {
+          clientSocket.emit('auth:revoked', { reason: 'Sesi perangkat ini telah dicabut' });
+          clientSocket.disconnect(true);
+        }
+      }
+    },
+    disconnectSessionKeySockets(sessionId) {
+      const room = `session:${sessionId}`;
+      const sockets = io.sockets.adapter.rooms.get(room);
+      if (!sockets) return;
+      for (const socketId of Array.from(sockets)) {
+        const clientSocket = io.sockets.sockets.get(socketId);
+        if (clientSocket && clientSocket.data?.auth?.type === 'apikey' && clientSocket.data?.auth?.sessionId === sessionId) {
+          clientSocket.emit('auth:revoked', { reason: 'API key sesi telah diperbarui' });
+          clientSocket.disconnect(true);
+        }
+      }
+    },
+    disconnectApiKeySockets(apiKeyId) {
+      const targetId = Number(apiKeyId);
+      if (!targetId) return;
+      for (const clientSocket of io.sockets.sockets.values()) {
+        if (Number(clientSocket.data?.apiKeyId) === targetId) {
+          clientSocket.emit('auth:revoked', { reason: 'API key telah dicabut' });
+          clientSocket.disconnect(true);
+        }
+      }
+    },
+    syncUserRooms(userId, allowedSessionIds) {
+      const user = typeof db.isDbOpen === 'function' && db.isDbOpen() ? db.getUserById(userId) : null;
+      if (!user || !user.is_active) {
+        ioBridge.disconnectUserSockets(userId);
+        return;
+      }
+      const allowedSet = new Set(allowedSessionIds);
+      const userRoom = `user:${userId}`;
+      const sockets = io.sockets.adapter.rooms.get(userRoom);
+      if (!sockets) return;
+      for (const socketId of sockets) {
+        const clientSocket = io.sockets.sockets.get(socketId);
+        if (!clientSocket) continue;
+        for (const roomName of Array.from(clientSocket.rooms)) {
+          if (roomName.startsWith('session:') && !allowedSet.has(roomName.slice(8))) {
+            clientSocket.emit('session:revoked', { session_id: roomName.slice(8) });
+            clientSocket.leave(roomName);
+          }
+        }
+        for (const sid of allowedSet) {
+          clientSocket.join(`session:${sid}`);
+        }
+      }
+    },
+  };
+
+  app.set('disconnectUserSockets', (userId) => ioBridge.disconnectUserSockets(userId));
+  app.set('disconnectUserSocketsByJti', (userId, jti) => ioBridge.disconnectUserSocketsByJti(userId, jti));
+  app.set('disconnectSessionKeySockets', (sessionId) => ioBridge.disconnectSessionKeySockets(sessionId));
+  app.set('disconnectApiKeySockets', (apiKeyId) => ioBridge.disconnectApiKeySockets(apiKeyId));
+  app.set('ioInstance', io);
+  SessionManager.setSocketIO(ioBridge);
+
+  app.get(['/livez', '/api/livez'], (_req, res) => {
+    return res.json({ status: 'alive', uptimeSeconds: Math.floor(process.uptime()) });
+  });
+
+  app.get(['/readyz', '/api/readyz'], async (_req, res) => {
+    const dbReady = typeof db.pingDb === 'function' ? db.pingDb() : (typeof db.isDbOpen !== 'function' || db.isDbOpen());
+    if (!dbReady) {
+      return res.status(503).json({ status: 'not_ready', reason: 'database_unavailable' });
+    }
+    const queueMode = QueueService.getMode();
+    const redisStatus = getRedisStatus();
+    if (queueMode === 'bullmq') {
+      const redisOk = await pingRedis().catch(() => false);
+      if (!redisOk) {
+        return res.status(503).json({
+          status: 'not_ready',
+          db: 'ok',
+          queueMode,
+          redis: getRedisStatus(),
+          reason: 'redis_unavailable',
+        });
+      }
+    }
+    return res.json({
+      status: 'ready',
+      db: 'ok',
+      queueMode,
+      redis: redisStatus,
+    });
+  });
+
+  app.get('/metrics', async (req, res) => {
+    const metricsPublic = String(process.env.METRICS_PUBLIC || '').toLowerCase() === 'true';
+    if (!metricsPublic) {
+      const resolved = resolveAuthFromRequest({
+        apiKeyHeader: req.get('X-API-Key'),
+        authHeader: req.get('Authorization'),
+        cookieHeader: req.headers.cookie,
+        clientIp: req.ip || null,
+      });
+      if (!resolved.ok || !isAdminOrMaster(resolved.auth)) {
+        return res.status(401).type('text/plain').send('Unauthorized');
+      }
+    }
+    const mem = process.memoryUsage();
+    const summary = db.getGatewaySummaryStats();
+    const dbMeta = typeof db.getDbStatsMeta === 'function' ? db.getDbStatsMeta() : { sizeBytes: 0, walBytes: 0 };
+    const sessionMetrics = typeof SessionManager.getMetrics === 'function' ? SessionManager.getMetrics() : { activeBrowsers: 0 };
+    const webhookMetrics = typeof WebhookService.getMetrics === 'function' ? WebhookService.getMetrics() : { dispatchedTotal: 0, deliveredTotal: 0, failedTotal: 0 };
+    const qStats = await QueueService.getStats().catch(() => ({
+      totals: { waiting: 0, active: 0, completed: 0, failed: 0, paused: 0 },
+    }));
+    const lines = [
+      '# HELP wa_gateway_uptime_seconds Process uptime in seconds',
+      '# TYPE wa_gateway_uptime_seconds gauge',
+      `wa_gateway_uptime_seconds ${Math.floor(process.uptime())}`,
+      '# HELP wa_gateway_memory_rss_bytes Resident set size in bytes',
+      '# TYPE wa_gateway_memory_rss_bytes gauge',
+      `wa_gateway_memory_rss_bytes ${mem.rss}`,
+      '# HELP wa_gateway_memory_heap_used_bytes V8 heap used in bytes',
+      '# TYPE wa_gateway_memory_heap_used_bytes gauge',
+      `wa_gateway_memory_heap_used_bytes ${mem.heapUsed}`,
+      '# HELP wa_gateway_db_size_bytes SQLite main plus WAL size in bytes',
+      '# TYPE wa_gateway_db_size_bytes gauge',
+      `wa_gateway_db_size_bytes ${dbMeta.sizeBytes || 0}`,
+      '# HELP wa_gateway_db_wal_bytes SQLite WAL file size in bytes',
+      '# TYPE wa_gateway_db_wal_bytes gauge',
+      `wa_gateway_db_wal_bytes ${dbMeta.walBytes || 0}`,
+      '# HELP wa_gateway_active_browsers Active Chromium WhatsApp client instances',
+      '# TYPE wa_gateway_active_browsers gauge',
+      `wa_gateway_active_browsers ${sessionMetrics.activeBrowsers || 0}`,
+      '# HELP wa_gateway_sessions_total Total configured WhatsApp sessions',
+      '# TYPE wa_gateway_sessions_total gauge',
+      `wa_gateway_sessions_total ${summary.totalSessions || 0}`,
+      '# HELP wa_gateway_sessions_connected Connected WhatsApp sessions',
+      '# TYPE wa_gateway_sessions_connected gauge',
+      `wa_gateway_sessions_connected ${summary.connectedSessions || 0}`,
+      '# HELP wa_gateway_messages_sent_total Cumulative outbound messages sent',
+      '# TYPE wa_gateway_messages_sent_total counter',
+      `wa_gateway_messages_sent_total ${summary.totalMessagesSent || 0}`,
+      '# HELP wa_gateway_messages_failed_total Total failed message logs',
+      '# TYPE wa_gateway_messages_failed_total counter',
+      `wa_gateway_messages_failed_total ${summary.failedLogs || 0}`,
+      '# HELP wa_gateway_messages_inbound_total Total inbound messages received',
+      '# TYPE wa_gateway_messages_inbound_total counter',
+      `wa_gateway_messages_inbound_total ${summary.inboundLogs || 0}`,
+      '# HELP wa_gateway_queue_waiting Waiting/delayed jobs across queues',
+      '# TYPE wa_gateway_queue_waiting gauge',
+      `wa_gateway_queue_waiting ${qStats.totals?.waiting || 0}`,
+      '# HELP wa_gateway_queue_active Active processing jobs',
+      '# TYPE wa_gateway_queue_active gauge',
+      `wa_gateway_queue_active ${qStats.totals?.active || 0}`,
+      '# HELP wa_gateway_queue_paused Paused jobs across queues',
+      '# TYPE wa_gateway_queue_paused gauge',
+      `wa_gateway_queue_paused ${qStats.totals?.paused || 0}`,
+      '# HELP wa_gateway_queue_failed Failed jobs across queues',
+      '# TYPE wa_gateway_queue_failed gauge',
+      `wa_gateway_queue_failed ${qStats.totals?.failed || 0}`,
+      '# HELP wa_gateway_webhooks_dispatched_total Total webhook delivery attempts initiated',
+      '# TYPE wa_gateway_webhooks_dispatched_total counter',
+      `wa_gateway_webhooks_dispatched_total ${webhookMetrics.dispatchedTotal || 0}`,
+      '# HELP wa_gateway_webhooks_failed_total Total failed webhook dispatches',
+      '# TYPE wa_gateway_webhooks_failed_total counter',
+      `wa_gateway_webhooks_failed_total ${webhookMetrics.failedTotal || 0}`,
+      '# HELP wa_gateway_webhooks_circuit_open Number of webhook endpoints with open circuit breaker',
+      '# TYPE wa_gateway_webhooks_circuit_open gauge',
+      `wa_gateway_webhooks_circuit_open ${webhookMetrics.openCircuits || 0}`,
+    ];
+    return res.type('text/plain; version=0.0.4; charset=utf-8').send(`${lines.join('\n')}\n`);
+  });
+
+  app.get('/api/health', (req, res) => {
+    const resolved = resolveAuthFromRequest({
+      apiKeyHeader: req.get('X-API-Key'),
+      authHeader: req.get('Authorization'),
+      cookieHeader: req.headers.cookie,
+      clientIp: req.ip || null,
+    });
+    const basePayload = {
+      success: true,
+      status: 'ok',
+      uptimeSeconds: Math.floor(process.uptime()),
+      queueMode: QueueService.getMode(),
+    };
+    if (!resolved.ok || !isAdminOrMaster(resolved.auth)) {
+      return res.json(basePayload);
+    }
+
+    const mem = process.memoryUsage();
+    const summary = db.getGatewaySummaryStats();
+    const redis = getRedisStatus();
+    return res.json({
+      ...basePayload,
+      redis,
+      memoryUsageMB: {
+        rss: Math.round(mem.rss / 1024 / 1024),
+        heapUsed: Math.round(mem.heapUsed / 1024 / 1024),
+      },
+      summary,
+    });
+  });
+
+  app.get('/api/docs/openapi.json', systemController.getOpenApiSpec);
+
+  app.use('/api/auth', authRoutes);
+  app.use('/api/users', userRoutes);
+  app.use('/api/sessions', sessionRoutes);
+  app.use('/api/messages', messageRoutes);
+  app.use('/api/system', systemRoutes);
+  app.use('/api', automationRoutes);
+
+  app.use('/api', (req, res) => {
+    res.status(404).json({ success: false, error: 'Endpoint API tidak ditemukan' });
+  });
+
+  const publicDir = path.join(__dirname, '..', 'public');
+  app.use('/vendor', express.static(path.join(publicDir, 'vendor'), { maxAge: '7d' }));
+  app.use(express.static(publicDir));
+
+  app.get(['/', '/login', '/register', '/dashboard'], (req, res) => {
+    res.sendFile(path.join(publicDir, 'index.html'));
+  });
+
+  app.use((err, req, res, next) => {
+    if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+      return res.status(400).json({ success: false, error: 'JSON body tidak valid' });
+    }
+    if (err?.type === 'entity.too.large' || err?.status === 413) {
+      return res.status(413).json({
+        success: false,
+        error: 'Ukuran payload melebihi batas maksimum server',
+      });
+    }
+    const status = err?.status || 500;
+    if (status >= 500) {
+      appendFileLog('error', `[HTTP ${status}] ${req.method} ${req.originalUrl}: ${err?.message || err}`);
+      if (process.env.NODE_ENV === 'production') {
+        console.error('[HTTP Error]', err?.stack || err?.message || err);
+      }
+      return res.status(status).json({
+        success: false,
+        error: getSafeErrorMessage(err, 'Terjadi kesalahan internal server'),
+      });
+    }
+    return res.status(status).json({ success: false, error: err.message || 'Internal Server Error' });
+  });
+
+  return { app, server, io, ioBridge };
+}
+
+const LISTEN_ERROR_MESSAGES = {
+  EADDRINUSE: (port) =>
+    `Port ${port} sudah digunakan oleh proses lain (EADDRINUSE). Hentikan proses yang memakai port ${port} atau ubah PORT di .env.`,
+  EACCES: (port) =>
+    `Akses ke port ${port} ditolak (EACCES). Gunakan port >= 1024 atau ubah PORT di .env.`,
+};
+
+function resolveListenPort(explicitPort) {
+  const hasExplicit = explicitPort !== undefined && explicitPort !== null && explicitPort !== '';
+  const hasEnv = process.env.PORT !== undefined && String(process.env.PORT).trim() !== '';
+  const raw = hasExplicit ? explicitPort : hasEnv ? process.env.PORT : 3000;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    const err = new Error(`PORT tidak valid: "${raw}". Gunakan angka bulat 0-65535.`);
+    err.code = 'ERR_INVALID_PORT';
+    throw err;
+  }
+  return port;
+}
+
+function listenServer(server, port, host) {
+  return new Promise((resolve, reject) => {
+    const onError = (err) => {
+      server.off('listening', onListening);
+      const buildMessage = LISTEN_ERROR_MESSAGES[err?.code];
+      if (buildMessage) {
+        const wrapped = new Error(buildMessage(port));
+        wrapped.code = err.code;
+        wrapped.cause = err;
+        return reject(wrapped);
+      }
+      return reject(err);
+    };
+
+    const onListening = () => {
+      server.off('error', onError);
+      const addr = server.address();
+      const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+      console.log(`[Server] wa-multi-gateway berjalan di http://localhost:${boundPort}`);
+      resolve(boundPort);
+    };
+
+    server.once('error', onError);
+    server.once('listening', onListening);
+    if (host) {
+      server.listen(port, host);
+    } else {
+      server.listen(port);
+    }
+  });
+}
+
+async function cleanupStartupResources() {
+  SchedulerService.stop();
+  await QueueService.shutdown().catch(() => {});
+  await closeRedis().catch(() => {});
+  db.closeDb();
+}
+
+async function startServer(options = {}) {
+  const port = resolveListenPort(options.port);
+
+  if (!process.env.MASTER_API_KEY) {
+    console.warn(
+      '[Auth] MASTER_API_KEY belum diatur di .env. Endpoint admin akan menolak permintaan hingga MASTER_API_KEY diisi.'
+    );
+  }
+  AuthService.warnMissingAuthSecrets();
+
+  const redisResult = await initRedis();
+  console.log(
+    `[Queue] Mode: ${redisResult.available ? 'BullMQ (Redis)' : 'In-Memory Fallback'} (${redisResult.reason})`
+  );
+
+  let server;
+  try {
+    ({ server } = createApp(options));
+    await listenServer(server, port, options.host);
+  } catch (err) {
+    await cleanupStartupResources();
+    throw err;
+  }
+
+  // Pause persisted BullMQ queues BEFORE workers attach, then restore WhatsApp sessions.
+  if (redisResult.available) {
+    const sessionsList = db.getAllSessions();
+    const autoPauseIds = sessionsList
+      .filter((s) => ['connected', 'authenticated', 'connecting', 'qr_ready', 'disconnected'].includes(s.status))
+      .map((s) => s.session_id);
+    await QueueService.restoreKnownQueues(
+      sessionsList.map((s) => s.session_id),
+      { pauseAutoForIds: autoPauseIds }
+    );
+  } else {
+    const recovered = db.reconcileStrandedMemoryQueueLogs(
+      'Server restart sebelum pesan di antrean memori sempat dikirim'
+    );
+    if (recovered > 0) {
+      console.warn(`[Queue] ${recovered} pesan antrean memori yang tertinggal saat restart ditandai gagal`);
+    }
+  }
+  SessionManager.restoreAllSessions().catch((err) => {
+    console.error('[Restore] Gagal memulihkan sesi:', err.message);
+  });
+  SchedulerService.start(15000);
+
+  let shuttingDown = false;
+  const gracefulShutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n[Shutdown] Menerima ${signal}, menutup sesi dan antrean...`);
+
+    const ioInstance = app.get('ioInstance');
+    if (ioInstance && typeof ioInstance.close === 'function') {
+      try {
+        ioInstance.close();
+      } catch {}
+    }
+    await Promise.race([
+      new Promise((resolve) => server.close(resolve)),
+      new Promise((resolve) => setTimeout(resolve, 3500)),
+    ]);
+    if (typeof server.closeAllConnections === 'function') {
+      try {
+        server.closeAllConnections();
+      } catch {}
+    }
+
+    await SchedulerService.stopAndDrain(5000);
+    await QueueService.shutdown();
+    await SessionManager.shutdownAll();
+    await closeRedis();
+    db.closeDb();
+    process.exit(0);
+  };
+
+  if (options.handleSignals !== false) {
+    const onSigint = () => gracefulShutdown('SIGINT');
+    const onSigterm = () => gracefulShutdown('SIGTERM');
+    process.on('SIGINT', onSigint);
+    process.on('SIGTERM', onSigterm);
+    server.once('close', () => {
+      process.off('SIGINT', onSigint);
+      process.off('SIGTERM', onSigterm);
+    });
+  }
+
+  server.once('close', () => {
+    SchedulerService.stop();
+  });
+
+  return server;
+}
+
+if (require.main === module) {
+  startServer().catch((err) => {
+    const expectedCodes = new Set([
+      'EADDRINUSE',
+      'EACCES',
+      'ERR_INVALID_PORT',
+      'ERR_INSECURE_PRODUCTION_SECRET',
+    ]);
+    if (err && expectedCodes.has(err.code)) {
+      console.error(`[Fatal] Gagal menjalankan server: ${err.message}`);
+    } else {
+      console.error('[Fatal] Gagal menjalankan server:', err);
+    }
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  createApp,
+  startServer,
+  wrapRoomScopedEmitter,
+};

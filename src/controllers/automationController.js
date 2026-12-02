@@ -1,0 +1,1657 @@
+const db = require('../config/db');
+const WebhookService = require('../services/WebhookService');
+const MessageComposer = require('../services/MessageComposerService');
+const SchedulerService = require('../services/SchedulerService');
+const QueueService = require('../services/QueueService');
+const { isAdminOrMaster, canAccessTemplate } = require('../middlewares/authMiddleware');
+const mediaStore = require('../utils/mediaStore');
+const { sendServerError } = require('../utils/errorSanitizer');
+
+const HHMM_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const VAR_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,50}$/;
+
+function extractSingleTokenVarKey(tokenText) {
+  const m = String(tokenText || '')
+    .trim()
+    .match(/^\{\{\s*([a-zA-Z0-9_-]+)(?:\|[^}]*)?\s*\}\}$/);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function validateAndBuildMessageTokenPayload(req, { existing = null } = {}) {
+  const body = req.body || {};
+  const isCreate = !existing;
+  const out = {};
+
+  if (isCreate || body.label !== undefined) {
+    const label = String(body.label || '').trim();
+    if (!label) return { status: 400, error: 'Label kata kunci wajib diisi' };
+    if (label.length > 60) return { status: 400, error: 'Label kata kunci maksimal 60 karakter' };
+    out.label = label;
+  }
+
+  if (isCreate || body.token_text !== undefined) {
+    const token_text = String(body.token_text || '').trim();
+    if (!token_text) return { status: 400, error: 'Teks sisipan (token) wajib diisi' };
+    if (token_text.length > 1000) return { status: 400, error: 'Teks sisipan maksimal 1000 karakter' };
+    out.token_text = token_text;
+  }
+
+  if (isCreate || body.category !== undefined) {
+    const cat = String(body.category || 'umum').trim() || 'umum';
+    if (cat.length > 40) return { status: 400, error: 'Kategori kata kunci maksimal 40 karakter' };
+    out.category = cat;
+  }
+
+  if (isCreate || body.description !== undefined) {
+    const desc = body.description !== null && body.description !== undefined ? String(body.description).trim() : '';
+    if (desc.length > 160) return { status: 400, error: 'Keterangan kata kunci maksimal 160 karakter' };
+    out.description = desc || null;
+  }
+
+  if (isCreate || body.default_value !== undefined) {
+    const defVal = body.default_value !== null && body.default_value !== undefined ? String(body.default_value).trim() : '';
+    if (defVal.length > 500) return { status: 400, error: 'Nilai default variabel maksimal 500 karakter' };
+    out.default_value = defVal || null;
+  }
+
+  const effectiveTokenText = out.token_text !== undefined ? out.token_text : existing?.token_text || '';
+  const effectiveDefaultValue = out.default_value !== undefined ? out.default_value : existing?.default_value || null;
+
+  if (body.var_key !== undefined) {
+    const rawVarKey = body.var_key ? String(body.var_key).trim().toLowerCase() : '';
+    if (rawVarKey) {
+      if (!VAR_KEY_PATTERN.test(rawVarKey)) {
+        return { status: 400, error: 'Nama variabel hanya boleh huruf, angka, underscore (_), atau strip (-)' };
+      }
+      if (MessageComposer.BUILTIN_VAR_NAMES.has(rawVarKey)) {
+        return { status: 400, error: `Variabel bawaan sistem "{{${rawVarKey}}}" tidak dapat ditimpa` };
+      }
+    }
+    out.var_key = rawVarKey || null;
+  } else if (isCreate && effectiveDefaultValue) {
+    const derived = extractSingleTokenVarKey(effectiveTokenText);
+    if (derived && !MessageComposer.BUILTIN_VAR_NAMES.has(derived)) {
+      out.var_key = derived;
+    }
+  }
+
+  if (isCreate || body.sort_order !== undefined) {
+    const rawOrder = body.sort_order === '' || body.sort_order === undefined || body.sort_order === null ? 100 : Number(body.sort_order);
+    if (!Number.isFinite(rawOrder) || rawOrder < -999 || rawOrder > 9999) {
+      return { status: 400, error: 'Urutan tampil harus angka antara -999 hingga 9999' };
+    }
+    out.sort_order = Math.round(rawOrder);
+  }
+
+  if (isCreate || body.session_id !== undefined) {
+    const sid = body.session_id ? String(body.session_id).trim() : null;
+    if (sid) {
+      if (!db.getSessionById(sid)) {
+        return { status: 404, error: 'Sesi tidak ditemukan' };
+      }
+      if (!hasSessionAccess(req.auth, sid)) {
+        return { status: 403, error: 'Anda tidak memiliki akses ke sesi ini' };
+      }
+    }
+    out.session_id = sid;
+  }
+
+  const effectiveSessionId = out.session_id !== undefined ? out.session_id : existing?.session_id || null;
+  if (isCreate) {
+    const wantShared = db.parseStrictBoolean(body.is_shared, false) === true;
+    out.is_shared = isAdminOrMaster(req.auth) ? wantShared : Boolean(effectiveSessionId && wantShared);
+  } else if (body.is_shared !== undefined) {
+    const nextShared = db.parseStrictBoolean(body.is_shared, existing.is_shared);
+    if (isAdminOrMaster(req.auth) || effectiveSessionId) {
+      out.is_shared = Boolean(nextShared);
+    }
+  }
+
+  return { ok: true, payload: out };
+}
+
+function parsePositiveIdParam(raw) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function collectRowLocalRefs(row) {
+  const refs = [];
+  if (!row) return refs;
+  if (row.media_url && String(row.media_url).startsWith('local://')) {
+    refs.push(String(row.media_url).trim());
+  }
+  if (Array.isArray(row.media_items)) {
+    for (const it of row.media_items) {
+      const u = it?.url || it?.mediaUrl || it?.mediaRef;
+      if (u && String(u).startsWith('local://')) refs.push(String(u).trim());
+    }
+  }
+  return Array.from(new Set(refs));
+}
+
+function pruneUnreferencedLocalRefs(candidateRefs = []) {
+  const obsolete = [];
+  for (const ref of candidateRefs || []) {
+    if (ref && String(ref).startsWith('local://') && !db.isLocalMediaRefReferencedAnywhere(ref)) {
+      obsolete.push(ref);
+    }
+  }
+  if (obsolete.length > 0) {
+    mediaStore.deleteLocalMediaFiles(obsolete);
+  }
+}
+
+function hasSessionAccess(auth, sessionId) {
+  if (isAdminOrMaster(auth)) return true;
+  if (auth.type === 'apikey' && auth.sessionId) {
+    return auth.sessionId === sessionId;
+  }
+  if (auth.userId) {
+    return Boolean(db.getUserSessionPermission(auth.userId, sessionId));
+  }
+  return false;
+}
+
+function getAccessibleSessionIds(auth) {
+  if (isAdminOrMaster(auth)) return null;
+  if (auth.type === 'apikey' && auth.sessionId) {
+    return [auth.sessionId];
+  }
+  if (auth.userId) {
+    return db.getUserSessionIds(auth.userId);
+  }
+  return [];
+}
+
+function normalizeScheduleDate(raw) {
+  const str = String(raw || '').trim();
+  if (!str) return null;
+  let normalized = str;
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(normalized)) {
+    // Naive datetime inputs without timezone offset come from WIB console UI -> interpret as UTC+07:00.
+    normalized = `${normalized.replace(' ', 'T')}+07:00`;
+  }
+  const dt = new Date(normalized);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+async function listTemplates(req, res) {
+  try {
+    const isAdmin = isAdminOrMaster(req.auth);
+    const accessibleSessionIds = getAccessibleSessionIds(req.auth);
+    const filterSessionId = req.query.session_id ? String(req.query.session_id).trim() : '';
+    if (filterSessionId && !hasSessionAccess(req.auth, filterSessionId)) {
+      return res.status(403).json({ success: false, error: 'Anda tidak memiliki akses ke sesi ini' });
+    }
+    const hasPagination =
+      req.query.page !== undefined ||
+      req.query.limit !== undefined ||
+      req.query.q !== undefined ||
+      req.query.category !== undefined;
+    const result = db.queryTemplates({
+      userId: req.auth.userId || null,
+      isAdmin,
+      accessibleSessionIds,
+      session_id: filterSessionId,
+      q: req.query.q ? String(req.query.q).trim() : '',
+      category: req.query.category ? String(req.query.category).trim() : '',
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: req.query.limit ? Number(req.query.limit) : hasPagination ? 25 : 200,
+    });
+    return res.json({
+      success: true,
+      data: result.rows,
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function getTemplate(req, res) {
+  try {
+    const id = Number(req.params.id);
+    const tpl = db.getTemplateById(id);
+    if (!tpl) {
+      return res.status(404).json({ success: false, error: 'Template tidak ditemukan' });
+    }
+    if (!canAccessTemplate(req.auth, tpl)) {
+      return res.status(403).json({ success: false, error: 'Anda tidak memiliki akses ke template ini' });
+    }
+    return res.json({ success: true, data: tpl });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function createTemplate(req, res) {
+  try {
+    const title = String(req.body?.title || '').trim();
+    const category = String(req.body?.category || 'umum').trim() || 'umum';
+    const body = String(req.body?.body || '').trim();
+    const session_id = req.body?.session_id ? String(req.body.session_id).trim() : null;
+    const variants = Array.isArray(req.body?.variants) ? req.body.variants : [];
+    const wantShared =
+      isAdminOrMaster(req.auth) && db.parseStrictBoolean(req.body?.is_shared, false) === true;
+
+    if (!title || !body) {
+      return res.status(400).json({ success: false, error: 'Judul dan isi template wajib diisi' });
+    }
+    if (session_id) {
+      if (!db.getSessionById(session_id)) {
+        return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+      }
+      if (!hasSessionAccess(req.auth, session_id)) {
+        return res.status(403).json({ success: false, error: 'Anda tidak memiliki akses ke sesi ini' });
+      }
+    }
+
+    const created = db.createTemplate({
+      owner_user_id: req.auth.userId || null,
+      session_id,
+      title,
+      category,
+      body,
+      variants,
+      is_shared: wantShared,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'template.create',
+      target: String(created.id),
+      detail: `${title} (${session_id || 'global'})`,
+      ip_address: req.ip || null,
+    });
+    return res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function updateTemplate(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID template tidak valid' });
+    }
+    const existing = db.getTemplateById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Template tidak ditemukan' });
+    }
+    if (!canAccessTemplate(req.auth, existing, { forWrite: true })) {
+      return res.status(403).json({ success: false, error: 'Hanya pembuat template, pemilik sesi, atau admin yang dapat mengubah' });
+    }
+
+    const patch = {};
+    if (req.body?.title !== undefined) {
+      const cleanTitle = String(req.body.title).trim();
+      if (!cleanTitle) {
+        return res.status(400).json({ success: false, error: 'Judul template tidak boleh kosong' });
+      }
+      patch.title = cleanTitle;
+    }
+    if (req.body?.category !== undefined) {
+      patch.category = String(req.body.category).trim() || 'umum';
+    }
+    if (req.body?.body !== undefined) {
+      const cleanBody = String(req.body.body).trim();
+      if (!cleanBody) {
+        return res.status(400).json({ success: false, error: 'Isi template tidak boleh kosong' });
+      }
+      patch.body = cleanBody;
+    }
+    if (req.body?.variants !== undefined) {
+      patch.variants = Array.isArray(req.body.variants) ? req.body.variants : [];
+    }
+    if (req.body?.is_shared !== undefined && isAdminOrMaster(req.auth)) {
+      patch.is_shared = db.parseStrictBoolean(req.body.is_shared, existing.is_shared);
+    }
+    if (req.body?.session_id !== undefined) {
+      const nextSid = req.body.session_id ? String(req.body.session_id).trim() : null;
+      if (nextSid) {
+        if (!db.getSessionById(nextSid)) {
+          return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+        }
+        if (!hasSessionAccess(req.auth, nextSid)) {
+          return res.status(403).json({ success: false, error: 'Anda tidak memiliki akses ke sesi ini' });
+        }
+      }
+      patch.session_id = nextSid;
+    }
+
+    const updated = db.updateTemplate(id, patch);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'template.update',
+      target: String(id),
+      detail: updated?.title || existing.title,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteTemplate(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID template tidak valid' });
+    }
+    const existing = db.getTemplateById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Template tidak ditemukan' });
+    }
+    if (!canAccessTemplate(req.auth, existing, { forWrite: true })) {
+      return res.status(403).json({ success: false, error: 'Hanya pembuat template, pemilik sesi, atau admin yang dapat menghapus' });
+    }
+    db.deleteTemplate(id);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'template.delete',
+      target: String(id),
+      detail: existing.title,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, message: 'Template dihapus' });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function listMessageTokens(req, res) {
+  try {
+    const isAdmin = isAdminOrMaster(req.auth);
+    const accessibleSessionIds = getAccessibleSessionIds(req.auth);
+    const filterSessionId = req.query.session_id ? String(req.query.session_id).trim() : '';
+    if (filterSessionId && filterSessionId !== '__global__' && !hasSessionAccess(req.auth, filterSessionId)) {
+      return res.status(403).json({ success: false, error: 'Anda tidak memiliki akses ke sesi ini' });
+    }
+    const includeGlobal = db.parseStrictBoolean(req.query.include_global, true) !== false;
+    const hasPagination =
+      req.query.page !== undefined ||
+      req.query.limit !== undefined ||
+      req.query.q !== undefined ||
+      req.query.category !== undefined;
+    const result = db.queryMessageTokens({
+      userId: req.auth.userId || null,
+      isAdmin,
+      accessibleSessionIds,
+      session_id: filterSessionId,
+      include_global: includeGlobal,
+      q: req.query.q ? String(req.query.q).trim() : '',
+      category: req.query.category ? String(req.query.category).trim() : '',
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: req.query.limit ? Number(req.query.limit) : hasPagination ? 25 : 200,
+    });
+    return res.json({
+      success: true,
+      data: result.rows,
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function createMessageToken(req, res) {
+  try {
+    const verdict = validateAndBuildMessageTokenPayload(req);
+    if (!verdict.ok) {
+      return res.status(verdict.status).json({ success: false, error: verdict.error });
+    }
+    const created = db.createMessageToken({
+      owner_user_id: req.auth.userId || null,
+      ...verdict.payload,
+      is_system: false,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'message_token.create',
+      target: created.session_id || 'global',
+      detail: `Tambah kata kunci "${created.label}" -> ${created.token_text.slice(0, 80)}`,
+      ip_address: req.ip || null,
+    });
+    return res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function updateMessageToken(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID kata kunci tidak valid' });
+    }
+    const existing = db.getMessageTokenById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Kata kunci tidak ditemukan' });
+    }
+    if (!canAccessTemplate(req.auth, existing, { forWrite: true })) {
+      return res.status(403).json({
+        success: false,
+        error: 'Hanya pembuat, pemilik sesi, atau admin yang dapat mengubah kata kunci ini',
+      });
+    }
+    const verdict = validateAndBuildMessageTokenPayload(req, { existing });
+    if (!verdict.ok) {
+      return res.status(verdict.status).json({ success: false, error: verdict.error });
+    }
+    const updated = db.updateMessageToken(id, verdict.payload);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'message_token.update',
+      target: updated.session_id || 'global',
+      detail: `Ubah kata kunci #${id} "${updated.label}"`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteMessageToken(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID kata kunci tidak valid' });
+    }
+    const existing = db.getMessageTokenById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Kata kunci tidak ditemukan' });
+    }
+    if (!canAccessTemplate(req.auth, existing, { forWrite: true })) {
+      return res.status(403).json({
+        success: false,
+        error: 'Hanya pembuat, pemilik sesi, atau admin yang dapat menghapus kata kunci ini',
+      });
+    }
+    db.deleteMessageToken(id);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'message_token.delete',
+      target: existing.session_id || 'global',
+      detail: `Hapus kata kunci #${id} "${existing.label}"`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, message: 'Kata kunci dihapus' });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function restoreDefaultMessageTokens(req, res) {
+  try {
+    if (!isAdminOrMaster(req.auth)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Hanya admin yang dapat memulihkan kata kunci bawaan global',
+      });
+    }
+    const result = db.restoreDefaultMessageTokens();
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'message_token.restore',
+      target: 'global',
+      detail: `Pulihkan ${result.addedCount} kata kunci bawaan`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function listAutoReplies(req, res) {
+  try {
+    const session_id = req.query.session_id ? String(req.query.session_id).trim() : undefined;
+    if (session_id && !hasSessionAccess(req.auth, session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    const session_ids = getAccessibleSessionIds(req.auth);
+    const hasPagination =
+      req.query.page !== undefined ||
+      req.query.limit !== undefined ||
+      req.query.q !== undefined ||
+      req.query.isActive !== undefined;
+    const result = db.queryAutoReplies({
+      session_id,
+      ...(Array.isArray(session_ids) && !session_id ? { session_ids } : {}),
+      q: req.query.q ? String(req.query.q).trim() : '',
+      isActive: req.query.isActive,
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: req.query.limit ? Number(req.query.limit) : hasPagination ? 25 : 200,
+    });
+    return res.json({
+      success: true,
+      data: result.rows,
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function createAutoReply(req, res) {
+  let newlyCreatedRefs = [];
+  try {
+    const session_id = String(req.body?.session_id || '').trim();
+    const keyword = String(req.body?.keyword || '').trim();
+    const match_type = req.body?.match_type === 'exact' ? 'exact' : 'contains';
+    const reply_text = String(req.body?.reply_text || '').trim();
+    const is_active = db.parseStrictBoolean(req.body?.is_active, true);
+    const active_start = req.body?.active_start ? String(req.body.active_start).trim() : null;
+    const active_end = req.body?.active_end ? String(req.body.active_end).trim() : null;
+    const cooldown_seconds = Math.max(0, Math.floor(Number(req.body?.cooldown_seconds) || 0));
+
+    if (!session_id || !keyword || !reply_text) {
+      return res.status(400).json({
+        success: false,
+        error: 'session_id, keyword, dan reply_text wajib diisi',
+      });
+    }
+    if ((active_start && !HHMM_PATTERN.test(active_start)) || (active_end && !HHMM_PATTERN.test(active_end))) {
+      return res.status(400).json({ success: false, error: 'Format jam aktif wajib HH:MM (mis. 08:00)' });
+    }
+    if (!db.getSessionById(session_id)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+
+    let resolvedMediaUrl = null;
+    const mediaResolution = await mediaStore.resolveOutboundMediaItems(req.body, {
+      validateUrlFn: (u) => WebhookService.validateResolvedUrl(u),
+      onCheckExistingRef: (ref) => !db.isMediaRefUsedByOtherSession(ref, session_id),
+    });
+    if (!mediaResolution.ok) {
+      return res.status(mediaResolution.code || 400).json({ success: false, error: mediaResolution.error });
+    }
+    newlyCreatedRefs = mediaResolution.newlyCreatedRefs || [];
+    resolvedMediaUrl = mediaResolution.primary?.url || null;
+
+    const created = db.createAutoReply({
+      session_id,
+      keyword,
+      match_type,
+      reply_text,
+      is_active,
+      media_url: resolvedMediaUrl,
+      active_start,
+      active_end,
+      cooldown_seconds,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'autoreply.create',
+      target: session_id,
+      detail: `Keyword "${keyword}"`,
+      ip_address: req.ip || null,
+    });
+    return res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+    return sendServerError(res, err);
+  }
+}
+
+async function updateAutoReply(req, res) {
+  let newlyCreatedRefs = [];
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID aturan auto-reply tidak valid' });
+    }
+    const existing = db.getAutoReplyById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Aturan auto-reply tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, existing.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+
+    const body = req.body || {};
+    const patch = {};
+    const oldMediaRef = existing.media_url && String(existing.media_url).startsWith('local://') ? existing.media_url : null;
+    if (body.keyword !== undefined) {
+      const kw = String(body.keyword || '').trim();
+      if (!kw) return res.status(400).json({ success: false, error: 'Keyword tidak boleh kosong' });
+      patch.keyword = kw;
+    }
+    if (body.match_type !== undefined) {
+      patch.match_type = body.match_type === 'exact' ? 'exact' : 'contains';
+    }
+    if (body.reply_text !== undefined) {
+      const rt = String(body.reply_text || '').trim();
+      if (!rt) return res.status(400).json({ success: false, error: 'Teks balasan tidak boleh kosong' });
+      patch.reply_text = rt;
+    }
+    if (body.is_active !== undefined) {
+      patch.is_active = db.parseStrictBoolean(body.is_active, existing.is_active);
+    }
+    const hasMediaChange =
+      body.media_url !== undefined ||
+      body.mediaUrl !== undefined ||
+      body.mediaBase64 !== undefined ||
+      body.media_base64 !== undefined ||
+      body.mediaItems !== undefined;
+    if (body.clearMedia === true || body.media_url === null || body.media_url === '') {
+      patch.media_url = null;
+    } else if (hasMediaChange) {
+      const mediaResolution = await mediaStore.resolveOutboundMediaItems(body, {
+        validateUrlFn: (u) => WebhookService.validateResolvedUrl(u),
+        onCheckExistingRef: (ref) => !db.isMediaRefUsedByOtherSession(ref, existing.session_id),
+      });
+      if (!mediaResolution.ok) {
+        return res.status(mediaResolution.code || 400).json({ success: false, error: mediaResolution.error });
+      }
+      newlyCreatedRefs = mediaResolution.newlyCreatedRefs || [];
+      patch.media_url = mediaResolution.primary?.url || null;
+    }
+    if (body.active_start !== undefined) {
+      const val = body.active_start ? String(body.active_start).trim() : null;
+      if (val && !HHMM_PATTERN.test(val)) {
+        return res.status(400).json({ success: false, error: 'Format active_start wajib HH:MM' });
+      }
+      patch.active_start = val;
+    }
+    if (body.active_end !== undefined) {
+      const val = body.active_end ? String(body.active_end).trim() : null;
+      if (val && !HHMM_PATTERN.test(val)) {
+        return res.status(400).json({ success: false, error: 'Format active_end wajib HH:MM' });
+      }
+      patch.active_end = val;
+    }
+    if (body.cooldown_seconds !== undefined) {
+      patch.cooldown_seconds = Math.max(0, Math.floor(Number(body.cooldown_seconds) || 0));
+    }
+
+    const updated = db.updateAutoReply(id, patch);
+    if (oldMediaRef && patch.media_url !== undefined && patch.media_url !== oldMediaRef) {
+      pruneUnreferencedLocalRefs([oldMediaRef]);
+    }
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'autoreply.update',
+      target: existing.session_id,
+      detail: `Update aturan #${id} (${updated.keyword})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteAutoReply(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID aturan auto-reply tidak valid' });
+    }
+    const existing = db.getAutoReplyById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Aturan auto-reply tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, existing.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+
+    const oldRefs = collectRowLocalRefs(existing);
+    db.deleteAutoReply(id);
+    pruneUnreferencedLocalRefs(oldRefs);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'autoreply.delete',
+      target: existing.session_id,
+      detail: `Hapus aturan #${id} (${existing.keyword})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, message: 'Aturan auto-reply dihapus' });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function listSchedules(req, res) {
+  try {
+    const session_id = req.query.session_id ? String(req.query.session_id).trim() : undefined;
+    if (session_id && !hasSessionAccess(req.auth, session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    const session_ids = getAccessibleSessionIds(req.auth);
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    const result = db.queryScheduledMessages({
+      session_id,
+      ...(Array.isArray(session_ids) && !session_id ? { session_ids } : {}),
+      status: req.query.status ? String(req.query.status).trim() : undefined,
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: req.query.limit ? Number(req.query.limit) : hasPagination ? 25 : 200,
+    });
+    return res.json({
+      success: true,
+      data: result.rows,
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function createSchedule(req, res) {
+  let newlyCreatedRefs = [];
+  try {
+    const session_id = String(req.body?.session_id || '').trim();
+    const target_number = String(req.body?.target_number || req.body?.to || '').trim();
+    const content = String(req.body?.content || req.body?.message || '').trim();
+    const scheduled_at = normalizeScheduleDate(req.body?.scheduled_at);
+
+    if (!session_id || !target_number || !scheduled_at) {
+      return res.status(400).json({
+        success: false,
+        error: 'session_id, target_number, content/media, dan scheduled_at (tanggal valid) wajib diisi',
+      });
+    }
+    if (!db.getSessionById(session_id)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+
+    const mediaResolution = await mediaStore.resolveOutboundMediaItems(req.body, {
+      validateUrlFn: (u) => WebhookService.validateResolvedUrl(u),
+      onCheckExistingRef: (ref) => !db.isMediaRefUsedByOtherSession(ref, session_id),
+    });
+    if (!mediaResolution.ok) {
+      return res.status(mediaResolution.code || 400).json({ success: false, error: mediaResolution.error });
+    }
+    newlyCreatedRefs = mediaResolution.newlyCreatedRefs || [];
+    const mediaItems = mediaResolution.items;
+    const primaryMedia = mediaResolution.primary;
+
+    if (!content && mediaItems.length === 0) {
+      mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+      return res.status(400).json({
+        success: false,
+        error: 'Isi pesan atau lampiran media wajib diisi',
+      });
+    }
+
+    const created = db.createScheduledMessage({
+      session_id,
+      target_number,
+      message_type: mediaItems.length > 0 ? 'media' : 'text',
+      content,
+      media_url: primaryMedia?.url || null,
+      media_items: mediaItems,
+      scheduled_at,
+      created_by: req.auth.actor || null,
+    });
+
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'schedule.create',
+      target: session_id,
+      detail: `Untuk ${target_number} pada ${scheduled_at}`,
+      ip_address: req.ip || null,
+    });
+    return res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+    return sendServerError(res, err);
+  }
+}
+
+async function updateSchedule(req, res) {
+  let newlyCreatedRefs = [];
+  try {
+    const id = Number(req.params.id);
+    const existing = db.getScheduledMessageById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Jadwal tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, existing.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    if (existing.status === 'dispatched') {
+      return res.status(409).json({ success: false, error: 'Jadwal yang sudah dieksekusi tidak dapat diedit' });
+    }
+
+    const patch = {};
+    if (req.body?.target_number !== undefined || req.body?.to !== undefined) {
+      const target = String(req.body?.target_number ?? req.body?.to ?? '').trim();
+      if (!target) {
+        return res.status(400).json({ success: false, error: 'target_number tidak boleh kosong' });
+      }
+      patch.target_number = target;
+    }
+    if (req.body?.content !== undefined || req.body?.message !== undefined) {
+      patch.content = String(req.body?.content ?? req.body?.message ?? '').trim();
+    }
+    if (req.body?.scheduled_at !== undefined) {
+      const normalized = normalizeScheduleDate(req.body.scheduled_at);
+      if (!normalized) {
+        return res.status(400).json({ success: false, error: 'Format tanggal scheduled_at tidak valid' });
+      }
+      patch.scheduled_at = normalized;
+      if (['cancelled', 'failed'].includes(existing.status)) {
+        patch.status = 'pending';
+        patch.error_message = null;
+        patch.first_due_at = null;
+      }
+    }
+
+    const hasExplicitMedia =
+      req.body?.mediaItems !== undefined ||
+      req.body?.media_items !== undefined ||
+      req.body?.attachments !== undefined ||
+      req.body?.media_url !== undefined ||
+      req.body?.mediaUrl !== undefined ||
+      req.body?.mediaBase64 !== undefined ||
+      req.body?.media_base64 !== undefined;
+
+    if (req.body?.clearMedia === true) {
+      patch.media_url = null;
+      patch.media_items = [];
+      patch.message_type = 'text';
+    } else if (hasExplicitMedia) {
+      const mediaResolution = await mediaStore.resolveOutboundMediaItems(req.body, {
+        validateUrlFn: (u) => WebhookService.validateResolvedUrl(u),
+        onCheckExistingRef: (ref) => !db.isMediaRefUsedByOtherSession(ref, existing.session_id),
+      });
+      if (!mediaResolution.ok) {
+        return res.status(mediaResolution.code || 400).json({ success: false, error: mediaResolution.error });
+      }
+      newlyCreatedRefs = mediaResolution.newlyCreatedRefs || [];
+      if (mediaResolution.items.length > 0) {
+        patch.media_url = mediaResolution.primary.url;
+        patch.media_items = mediaResolution.items;
+        patch.message_type = 'media';
+      } else {
+        patch.media_url = null;
+        patch.media_items = [];
+        patch.message_type = 'text';
+      }
+    }
+
+    const effectiveContent = patch.content !== undefined ? patch.content : String(existing.content || '').trim();
+    const effectiveMediaCount =
+      patch.media_items !== undefined
+        ? patch.media_items.length
+        : Array.isArray(existing.media_items) && existing.media_items.length > 0
+          ? existing.media_items.length
+          : existing.media_url
+            ? 1
+            : 0;
+    if (!effectiveContent && effectiveMediaCount === 0) {
+      mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+      return res.status(400).json({ success: false, error: 'Isi pesan atau lampiran media wajib ada' });
+    }
+
+    const oldRefs = collectRowLocalRefs(existing);
+    const updated = db.updateScheduledMessage(id, patch);
+    if (patch.media_items !== undefined || patch.media_url === null) {
+      pruneUnreferencedLocalRefs(oldRefs);
+    }
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'schedule.update',
+      target: existing.session_id,
+      detail: `Edit jadwal #${id}`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+    return sendServerError(res, err);
+  }
+}
+
+async function cancelSchedule(req, res) {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.getScheduledMessageById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Jadwal tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, existing.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    if (existing.status !== 'pending') {
+      return res.status(400).json({
+        success: false,
+        error: `Jadwal berstatus ${existing.status} tidak dapat dibatalkan`,
+      });
+    }
+
+    const updated = db.updateScheduledMessageStatus(id, 'cancelled', 'Dibatalkan oleh pengguna');
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'schedule.cancel',
+      target: existing.session_id,
+      detail: `Batalkan jadwal #${id} (${existing.target_number})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteSchedule(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID jadwal tidak valid' });
+    }
+    const existing = db.getScheduledMessageById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Jadwal tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, existing.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    const oldRefs = collectRowLocalRefs(existing);
+    db.deleteScheduledMessage(id);
+    pruneUnreferencedLocalRefs(oldRefs);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'schedule.delete',
+      target: existing.session_id,
+      detail: `Hapus jadwal #${id} (${existing.target_number})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, message: 'Jadwal pesan dihapus' });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function previewTemplateVariations(req, res) {
+  try {
+    const body = String(req.body?.body || '').trim();
+    const variants = Array.isArray(req.body?.variants) ? req.body.variants : [];
+    const variables = req.body?.variables && typeof req.body.variables === 'object' ? req.body.variables : {};
+    const count = req.body?.count ? Number(req.body.count) : 3;
+    const reqSessionId = req.body?.session_id ? String(req.body.session_id).trim() : null;
+    if (reqSessionId) {
+      if (!hasSessionAccess(req.auth, reqSessionId)) {
+        return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+      }
+    }
+    const session = reqSessionId ? db.getSessionById(reqSessionId) : null;
+
+    if (!body && variants.length === 0) {
+      return res.status(400).json({ success: false, error: 'Isi pesan wajib diisi untuk pratinjau' });
+    }
+
+    const previews = MessageComposer.previewVariations({
+      body,
+      variants,
+      variables,
+      session,
+      count,
+    });
+    const requiredVariables = MessageComposer.extractVariableNames([body, ...variants]);
+    return res.json({
+      success: true,
+      data: {
+        previews,
+        requiredVariables,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function listCampaigns(req, res) {
+  try {
+    const session_id = req.query.session_id ? String(req.query.session_id).trim() : undefined;
+    if (session_id && !hasSessionAccess(req.auth, session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    const session_ids = getAccessibleSessionIds(req.auth);
+    const hasPagination =
+      req.query.page !== undefined ||
+      req.query.limit !== undefined ||
+      req.query.q !== undefined;
+    const result = db.queryScheduledCampaigns({
+      session_id,
+      ...(Array.isArray(session_ids) && !session_id ? { session_ids } : {}),
+      status: req.query.status ? String(req.query.status).trim() : undefined,
+      q: req.query.q ? String(req.query.q).trim() : '',
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: req.query.limit ? Number(req.query.limit) : hasPagination ? 25 : 200,
+    });
+    return res.json({
+      success: true,
+      data: result.rows,
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function getCampaign(req, res) {
+  try {
+    const id = Number(req.params.id);
+    const campaign = db.getScheduledCampaignById(id);
+    if (!campaign) {
+      return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, campaign.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    return res.json({ success: true, data: campaign });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function createCampaign(req, res) {
+  let newlyCreatedRefs = [];
+  try {
+    const session_id = String(req.body?.session_id || '').trim();
+    const title = String(req.body?.title || '').trim() || 'Campaign Terjadwal';
+    const template_id = req.body?.template_id ? Number(req.body.template_id) : null;
+    const templateRow = template_id ? db.getTemplateById(template_id) : null;
+    if (template_id && !templateRow) {
+      return res.status(404).json({ success: false, error: 'Template tidak ditemukan' });
+    }
+    if (templateRow && !canAccessTemplate(req.auth, templateRow)) {
+      return res.status(403).json({ success: false, error: 'Anda tidak memiliki akses ke template ini' });
+    }
+
+    const message_body = String(req.body?.message_body || req.body?.content || templateRow?.body || '').trim();
+    const variants = Array.isArray(req.body?.variants)
+      ? req.body.variants
+      : templateRow?.variants || [];
+
+    const target_mode = ['tag', 'contacts', 'csv'].includes(req.body?.target_mode)
+      ? req.body.target_mode
+      : 'csv';
+    const tag_id = req.body?.tag_id ? Number(req.body.tag_id) : null;
+    const static_targets = Array.isArray(req.body?.static_targets) ? req.body.static_targets : [];
+    const recurrence = ['once', 'daily', 'weekly', 'monthly'].includes(req.body?.recurrence)
+      ? req.body.recurrence
+      : 'once';
+    const scheduled_at = normalizeScheduleDate(req.body?.scheduled_at);
+    const quiet_hours_respect = req.body?.quiet_hours_respect !== false;
+
+    if (!session_id || !scheduled_at) {
+      return res.status(400).json({
+        success: false,
+        error: 'session_id, message_body/media, dan scheduled_at wajib diisi dengan format tanggal valid',
+      });
+    }
+    if (!db.getSessionById(session_id)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+
+    let total_targets = 0;
+    if (target_mode === 'tag') {
+      if (!tag_id) {
+        return res.status(400).json({ success: false, error: 'tag_id wajib dipilih untuk mode tag' });
+      }
+      const tagRow = db.getContactTagById(tag_id);
+      if (!tagRow || tagRow.session_id !== session_id) {
+        return res.status(404).json({ success: false, error: 'Tag kontak tidak ditemukan pada sesi ini' });
+      }
+      total_targets = db.getActiveContactsForCampaign(session_id, { tagId: tag_id }).length;
+    } else if (target_mode === 'contacts') {
+      if (static_targets.length === 0) {
+        return res.status(400).json({ success: false, error: 'Pilih minimal 1 kontak atau grup WA tujuan' });
+      }
+      total_targets = SchedulerService._resolveCampaignTargets({
+        session_id,
+        target_mode: 'contacts',
+        static_targets,
+      }).length;
+      if (total_targets === 0) {
+        return res.status(400).json({ success: false, error: 'Tidak ada kontak aktif atau grup WA valid yang dipilih' });
+      }
+    } else {
+      if (static_targets.length === 0) {
+        return res.status(400).json({ success: false, error: 'Daftar penerima CSV wajib diisi' });
+      }
+      total_targets = static_targets.length;
+    }
+
+    const maxTargets = Math.max(100, Number(process.env.MAX_CAMPAIGN_TARGETS || 5000) || 5000);
+    if (total_targets > maxTargets) {
+      return res.status(400).json({
+        success: false,
+        error: `Maksimal ${maxTargets} penerima per campaign (terdeteksi ${total_targets}).`,
+      });
+    }
+
+    const mediaResolution = await mediaStore.resolveOutboundMediaItems(req.body, {
+      validateUrlFn: (u) => WebhookService.validateResolvedUrl(u),
+      onCheckExistingRef: (ref) => !db.isMediaRefUsedByOtherSession(ref, session_id),
+    });
+    if (!mediaResolution.ok) {
+      return res.status(mediaResolution.code || 400).json({ success: false, error: mediaResolution.error });
+    }
+    newlyCreatedRefs = mediaResolution.newlyCreatedRefs || [];
+    const mediaItems = mediaResolution.items;
+    const primaryMedia = mediaResolution.primary;
+
+    if (!message_body && mediaItems.length === 0) {
+      mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+      return res.status(400).json({
+        success: false,
+        error: 'session_id, message_body/media, dan scheduled_at wajib diisi dengan format tanggal valid',
+      });
+    }
+
+    const finalMediaUrl = primaryMedia?.url || null;
+    const finalMimetype = primaryMedia?.mimetype || null;
+    const finalFilename = primaryMedia?.filename || null;
+
+    const created = db.createScheduledCampaign({
+      session_id,
+      title,
+      template_id,
+      message_body,
+      variants,
+      media_url: finalMediaUrl,
+      media_base64: null,
+      mimetype: finalMimetype,
+      filename: finalFilename,
+      media_items: mediaItems,
+      target_mode,
+      tag_id,
+      static_targets,
+      recurrence,
+      scheduled_at,
+      quiet_hours_respect,
+      total_targets,
+      created_by: req.auth.actor || null,
+    });
+
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'campaign.create',
+      target: session_id,
+      detail: `${title} (${target_mode}, ${recurrence}, ${total_targets} target)`,
+      ip_address: req.ip || null,
+    });
+
+    return res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+    return sendServerError(res, err);
+  }
+}
+
+async function getCampaignRuns(req, res) {
+  try {
+    const id = Number(req.params.id);
+    const campaign = db.getScheduledCampaignById(id);
+    if (!campaign) {
+      return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, campaign.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    const result = db.queryScheduledCampaignRuns(id, {
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: req.query.limit ? Number(req.query.limit) : 50,
+      status: req.query.status ? String(req.query.status).trim() : '',
+    });
+    return res.json({
+      success: true,
+      data: { campaign, runs: result.rows },
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function pauseCampaign(req, res) {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.getScheduledCampaignById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, existing.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    if (!['pending', 'running'].includes(existing.status)) {
+      return res.status(409).json({
+        success: false,
+        error: `Campaign berstatus ${existing.status} tidak dapat dijeda`,
+      });
+    }
+    const updated = db.updateScheduledCampaign(id, { status: 'paused' });
+    await QueueService.cancelJobsForCampaign(existing.session_id, id, 'Campaign dijeda operator').catch(() => {});
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'campaign.pause',
+      target: existing.session_id,
+      detail: `Jeda campaign #${id} (${existing.title})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function resumeCampaign(req, res) {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.getScheduledCampaignById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, existing.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    if (existing.status !== 'paused') {
+      return res.status(409).json({
+        success: false,
+        error: `Campaign berstatus ${existing.status} tidak sedang dijeda`,
+      });
+    }
+    const updated = db.updateScheduledCampaign(id, {
+      status: 'pending',
+      next_run_at: existing.next_run_at || existing.scheduled_at,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'campaign.resume',
+      target: existing.session_id,
+      detail: `Lanjutkan campaign #${id} (${existing.title})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function cancelCampaign(req, res) {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.getScheduledCampaignById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, existing.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    if (['completed', 'cancelled'].includes(existing.status)) {
+      return res.status(409).json({
+        success: false,
+        error: `Campaign berstatus ${existing.status} tidak dapat dibatalkan`,
+      });
+    }
+    const updated = db.updateScheduledCampaign(id, {
+      status: 'cancelled',
+      next_run_at: null,
+      error_message: 'Dibatalkan oleh pengguna',
+    });
+    await QueueService.cancelJobsForCampaign(existing.session_id, id, 'Campaign dibatalkan pengguna').catch(() => {});
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'campaign.cancel',
+      target: existing.session_id,
+      detail: `Batalkan campaign #${id} (${existing.title})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteCampaign(req, res) {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.getScheduledCampaignById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, existing.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    if (existing.status === 'running') {
+      return res.status(409).json({
+        success: false,
+        error: 'Campaign sedang berjalan; jeda atau batalkan sebelum menghapus',
+      });
+    }
+    const oldRefs = collectRowLocalRefs(existing);
+    db.deleteScheduledCampaign(id);
+    pruneUnreferencedLocalRefs(oldRefs);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'campaign.delete',
+      target: existing.session_id,
+      detail: `Hapus campaign #${id} (${existing.title})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, message: 'Campaign dihapus' });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function updateCampaign(req, res) {
+  let newlyCreatedRefs = [];
+  try {
+    const id = Number(req.params.id);
+    const existing = db.getScheduledCampaignById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, existing.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    if (existing.status === 'running') {
+      return res.status(409).json({
+        success: false,
+        error: 'Campaign sedang dieksekusi dan tidak dapat diedit saat ini',
+      });
+    }
+
+    const patch = {};
+    if (req.body?.title !== undefined) {
+      const title = String(req.body.title).trim();
+      if (!title) return res.status(400).json({ success: false, error: 'Judul campaign tidak boleh kosong' });
+      patch.title = title;
+    }
+    if (req.body?.message_body !== undefined) {
+      patch.message_body = String(req.body.message_body).trim();
+    }
+    if (req.body?.variants !== undefined) {
+      patch.variants = Array.isArray(req.body.variants) ? req.body.variants : [];
+    }
+    if (req.body?.recurrence !== undefined && ['once', 'daily', 'weekly', 'monthly'].includes(req.body.recurrence)) {
+      patch.recurrence = req.body.recurrence;
+    }
+    if (req.body?.scheduled_at !== undefined) {
+      const normalized = normalizeScheduleDate(req.body.scheduled_at);
+      if (!normalized) {
+        return res.status(400).json({ success: false, error: 'Format tanggal scheduled_at tidak valid' });
+      }
+      patch.scheduled_at = normalized;
+      patch.next_run_at = normalized;
+      if (['completed', 'failed', 'cancelled'].includes(existing.status)) {
+        patch.status = 'pending';
+        patch.error_message = null;
+        patch.first_due_at = null;
+        patch.dispatched_count = 0;
+        patch.failed_count = 0;
+      }
+    }
+    const hasExplicitMediaPayload =
+      req.body?.mediaItems !== undefined ||
+      req.body?.media_items !== undefined ||
+      req.body?.attachments !== undefined ||
+      req.body?.media_url !== undefined ||
+      req.body?.mediaUrl !== undefined ||
+      req.body?.mediaBase64 !== undefined ||
+      req.body?.media_base64 !== undefined;
+    if (req.body?.clearMedia === true) {
+      patch.media_url = null;
+      patch.media_base64 = null;
+      patch.mimetype = null;
+      patch.filename = null;
+      patch.media_items = [];
+    } else if (hasExplicitMediaPayload) {
+      const mediaResolution = await mediaStore.resolveOutboundMediaItems(req.body, {
+        validateUrlFn: (u) => WebhookService.validateResolvedUrl(u),
+        onCheckExistingRef: (ref) => !db.isMediaRefUsedByOtherSession(ref, existing.session_id),
+      });
+      if (!mediaResolution.ok) {
+        return res.status(mediaResolution.code || 400).json({ success: false, error: mediaResolution.error });
+      }
+      newlyCreatedRefs = mediaResolution.newlyCreatedRefs || [];
+      if (mediaResolution.items.length > 0) {
+        patch.media_url = mediaResolution.primary.url;
+        patch.media_base64 = null;
+        patch.mimetype = mediaResolution.primary.mimetype;
+        patch.filename = mediaResolution.primary.filename;
+        patch.media_items = mediaResolution.items;
+      } else if (
+        (Array.isArray(req.body?.mediaItems) && req.body.mediaItems.length === 0) ||
+        req.body?.media_url === null ||
+        req.body?.media_url === ''
+      ) {
+        patch.media_url = null;
+        patch.media_base64 = null;
+        patch.mimetype = null;
+        patch.filename = null;
+        patch.media_items = [];
+      }
+    }
+
+    const effectiveBody =
+      patch.message_body !== undefined ? patch.message_body : String(existing.message_body || '').trim();
+    const effectiveHasMedia =
+      patch.media_items !== undefined
+        ? patch.media_items.length > 0
+        : (Array.isArray(existing.media_items) && existing.media_items.length > 0) ||
+          Boolean(existing.media_url || existing.media_base64);
+    if (!effectiveBody && !effectiveHasMedia) {
+      mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+      return res.status(400).json({ success: false, error: 'Isi pesan campaign tidak boleh kosong tanpa media' });
+    }
+
+    if (req.body?.quiet_hours_respect !== undefined) {
+      patch.quiet_hours_respect = Boolean(req.body.quiet_hours_respect);
+    }
+    if (req.body?.tag_id !== undefined) {
+      const nextTagId = req.body.tag_id ? Number(req.body.tag_id) : null;
+      if (nextTagId) {
+        const tagRow = db.getContactTagById(nextTagId);
+        if (!tagRow || tagRow.session_id !== existing.session_id) {
+          mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+          return res.status(404).json({ success: false, error: 'Tag kontak tidak ditemukan pada sesi ini' });
+        }
+      }
+      patch.tag_id = nextTagId;
+    }
+    if (req.body?.template_id !== undefined) {
+      const nextTplId = req.body.template_id ? Number(req.body.template_id) : null;
+      if (nextTplId) {
+        const tplRow = db.getTemplateById(nextTplId);
+        if (!tplRow) {
+          mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+          return res.status(404).json({ success: false, error: 'Template tidak ditemukan' });
+        }
+        if (!canAccessTemplate(req.auth, tplRow)) {
+          mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+          return res.status(403).json({ success: false, error: 'Anda tidak memiliki akses ke template ini' });
+        }
+      }
+      patch.template_id = nextTplId;
+    }
+    if (req.body?.target_mode !== undefined && ['tag', 'contacts', 'csv'].includes(req.body.target_mode)) {
+      patch.target_mode = req.body.target_mode;
+    }
+    if (req.body?.static_targets !== undefined) {
+      patch.static_targets = Array.isArray(req.body.static_targets) ? req.body.static_targets : [];
+    }
+    if (
+      patch.tag_id !== undefined ||
+      patch.target_mode !== undefined ||
+      patch.static_targets !== undefined
+    ) {
+      const effectiveMode = patch.target_mode || existing.target_mode;
+      const effectiveTagId = patch.tag_id !== undefined ? patch.tag_id : existing.tag_id;
+      const effectiveStatic = patch.static_targets !== undefined ? patch.static_targets : existing.static_targets;
+      if (effectiveMode === 'csv' && (!Array.isArray(effectiveStatic) || effectiveStatic.length === 0)) {
+        mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+        return res.status(400).json({ success: false, error: 'Daftar penerima CSV wajib diisi' });
+      }
+      if (effectiveMode === 'tag' && !effectiveTagId) {
+        mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+        return res.status(400).json({ success: false, error: 'tag_id wajib dipilih untuk mode tag' });
+      }
+      patch.total_targets = SchedulerService._resolveCampaignTargets({
+        session_id: existing.session_id,
+        target_mode: effectiveMode,
+        tag_id: effectiveTagId,
+        static_targets: effectiveStatic,
+      }).length;
+      if (effectiveMode === 'contacts' && patch.total_targets === 0) {
+        mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+        return res.status(400).json({ success: false, error: 'Tidak ada kontak aktif atau grup WA valid yang dipilih' });
+      }
+      const maxTargets = Math.max(100, Number(process.env.MAX_CAMPAIGN_TARGETS || 5000) || 5000);
+      if (patch.total_targets > maxTargets) {
+        mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+        return res.status(400).json({
+          success: false,
+          error: `Maksimal ${maxTargets} penerima per campaign (terdeteksi ${patch.total_targets}).`,
+        });
+      }
+    }
+
+    const oldRefs = collectRowLocalRefs(existing);
+    const updated = db.updateScheduledCampaign(id, patch);
+    if (patch.media_items !== undefined || patch.media_url === null) {
+      pruneUnreferencedLocalRefs(oldRefs);
+    }
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'campaign.update',
+      target: existing.session_id,
+      detail: `Edit campaign #${id} (${updated.title})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+    return sendServerError(res, err);
+  }
+}
+
+async function cloneCampaign(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID campaign tidak valid' });
+    }
+    const source = db.getScheduledCampaignById(id);
+    if (!source) {
+      return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, source.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    const scheduledAt = normalizeScheduleDate(req.body?.scheduled_at) || new Date(Date.now() + 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+    const nextTitle = String(req.body?.title || `${source.title} (Salinan)`).trim().slice(0, 120);
+    const cloned = db.createScheduledCampaign({
+      session_id: source.session_id,
+      title: nextTitle,
+      template_id: source.template_id,
+      message_body: source.message_body,
+      variants: source.variants || [],
+      media_url: source.media_url,
+      media_base64: source.media_base64,
+      mimetype: source.mimetype,
+      filename: source.filename,
+      media_items: source.media_items || [],
+      target_mode: source.target_mode,
+      tag_id: source.tag_id,
+      static_targets: source.static_targets || [],
+      recurrence: source.recurrence || 'once',
+      scheduled_at: scheduledAt,
+      quiet_hours_respect: source.quiet_hours_respect,
+      total_targets: source.total_targets || 0,
+      created_by: req.auth.actor || null,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'campaign.clone',
+      target: source.session_id,
+      detail: `Duplikat campaign #${id} -> #${cloned.id} (${nextTitle})`,
+      ip_address: req.ip || null,
+    });
+    return res.status(201).json({ success: true, data: cloned });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+module.exports = {
+  listTemplates,
+  getTemplate,
+  createTemplate,
+  updateTemplate,
+  deleteTemplate,
+  previewTemplateVariations,
+  listMessageTokens,
+  createMessageToken,
+  updateMessageToken,
+  deleteMessageToken,
+  restoreDefaultMessageTokens,
+  listAutoReplies,
+  createAutoReply,
+  updateAutoReply,
+  deleteAutoReply,
+  listSchedules,
+  createSchedule,
+  updateSchedule,
+  cancelSchedule,
+  deleteSchedule,
+  listCampaigns,
+  getCampaign,
+  createCampaign,
+  updateCampaign,
+  cloneCampaign,
+  getCampaignRuns,
+  pauseCampaign,
+  resumeCampaign,
+  cancelCampaign,
+  deleteCampaign,
+};

@@ -1,0 +1,34 @@
+'use strict';
+
+const core = require('../db/core');
+const schema = require('../db/schema');
+const tokens = require('../db/tokens');
+const sessions = require('../db/sessions');
+const users = require('../db/users');
+const messages = require('../db/messages');
+const contacts = require('../db/contacts');
+const automation = require('../db/automation');
+const maintenance = require('../db/maintenance');
+
+module.exports = {
+  initDb: schema.initDb,
+  getDb: core.getDb,
+  closeDb: core.closeDb,
+  isDbOpen: core.isDbOpen,
+  pingDb: core.pingDb,
+  parseStrictBoolean: core.parseStrictBoolean,
+  invalidateGatewaySummaryStatsCache: core.invalidateGatewaySummaryStatsCache,
+  invalidateMessageTokenCache: core.invalidateMessageTokenCache,
+  getGatewaySetting: core.getGatewaySetting,
+  getAllGatewaySettings: core.getAllGatewaySettings,
+  setGatewaySettings: core.setGatewaySettings,
+  canonicalPeerKey: core.canonicalPeerKey,
+  getDbStatsMeta: core.getDbStatsMeta,
+  ...sessions,
+  ...users,
+  ...messages,
+  ...contacts,
+  ...automation,
+  ...tokens,
+  ...maintenance,
+};

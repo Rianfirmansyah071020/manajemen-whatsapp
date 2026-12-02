@@ -1,0 +1,164 @@
+[2026-11-30T07:06:05.651Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:06:34.534Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:14:01.900Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:14:58.135Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:15:38.638Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:16:03.694Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:16:51.913Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:21:17.944Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 4000ms per sesi)
+[2026-11-30T07:21:17.947Z] [INFO] [nomor-hp-rian] Memulai instance WhatsApp client
+[2026-11-30T07:21:21.960Z] [INFO] [s-ops] Memulai instance WhatsApp client
+[2026-11-30T07:21:22.401Z] [INFO] [nomor-hp-rian] Autentikasi berhasil, sinkronisasi sesi dimulai
+[2026-11-30T07:21:22.530Z] [SUCCESS] [nomor-hp-rian] Terhubung sebagai 6285364060618
+[2026-11-30T07:21:25.174Z] [INFO] [s-ops] QR Code siap dipindai (percobaan 1)
+[2026-11-30T07:21:34.345Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:22:25.099Z] [INFO] [s-ops] QR Code siap dipindai (percobaan 2)
+[2026-11-30T07:22:45.099Z] [INFO] [s-ops] QR Code siap dipindai (percobaan 3)
+[2026-11-30T07:23:05.094Z] [INFO] [s-ops] QR Code siap dipindai (percobaan 4)
+[2026-11-30T07:23:25.094Z] [INFO] [s-ops] QR Code siap dipindai (percobaan 5)
+[2026-11-30T07:23:45.101Z] [INFO] [s-ops] QR Code siap dipindai (percobaan 6)
+[2026-11-30T07:24:56.088Z] [INFO] [s-ops] QR Code siap dipindai (percobaan 7)
+[2026-11-30T07:25:02.430Z] [INFO] [nomor-hp-rian] Pesan masuk dari 26822490202211@lid: [Media: image]
+[2026-11-30T07:25:56.092Z] [INFO] [s-ops] QR Code siap dipindai (percobaan 8)
+[2026-11-30T07:26:16.076Z] [WARN] [s-ops] Batas refresh QR tercapai. Browser dihentikan untuk menghemat memori.
+[2026-11-30T07:27:48.459Z] [INFO] [system] Memulihkan 1 sesi secara bertahap (jeda 4000ms per sesi)
+[2026-11-30T07:27:48.462Z] [INFO] [nomor-hp-rian] Memulai instance WhatsApp client
+[2026-11-30T07:27:53.340Z] [INFO] [nomor-hp-rian] Autentikasi berhasil, sinkronisasi sesi dimulai
+[2026-11-30T07:27:54.246Z] [SUCCESS] [nomor-hp-rian] Terhubung sebagai 6285364060618
+[2026-11-30T07:36:12.618Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:37:18.475Z] [INFO] [system] Memulihkan 1 sesi secara bertahap (jeda 4000ms per sesi)
+[2026-11-30T07:37:18.478Z] [INFO] [nomor-hp-rian] Memulai instance WhatsApp client
+[2026-11-30T07:37:23.574Z] [INFO] [nomor-hp-rian] Autentikasi berhasil, sinkronisasi sesi dimulai
+[2026-11-30T07:37:23.675Z] [SUCCESS] [nomor-hp-rian] Terhubung sebagai 6285364060618
+[2026-11-30T07:37:31.921Z] [INFO] [nomor-hp-rian] Pesan masuk dari 26822490202211@lid: Mksh rian
+[2026-11-30T07:39:26.027Z] [INFO] [nomor-hp-rian] Pesan masuk dari 78202848432305@lid: woiii
+[2026-11-30T07:48:10.956Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:49:27.845Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T07:49:45.363Z] [INFO] [system] Memulihkan 1 sesi secara bertahap (jeda 4000ms per sesi)
+[2026-11-30T07:49:45.369Z] [INFO] [nomor-hp-rian] Memulai instance WhatsApp client
+[2026-11-30T07:49:49.599Z] [INFO] [nomor-hp-rian] Autentikasi berhasil, sinkronisasi sesi dimulai
+[2026-11-30T07:49:50.352Z] [SUCCESS] [nomor-hp-rian] Terhubung sebagai 6285364060618
+[2026-11-30T07:53:57.482Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Assalamualaikum ...Wr Wb ...
+Bpk. Ibuk & Teman2 sejawat serta adek2  Rsud Prof M
+[2026-11-30T07:57:22.695Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikum salam ww.
+Sama2 da nofan mohon maaf lahir dan bathin da👍
+[2026-11-30T07:58:13.358Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam pak...mohon maaf lahir bathin pak
+Selamat memasuki masa purna tug
+[2026-11-30T07:59:02.823Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam da 
+Samo2 da ttk mohon maaf lo da selamat memasuki  masa purna tu
+[2026-11-30T07:59:14.469Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T08:00:16.005Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam wr.wb pak,samo2 pak
+Selamat memasuki masa purna pak
+[2026-11-30T08:00:37.366Z] [INFO] [system] Memulihkan 1 sesi secara bertahap (jeda 4000ms per sesi)
+[2026-11-30T08:00:37.369Z] [INFO] [nomor-hp-rian] Memulai instance WhatsApp client
+[2026-11-30T08:00:41.788Z] [INFO] [nomor-hp-rian] Autentikasi berhasil, sinkronisasi sesi dimulai
+[2026-11-30T08:00:42.392Z] [SUCCESS] [nomor-hp-rian] Terhubung sebagai 6285364060618
+[2026-11-30T08:00:45.006Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T08:01:14.561Z] [INFO] [nomor-hp-rian] Sinkronisasi 124 grup WhatsApp selesai
+[2026-11-30T08:02:30.482Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikum salam wr.wb
+Sama2 Pak,mohon maaf lahir dan bathin Pak
+Selamat memasuki
+[2026-11-30T08:03:20.710Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Sama sama da,, makasih da bimbingan uda mulai kami masuk ,, sampai sekarang, sel
+[2026-11-30T08:03:34.758Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam da.....mohon maaf lahir bathin da, 
+Selamat memasuki masa purna t
+[2026-11-30T08:04:43.123Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam pak,, sama2 pak, mohon maaf lahir bathin pak.. selamat memasuki m
+[2026-11-30T08:04:49.018Z] [INFO] [nomor-hp-rian] Sinkronisasi 4611 kontak WhatsApp selesai
+[2026-11-30T08:06:15.709Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Sama sama pak, selamat menikmati purna tugas pak, semoga selalu diberikan keseha
+[2026-11-30T08:06:25.364Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam wr wb.. sama sama Da.. mohon maaf  lahir bathin ya da.. selamat m
+[2026-11-30T08:07:17.521Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: waalaikumusalam pak ...
+mohon maaf lhir dan bathin pak...
+[2026-11-30T08:08:24.980Z] [INFO] [nomor-hp-rian] Pesan masuk dari 78202848432305@lid: hai
+[2026-11-30T08:08:24.988Z] [INFO] [nomor-hp-rian] Auto-reply "hai" membalas ke 78202848432305@lid
+[2026-11-30T08:08:38.991Z] [INFO] [nomor-hp-rian] Pesan masuk dari 78202848432305@lid: haii
+[2026-11-30T08:09:14.002Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: hehehe
+[2026-11-30T08:10:41.061Z] [INFO] [nomor-hp-rian] Pesan masuk dari 78202848432305@lid: yop
+[2026-11-30T08:11:49.787Z] [INFO] [nomor-hp-rian] Sinkronisasi 4611 kontak WhatsApp selesai
+[2026-11-30T08:12:04.492Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikum pak, selamat menjalani masa purna tugas. mohon maaf klw selama ini ada
+[2026-11-30T08:12:24.272Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsallam da,,sama2 da,,mohon maaf lahir batin yo da semoga sehat selalu s
+[2026-11-30T08:13:30.672Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: [Media: ptt]
+[2026-11-30T08:13:44.870Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Walaikumsalam, 
+Sama sama mohon maaf lahir batin pak... 
+Dan terimakasih 🙏🙏
+Se
+[2026-11-30T08:14:37.958Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalan wr wb
+Sama2 da ,, mohon maaf lahir dan batin da,, 
+Selamat memasu
+[2026-11-30T08:15:43.577Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam wr wb.. sama sama Pak.. mohon maaf  lahir bathin ya Pak. Selamat 
+[2026-11-30T08:15:48.803Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Walaikumsalam, sama2 pak.. moga bahagia n sehat selalu pak🙏🏻😇
+[2026-11-30T08:16:06.296Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumussalam ww...sama sama da novan..selamatmemasuki purna tugas semoga seh
+[2026-11-30T08:23:50.405Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: waalaikumusalam pak ...
+mohon maaf lahir dan bathin pak... selamat memasuki purn
+[2026-11-30T08:24:54.590Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam salam   sehat selalu  ,bahagia selalu da. .
+Selamat memasuki masa
+[2026-11-30T08:24:59.101Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam  da
+Samo2 da mohon maaf  lahir dan bathin da.
+[2026-11-30T08:27:51.643Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Wa'alaikumussalam 
+Samo samo da Nopan
+Aamiin🤲🏻
+🤝
+[2026-11-30T08:34:19.365Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumussalam Warahmatullahi Wabarakatuh selamat menjalani purna tugas Da Nov
+[2026-11-30T08:34:31.873Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam salam da, mohon maaf lahir batin juga.
+[2026-11-30T08:34:34.591Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T08:35:21.850Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam pak,,,
+Selamat memasuki purna tugas,,semoga bapak selalu di beri 
+[2026-11-30T08:39:01.488Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T08:39:45.992Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T08:40:04.277Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T08:41:19.402Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Wa'alaikumussalam 
+Sama² pak, mohon maaf juga pak🙏🏻
+Sehat selalu pak 🤲🏻
+[2026-11-30T08:42:56.326Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waa'laikumsalam wr wb.. sama sama Da.. mohon maaf  lahir bathin  da.. selamat me
+[2026-11-30T08:44:00.946Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Wa'alaikumussalaam warahmatullahi wa barakaatuh Da.
+Selamat memasuki masa purna 
+[2026-11-30T08:44:28.296Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: waalaikumusalam pak ...
+mohon maaf lhir dan bathin pak... selamat memasuki purna
+[2026-11-30T08:44:38.396Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T08:44:50.678Z] [INFO] [system] Memulihkan 1 sesi secara bertahap (jeda 4000ms per sesi)
+[2026-11-30T08:44:50.682Z] [INFO] [nomor-hp-rian] Memulai instance WhatsApp client
+[2026-11-30T08:44:55.851Z] [INFO] [nomor-hp-rian] Autentikasi berhasil, sinkronisasi sesi dimulai
+[2026-11-30T08:44:55.933Z] [SUCCESS] [nomor-hp-rian] Terhubung sebagai 6285364060618
+[2026-11-30T08:49:48.483Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: hahahah
+[2026-11-30T08:49:49.223Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: skor silvi sayang
+[2026-11-30T08:50:59.889Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Wa'alaikum salam warahmatullahi wa barokatuh, sama2 pak 🙏🙏
+[2026-11-30T08:52:38.718Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: waalaikumsalam,samo 2 da ,mohon maaf lahir batin da ,selamat memasuki masa purna
+[2026-11-30T08:56:43.084Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: ada sedikit kemajuan
+[2026-11-30T08:57:01.028Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikum salam wr.wb
+Sama2 Pak,mohon maaf lahir dan batun Pak
+Selamat memasuki 
+[2026-11-30T08:57:19.948Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam...samo2 da Nofan ..mohon maaf klu ada salah kata dan perbuatan se
+[2026-11-30T08:57:52.512Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam 
+Mohon maaf pak kalau fi ado salah2 pak🙏
+Makasih atas semua ilmu
+[2026-11-30T08:58:53.204Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikum salam wr wb pak.. mohon maaf lahir bathin jga pak. Selamat memasuki ma
+[2026-11-30T08:59:10.226Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Wa'alaikumussalam pak. Selamat memasuki purna tugas Pak. Semoga selalu sehat, se
+[2026-11-30T09:00:02.266Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waaldikumusalam da nopan mohon maaf lahir bathin juga da
+Selamat memasuki masa  
+[2026-11-30T09:00:09.100Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Walaikum salam,Samo Samo da,mohon maaf lahir dan bathin da🙏🙏
+[2026-11-30T09:01:16.910Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Wlkm salam,samo2 pak,mohon
+Maaf lahir dan batin pak                             
+[2026-11-30T09:03:00.418Z] [INFO] [nomor-hp-rian] Pesan masuk dari 120363308875471914@g.us: [Media: image]
+[2026-11-30T09:03:16.547Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: waalaikumsalam pak ...
+mohon maaf lhir dan bathin pak... selamat memasuki purna 
+[2026-11-30T09:03:28.768Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumussalam da novel,samo2,slmt menjalankan purna tugas,smg tetap sehat ber
+[2026-11-30T09:07:38.003Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: iyakah sayang
+[2026-11-30T09:08:07.346Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: besok kita beli TO yang banyak sayang biar puas
+[2026-11-30T09:08:48.638Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam,Samo2 da novan
+[2026-11-30T09:09:03.140Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: siapa tau kita sama sama ujian ya sayang, kalau sama instansi 1 lokasi biasanya
+[2026-11-30T09:11:52.249Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Wlkm salam,samo2 pak,mohon
+Maaf lahir dan batin pak                             
+[2026-11-30T09:11:59.251Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: waalaikumussalam da nopan, selamat masa purna tugas da,semoga sehat selalu,mohon
+[2026-11-30T09:12:16.351Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikum salam wr Wb ...samo2 da, mohon maaf lahir dan bathin yo da. 🙏 Selamat
+[2026-11-30T09:12:32.024Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T09:12:34.242Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: sayang lai jadi ba chat abg teknisi tu?
+[2026-11-30T09:12:56.729Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: apo kecek abg tu sayang
+[2026-11-30T09:12:57.997Z] [INFO] [nomor-hp-rian] Pesan masuk dari 152479979294817@lid: Ndi di fauzan
+[2026-11-30T09:13:00.300Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: lai di baleh e?
+[2026-11-30T09:13:35.142Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: Waalaikumsalam pak.sama2 pak,selamat memasuki masa purna tugas pak.
+[2026-11-30T09:13:37.011Z] [INFO] [nomor-hp-rian] Pesan masuk dari 107348630761726@lid: okay sayang, kabari silvi ya sayang
+[2026-11-30T09:14:37.946Z] [INFO] [nomor-hp-rian] Pesan masuk dari 120363308875471914@g.us: semangat ya allah bismillah kado sebelum nikah jadi PNS
+[2026-11-30T09:14:43.541Z] [INFO] [nomor-hp-rian] Pesan masuk dari 120363308875471914@g.us: amin ya rabbal alamin
+[2026-11-30T09:15:32.076Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-11-30T09:16:17.049Z] [INFO] [system] Memulihkan 1 sesi secara bertahap (jeda 4000ms per sesi)
+[2026-11-30T09:16:17.052Z] [INFO] [nomor-hp-rian] Memulai instance WhatsApp client
+[2026-11-30T09:16:21.644Z] [INFO] [nomor-hp-rian] Autentikasi berhasil, sinkronisasi sesi dimulai
+[2026-11-30T09:16:21.729Z] [SUCCESS] [nomor-hp-rian] Terhubung sebagai 6285364060618

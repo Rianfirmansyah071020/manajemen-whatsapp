@@ -1,0 +1,610 @@
+import { state } from './state.js';
+import {
+  animatePanelEntrance,
+  byId,
+  createRequestTracker,
+  initPaginationBar,
+  openConfirmModal,
+  refreshIcons,
+  setTabActive,
+  showToast,
+  syncPaginationBar,
+} from './ui.js';
+import { apiFetch, downloadAuthorizedFile } from './api.js';
+import { loadSessions } from './sessions.js';
+import { renderRegistrationPolicyUi } from './home.js';
+import { syncDashboardHash } from './router.js';
+
+const { debounce, escapeHtml, formatTime, formatUptime, parseIsoOrSqliteUtc } = window.GwUtils;
+
+const usersTracker = createRequestTracker();
+const auditTracker = createRequestTracker();
+
+export function switchSistemSubtab(tab) {
+  const valid = ['users', 'settings', 'metrics'].includes(tab) ? tab : 'users';
+  state.activeSistemSubtab = valid;
+  if (state.activeView === 'sistem') syncDashboardHash('sistem', valid);
+  const tabUsers = byId('tabSistemUsers');
+  const tabSettings = byId('tabSistemSettings');
+  const tabMetrics = byId('tabSistemMetrics');
+  const map = { users: tabUsers, settings: tabSettings, metrics: tabMetrics };
+  setTabActive([tabUsers, tabSettings, tabMetrics].filter(Boolean), (b) => b === map[valid]);
+  const panelMap = {
+    users: byId('sistemUsersPanel'),
+    settings: byId('sistemSettingsPanel'),
+    metrics: byId('sistemMetricsPanel'),
+  };
+  Object.entries(panelMap).forEach(([k, panel]) => {
+    if (!panel) return;
+    const show = k === valid;
+    const wasHidden = panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', !show);
+    if (show && wasHidden) animatePanelEntrance(panel);
+  });
+}
+
+function renderUserAssignmentOptions(currentAssignments = []) {
+  const box = byId('userSessionAssignmentsBox');
+  if (!box) return;
+  if (state.sessions.length === 0) {
+    box.innerHTML = '<p class="text-xs app-text-muted">Belum ada sesi WhatsApp tersedia.</p>';
+    return;
+  }
+  const assignedMap = new Map(currentAssignments.map((item) => [item.session_id, item.permission || 'operator']));
+  box.innerHTML = state.sessions
+    .map((s) => {
+      const perm = assignedMap.get(s.session_id) || 'none';
+      return `
+        <div class="flex items-center justify-between gap-2 text-xs">
+          <span class="font-medium app-text-primary truncate">${escapeHtml(s.account_name)} <span class="font-mono app-text-muted">(${escapeHtml(s.session_id)})</span></span>
+          <select data-assign-session="${escapeHtml(s.session_id)}" class="app-input w-40 text-xs shrink-0">
+            <option value="none" ${perm === 'none' ? 'selected' : ''}>Tidak ada akses</option>
+            <option value="operator" ${perm === 'operator' ? 'selected' : ''}>Operator</option>
+            <option value="owner" ${perm === 'owner' ? 'selected' : ''}>Owner</option>
+          </select>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+export function resetUserForm() {
+  byId('userFormId').value = '';
+  byId('userFormTitle').textContent = 'Tambah Pengguna Baru';
+  const uname = byId('userInputUsername');
+  uname.value = '';
+  uname.disabled = false;
+  byId('userInputFullName').value = '';
+  byId('userInputPassword').value = '';
+  byId('userPasswordHint').textContent = '(min. 6 karakter)';
+  byId('userInputRole').value = 'user';
+  byId('userInputCanCreate').checked = true;
+  byId('userInputMaxSessions').value = '3';
+  byId('userInputIsActive').checked = true;
+  byId('userFormError').classList.add('hidden');
+  byId('btnUserFormSubmit').textContent = 'Simpan Pengguna';
+  renderUserAssignmentOptions([]);
+}
+
+function populateUserFormForEdit(userId) {
+  const user = state.users.find((u) => u.id === Number(userId));
+  if (!user) return;
+  byId('userFormId').value = String(user.id);
+  byId('userFormTitle').textContent = `Ubah Pengguna: ${user.username}`;
+  const uname = byId('userInputUsername');
+  uname.value = user.username;
+  uname.disabled = true;
+  byId('userInputFullName').value = user.full_name;
+  byId('userInputPassword').value = '';
+  byId('userPasswordHint').textContent = '(kosongkan jika tidak diubah)';
+  byId('userInputRole').value = user.role;
+  byId('userInputCanCreate').checked = Boolean(user.can_create_sessions);
+  byId('userInputMaxSessions').value = String(user.max_sessions ?? 3);
+  byId('userInputIsActive').checked = Boolean(user.is_active);
+  byId('userFormError').classList.add('hidden');
+  byId('btnUserFormSubmit').textContent = 'Perbarui Pengguna';
+  renderUserAssignmentOptions(user.sessions || []);
+  byId('userForm')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function renderUsersList() {
+  syncPaginationBar(byId('usersPaginationBar'), state.usersPagination, state.users.length, 'pengguna');
+  const container = byId('usersListContainer');
+  if (!container) return;
+  if (state.users.length === 0) {
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Tidak ada pengguna yang cocok dengan filter.</p>';
+    return;
+  }
+
+  container.innerHTML = state.users
+    .map((u) => {
+      const lockedDt = parseIsoOrSqliteUtc(u.locked_until);
+      const isLocked = Boolean(lockedDt && lockedDt.getTime() > Date.now());
+      const badgeCls = u.role === 'admin' ? 'app-badge app-badge-emerald' : 'app-badge app-badge-neutral';
+      const quotaText =
+        u.role === 'admin'
+          ? 'Akses penuh semua sesi'
+          : u.can_create_sessions
+            ? `Pola A + Pola B (kuota: ${u.max_sessions === 0 ? 'bebas' : u.max_sessions})`
+            : 'Hanya Pola A (ditugaskan Admin)';
+
+      const rawName = String(u.full_name || u.username || '?').trim();
+      const initials = rawName
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((p) => p.charAt(0).toUpperCase())
+        .join('') || 'OP';
+      return `
+        <div class="app-subcard p-3.5 space-y-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-9 h-9 rounded-lg ${u.role === 'admin' ? 'bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border-[var(--brand-border-soft)]' : 'bg-[var(--bg-surface)] app-text-primary border-[var(--border-subtle)]'} border flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">${escapeHtml(initials)}</span>
+              <div class="min-w-0">
+                <p class="text-sm font-bold app-text-primary break-words">${escapeHtml(u.full_name)} <span class="font-mono text-xs font-normal app-text-muted">(@${escapeHtml(u.username)})</span></p>
+                <p class="text-xs app-text-secondary">${escapeHtml(quotaText)}</p>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+              ${isLocked ? '<span class="app-badge app-badge-danger text-[11px]">Terkunci</span>' : ''}
+              <span class="${badgeCls} text-[11px]">${u.role === 'admin' ? 'Admin' : 'Pengguna'}${u.is_active ? '' : ' (Nonaktif)'}</span>
+            </div>
+          </div>
+          <p class="text-xs app-text-muted break-words">
+            Sesi ditugaskan: ${u.sessions && u.sessions.length > 0 ? u.sessions.map((s) => `${escapeHtml(s.session_id)} (${escapeHtml(s.permission)})`).join(', ') : 'Belum ada'}
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-user-edit="${u.id}" class="app-btn app-btn-xs app-btn-secondary"><i data-lucide="pencil" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Ubah</span></button>
+            ${
+              isLocked
+                ? `<button type="button" data-user-unlock="${u.id}" data-user-name="${escapeHtml(u.username)}" class="app-btn app-btn-xs app-btn-amber"><i data-lucide="unlock" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Buka Kunci</span></button>`
+                : ''
+            }
+            <button type="button" data-user-delete="${u.id}" data-user-name="${escapeHtml(u.username)}" class="app-btn app-btn-xs app-btn-danger"><i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Hapus</span></button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+  refreshIcons(container);
+}
+
+export async function loadUsersForAdmin(page = 1) {
+  const token = usersTracker.next();
+  const container = byId('usersListContainer');
+  if (container && state.users.length === 0) {
+    container.innerHTML = '<p class="text-xs app-text-muted py-4">Memuat daftar pengguna...</p>';
+  }
+
+  const limit = Number(state.usersPagination.limit) || 25;
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const qVal = byId('userSearchInput')?.value.trim() || '';
+  const roleVal = byId('userRoleFilter')?.value || '';
+  const activeVal = byId('userActiveFilter')?.value ?? '';
+  if (qVal) params.set('q', qVal);
+  if (roleVal) params.set('role', roleVal);
+  if (activeVal !== '') params.set('isActive', activeVal);
+
+  try {
+    const res = await apiFetch(`/api/users?${params.toString()}`, {
+      signal: usersTracker.signal(),
+    });
+    if (!usersTracker.isLatest(token)) return;
+    state.users = res.data || [];
+    state.usersPagination = res.pagination || {
+      page,
+      limit,
+      total: state.users.length,
+      totalPages: 1,
+    };
+    renderUsersList();
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !usersTracker.isLatest(token)) return;
+    if (container) {
+      container.innerHTML = `<p class="text-xs text-[var(--danger-text)]">Gagal memuat pengguna: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+}
+
+export function renderAuditLogs() {
+  syncPaginationBar(
+    byId('auditLogsPaginationBar'),
+    state.auditLogsPagination,
+    state.auditLogs.length,
+    'log audit'
+  );
+
+  const container = byId('auditLogsContainer');
+  if (!container) return;
+  if (state.auditLogs.length === 0) {
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada aktivitas audit sesuai filter.</p>';
+    return;
+  }
+
+  const rowsHtml = state.auditLogs
+    .map(
+      (a) => `
+        <tr>
+          <td class="font-mono text-[11px] app-text-muted whitespace-nowrap tabular-nums">${escapeHtml(formatTime(a.created_at))}</td>
+          <td class="min-w-[140px]">
+            <div class="font-mono font-semibold app-text-primary">${escapeHtml(a.action)}</div>
+            <div class="text-[11px] app-text-muted">Aktor: ${escapeHtml(a.actor)}${a.ip_address ? ` | IP: ${escapeHtml(a.ip_address)}` : ''}</div>
+          </td>
+          <td class="min-w-[180px] max-w-md break-words">
+            ${a.target ? `<span class="font-mono font-medium app-text-primary">${escapeHtml(a.target)}</span>` : ''}
+            ${a.detail ? `<span class="app-text-secondary">${a.target ? ' | ' : ''}${escapeHtml(a.detail)}</span>` : !a.target ? '-' : ''}
+          </td>
+        </tr>
+      `
+    )
+    .join('');
+
+  container.innerHTML = `
+    <div class="app-table-wrap app-scroll-thin">
+      <table class="app-table">
+        <thead>
+          <tr>
+            <th>Waktu</th>
+            <th>Aksi &amp; Aktor</th>
+            <th>Target &amp; Keterangan</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+export async function loadAuditLogs(page = 1) {
+  const token = auditTracker.next();
+  const container = byId('auditLogsContainer');
+  if (container && state.auditLogs.length === 0) {
+    container.innerHTML = '<p class="text-xs app-text-muted py-4">Memuat log audit...</p>';
+  }
+
+  const limit = Number(state.auditLogsPagination.limit) || 25;
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const qVal = byId('auditSearchInput')?.value.trim() || '';
+  const actVal = byId('auditActionFilter')?.value.trim() || '';
+  const actorVal = byId('auditActorFilter')?.value.trim() || '';
+  const dfVal = byId('auditDateFrom')?.value || '';
+  const dtVal = byId('auditDateTo')?.value || '';
+  if (qVal) params.set('q', qVal);
+  if (actVal) params.set('action', actVal);
+  if (actorVal) params.set('actor', actorVal);
+  if (dfVal) params.set('dateFrom', dfVal);
+  if (dtVal) params.set('dateTo', dtVal);
+
+  try {
+    const res = await apiFetch(`/api/system/audit-logs?${params.toString()}`, {
+      signal: auditTracker.signal(),
+    });
+    if (!auditTracker.isLatest(token)) return;
+    state.auditLogs = res.data || [];
+    state.auditLogsPagination = res.pagination || {
+      page,
+      limit,
+      total: state.auditLogs.length,
+      totalPages: 1,
+    };
+    renderAuditLogs();
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !auditTracker.isLatest(token)) return;
+    if (container) {
+      container.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-3">Gagal memuat log audit: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+}
+
+export async function loadSystemAdminData() {
+  try {
+    const [settingsRes, metricsRes] = await Promise.all([
+      apiFetch('/api/system/settings'),
+      apiFetch('/api/system/metrics'),
+    ]);
+
+    const cfg = settingsRes.data || {};
+    state.systemSettings = cfg;
+    byId('setMinDelay').value = cfg.queue_min_delay_ms ?? '2500';
+    byId('setMaxDelay').value = cfg.queue_max_delay_ms ?? '5500';
+    byId('setRetentionDays').value = cfg.log_retention_days ?? '90';
+    byId('setAutoPrune').checked = cfg.auto_prune_enabled === 'true';
+    byId('setBatchEvery').value = cfg.batch_cooldown_every ?? '0';
+    byId('setBatchCooldownMs').value = cfg.batch_cooldown_ms ?? '30000';
+    byId('setQuietHoursEnabled').checked = cfg.quiet_hours_enabled === 'true';
+    byId('setQuietStart').value = cfg.quiet_hours_start ?? '21:00';
+    byId('setQuietEnd').value = cfg.quiet_hours_end ?? '07:00';
+    byId('setTypingSim').checked = cfg.typing_simulation_enabled !== 'false';
+    byId('setAutoOptOutEnabled').checked = cfg.auto_optout_enabled !== 'false';
+    byId('setAutoOptOutKeywords').value = cfg.auto_optout_keywords ?? 'STOP,BERHENTI,UNSUB,UNSUBSCRIBE';
+    byId('setDefaultDailyLimit').value = cfg.default_daily_limit ?? '0';
+    byId('setAllowRegistration').checked = cfg.allow_public_registration !== 'false';
+    byId('setRegCanCreate').checked = cfg.registration_default_can_create !== 'false';
+    byId('setRegMaxSessions').value = cfg.registration_default_max_sessions ?? '3';
+
+    const m = metricsRes.data || {};
+    const chart = Array.isArray(m.dailyChart) ? m.dailyChart : [];
+    const maxBar = Math.max(
+      1,
+      ...chart.map((d) => Number(d.sent || 0) + Number(d.failed || 0) + Number(d.inbound || 0))
+    );
+    const chartRows =
+      chart.length === 0
+        ? '<p class="app-text-muted pt-2">Belum ada lalu lintas pesan 7 hari terakhir.</p>'
+        : `<div class="space-y-2.5 pt-3 border-t border-[var(--border-subtle)]"><div class="flex flex-wrap items-center justify-between gap-2"><p class="font-bold app-text-primary">Tren Lalu Lintas Pesan 7 Hari Terakhir</p><div class="flex flex-wrap items-center gap-2.5 text-[11px] font-mono app-text-muted"><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-[var(--brand-primary)]" aria-hidden="true"></span>K: Keluar</span><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-sky-500" aria-hidden="true"></span>M: Masuk</span><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-[var(--danger-solid)]" aria-hidden="true"></span>G: Gagal</span></div></div>${chart
+            .map((d) => {
+              const sentCount = Number(d.sent || 0);
+              const inboundCount = Number(d.inbound || 0);
+              const failedCount = Number(d.failed || 0);
+              const total = sentCount + inboundCount + failedCount;
+              let sentPct = total > 0 ? Math.round((sentCount / maxBar) * 100) : 0;
+              let inboundPct = total > 0 ? Math.round((inboundCount / maxBar) * 100) : 0;
+              let failedPct = total > 0 ? Math.round((failedCount / maxBar) * 100) : 0;
+              const sumPct = sentPct + inboundPct + failedPct;
+              if (sumPct > 100) {
+                const over = sumPct - 100;
+                if (sentPct >= inboundPct && sentPct >= failedPct) sentPct = Math.max(0, sentPct - over);
+                else if (inboundPct >= failedPct) inboundPct = Math.max(0, inboundPct - over);
+                else failedPct = Math.max(0, failedPct - over);
+              }
+              return `<div class="grid grid-cols-12 items-center gap-2 font-mono text-[11px] tabular-nums"><span class="col-span-3 app-text-secondary truncate">${escapeHtml(d.day)}</span><div class="col-span-5 h-3 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden flex"><div class="h-full bg-[var(--brand-primary)] app-bar-grow" style="width:${sentPct}%"></div><div class="h-full bg-sky-500" style="width:${inboundPct}%"></div><div class="h-full bg-[var(--danger-solid)]" style="width:${failedPct}%"></div></div><span class="col-span-4 text-right app-text-muted">K:${sentCount} M:${inboundCount} G:${failedCount}</span></div>`;
+            })
+            .join('')}</div>`;
+
+    byId('systemMetricsDetailBox').innerHTML = `
+      <dl class="grid grid-cols-2 gap-3 pb-2 tabular-nums">
+        <div>
+          <dt class="app-text-muted">Node.js &amp; Uptime</dt>
+          <dd class="font-mono font-semibold app-text-primary">${escapeHtml(m.nodeVersion || '-')} | ${escapeHtml(formatUptime(m.uptimeSeconds))}</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Memori RSS / Heap</dt>
+          <dd class="font-mono font-semibold app-text-primary">${m.memoryUsageMB?.rss ?? 0} MB / ${m.memoryUsageMB?.heapUsed ?? 0} MB</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Browser &amp; SQLite</dt>
+          <dd class="font-mono font-semibold app-text-primary">${m.activeBrowsers ?? 0} aktif | ${m.database?.sizeMB ?? 0} MB</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Mesin Antrean</dt>
+          <dd class="font-mono font-semibold app-text-primary">${escapeHtml(m.queueMode || '-')} (${escapeHtml(m.redis?.reason || '-')})</dd>
+        </div>
+      </dl>
+      ${chartRows}
+    `;
+
+    await loadAuditLogs(state.auditLogsPagination.page);
+  } catch (err) {
+    byId('systemMetricsDetailBox').innerHTML = `<p class="text-xs text-[var(--danger-text)]">Gagal memuat metrik: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+export function bindSystemEvents() {
+  initPaginationBar(byId('usersPaginationBar'), {
+    idPrefix: 'users',
+    defaultLimit: state.usersPagination.limit,
+    ariaLabel: 'Navigasi halaman daftar pengguna',
+    onPageChange: (page) => loadUsersForAdmin(page),
+    onLimitChange: (limit) => {
+      state.usersPagination.limit = limit;
+      loadUsersForAdmin(1);
+    },
+  });
+
+  initPaginationBar(byId('auditLogsPaginationBar'), {
+    idPrefix: 'audit',
+    defaultLimit: state.auditLogsPagination.limit,
+    ariaLabel: 'Navigasi halaman log audit',
+    onPageChange: (page) => loadAuditLogs(page),
+    onLimitChange: (limit) => {
+      state.auditLogsPagination.limit = limit;
+      loadAuditLogs(1);
+    },
+  });
+
+  byId('tabSistemUsers')?.addEventListener('click', () => switchSistemSubtab('users'));
+  byId('tabSistemSettings')?.addEventListener('click', () => switchSistemSubtab('settings'));
+  byId('tabSistemMetrics')?.addEventListener('click', () => switchSistemSubtab('metrics'));
+
+  const debouncedUsersFilter = debounce(() => loadUsersForAdmin(1), 300);
+  byId('userSearchInput')?.addEventListener('input', debouncedUsersFilter);
+  byId('userRoleFilter')?.addEventListener('change', () => loadUsersForAdmin(1));
+  byId('userActiveFilter')?.addEventListener('change', () => loadUsersForAdmin(1));
+
+  const debouncedAuditFilter = debounce(() => loadAuditLogs(1), 300);
+  byId('auditSearchInput')?.addEventListener('input', debouncedAuditFilter);
+  byId('auditActionFilter')?.addEventListener('input', debouncedAuditFilter);
+  byId('auditActorFilter')?.addEventListener('input', debouncedAuditFilter);
+  byId('auditDateFrom')?.addEventListener('change', () => loadAuditLogs(1));
+  byId('auditDateTo')?.addEventListener('change', () => loadAuditLogs(1));
+
+  byId('btnResetUserForm')?.addEventListener('click', resetUserForm);
+
+  byId('usersListContainer')?.addEventListener('click', (e) => {
+    const editBtn = e.target.closest('button[data-user-edit]');
+    if (editBtn) return populateUserFormForEdit(editBtn.dataset.userEdit);
+    const unlockBtn = e.target.closest('button[data-user-unlock]');
+    if (unlockBtn) {
+      const uid = unlockBtn.dataset.userUnlock;
+      const uname = unlockBtn.dataset.userName;
+      openConfirmModal('Buka Kunci Akun', `Reset penguncian login akun "${uname}" sekarang?`, async () => {
+        try {
+          await apiFetch(`/api/users/${encodeURIComponent(uid)}/unlock`, { method: 'POST' });
+          showToast(`Kunci akun ${uname} dibuka`, 'success');
+          await loadUsersForAdmin(state.usersPagination.page);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      return;
+    }
+    const delBtn = e.target.closest('button[data-user-delete]');
+    if (delBtn) {
+      const uid = delBtn.dataset.userDelete;
+      const uname = delBtn.dataset.userName;
+      openConfirmModal(
+        'Hapus Pengguna',
+        `Hapus akun pengguna "${uname}"? Aksesnya ke semua sesi WhatsApp akan dicabut.`,
+        async () => {
+          try {
+            await apiFetch(`/api/users/${uid}`, { method: 'DELETE' });
+            showToast(`Pengguna ${uname} dihapus`, 'success');
+            await loadUsersForAdmin(state.usersPagination.page);
+            await loadSessions({ silent: true });
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        }
+      );
+    }
+  });
+
+  byId('userForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = byId('userFormError');
+    const submitBtn = byId('btnUserFormSubmit');
+    errEl.classList.add('hidden');
+    const editingId = byId('userFormId').value;
+    const username = byId('userInputUsername').value.trim();
+    const full_name = byId('userInputFullName').value.trim();
+    const password = byId('userInputPassword').value;
+    const role = byId('userInputRole').value;
+    const can_create_sessions = byId('userInputCanCreate').checked;
+    const max_sessions = Number(byId('userInputMaxSessions').value || 0);
+    const is_active = byId('userInputIsActive').checked;
+
+    const session_assignments = [];
+    byId('userSessionAssignmentsBox')
+      .querySelectorAll('select[data-assign-session]')
+      .forEach((sel) => {
+        if (sel.value !== 'none') {
+          session_assignments.push({ session_id: sel.dataset.assignSession, permission: sel.value });
+        }
+      });
+
+    submitBtn.disabled = true;
+    try {
+      if (!editingId) {
+        await apiFetch('/api/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            username,
+            full_name,
+            password,
+            role,
+            can_create_sessions,
+            max_sessions,
+            is_active,
+            session_assignments,
+          }),
+        });
+        showToast(`Pengguna ${username} berhasil dibuat`, 'success');
+      } else {
+        await apiFetch(`/api/users/${editingId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            full_name,
+            ...(password ? { password } : {}),
+            role,
+            can_create_sessions,
+            max_sessions,
+            is_active,
+            session_assignments,
+          }),
+        });
+        showToast(`Data pengguna ${username} diperbarui`, 'success');
+      }
+      resetUserForm();
+      await loadUsersForAdmin(1);
+      await loadSessions({ silent: true });
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+      showToast(err.message, 'error');
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  byId('settingsForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const allowReg = byId('setAllowRegistration').checked;
+      const regCanCreate = byId('setRegCanCreate').checked;
+      const regMaxSessions = Math.max(0, Number(byId('setRegMaxSessions').value || 0));
+      await apiFetch('/api/system/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          queue_min_delay_ms: Number(byId('setMinDelay').value),
+          queue_max_delay_ms: Number(byId('setMaxDelay').value),
+          log_retention_days: Number(byId('setRetentionDays').value),
+          auto_prune_enabled: byId('setAutoPrune').checked,
+          batch_cooldown_every: Number(byId('setBatchEvery').value || 0),
+          batch_cooldown_ms: Number(byId('setBatchCooldownMs').value || 0),
+          quiet_hours_enabled: byId('setQuietHoursEnabled').checked,
+          quiet_hours_start: byId('setQuietStart').value || '21:00',
+          quiet_hours_end: byId('setQuietEnd').value || '07:00',
+          typing_simulation_enabled: byId('setTypingSim').checked,
+          auto_optout_enabled: byId('setAutoOptOutEnabled').checked,
+          auto_optout_keywords: byId('setAutoOptOutKeywords').value.trim() || 'STOP,BERHENTI',
+          default_daily_limit: Math.max(0, Number(byId('setDefaultDailyLimit').value || 0)),
+          allow_public_registration: allowReg,
+          registration_default_can_create: regCanCreate,
+          registration_default_max_sessions: regMaxSessions,
+        }),
+      });
+      state.registrationEnabled = allowReg;
+      state.registrationDefaults = { canCreateSessions: regCanCreate, maxSessions: regMaxSessions };
+      renderRegistrationPolicyUi();
+      showToast('Pengaturan gateway disimpan', 'success');
+      await loadSystemAdminData();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  byId('btnDownloadBackup')?.addEventListener('click', () => {
+    downloadAuthorizedFile('/api/system/backup', 'wa-gateway-backup.db');
+  });
+
+  byId('btnPruneLogsNow')?.addEventListener('click', () => {
+    const days = Number(byId('setRetentionDays').value || 90);
+    openConfirmModal(
+      'Bersihkan Log Lama',
+      `Hapus log pesan, webhook, dan audit yang lebih lama dari ${days} hari?`,
+      async () => {
+        try {
+          const res = await apiFetch('/api/system/logs/prune', {
+            method: 'POST',
+            body: JSON.stringify({ days }),
+          });
+          showToast(
+            `Dihapus: ${res.data.messageLogsDeleted} log pesan, ${res.data.webhookLogsDeleted} webhook`,
+            'success'
+          );
+          await loadAuditLogs(1);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    );
+  });
+
+  byId('btnRefreshAuditLogs')?.addEventListener('click', () => loadAuditLogs(state.auditLogsPagination.page));
+
+  byId('btnExportAuditCsv')?.addEventListener('click', () => {
+    const params = new URLSearchParams();
+    const qVal = byId('auditSearchInput')?.value.trim() || '';
+    const actVal = byId('auditActionFilter')?.value.trim() || '';
+    const actorVal = byId('auditActorFilter')?.value.trim() || '';
+    const dfVal = byId('auditDateFrom')?.value || '';
+    const dtVal = byId('auditDateTo')?.value || '';
+    if (qVal) params.set('q', qVal);
+    if (actVal) params.set('action', actVal);
+    if (actorVal) params.set('actor', actorVal);
+    if (dfVal) params.set('dateFrom', dfVal);
+    if (dtVal) params.set('dateTo', dtVal);
+    downloadAuthorizedFile(`/api/system/audit-logs/export?${params.toString()}`, 'audit-logs.csv');
+  });
+}

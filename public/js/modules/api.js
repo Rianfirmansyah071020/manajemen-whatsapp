@@ -1,0 +1,164 @@
+import { state } from './state.js';
+import { showToast } from './ui.js';
+
+let onUnauthorizedHandler = null;
+let viewSignalProvider = null;
+const responseCache = new Map();
+
+export function registerOnUnauthorized(fn) {
+  onUnauthorizedHandler = typeof fn === 'function' ? fn : null;
+}
+
+export function registerViewSignalProvider(fn) {
+  viewSignalProvider = typeof fn === 'function' ? fn : null;
+}
+
+export function invalidateApiCache() {
+  responseCache.clear();
+}
+
+const AUTH_EXEMPT_PREFIXES = ['/api/auth/login', '/api/auth/login-key', '/api/auth/status', '/api/auth/register'];
+
+export async function apiFetch(url, options = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  if (!isGet) {
+    responseCache.clear();
+  }
+
+  const cacheTtlMs = isGet && Number(options.cacheTtlMs) > 0 && !options.skipCache ? Number(options.cacheTtlMs) : 0;
+  const cacheKey = cacheTtlMs > 0 ? `${state.authType || ''}:${state.apiKey || ''}:${url}` : '';
+  if (cacheKey) {
+    const cached = responseCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < cacheTtlMs) {
+      return cached.data;
+    }
+  }
+
+  const headers = { ...(options.headers || {}) };
+  if (state.apiKey) headers['X-API-Key'] = state.apiKey;
+  if (options.body && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const timeoutMs = Number.isFinite(Number(options.timeoutMs)) ? Number(options.timeoutMs) : 25000;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const externalSignal =
+    options.signal || (isGet && !options.keepAliveOnViewSwitch ? viewSignalProvider?.() : null) || null;
+  let timerId = null;
+
+  if (controller) {
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+    if (timeoutMs > 0) {
+      timerId = setTimeout(() => controller.abort(new Error('REQUEST_TIMEOUT')), timeoutMs);
+    }
+  }
+
+  let res;
+  try {
+    const fetchOpts = { ...options, headers, credentials: 'same-origin' };
+    delete fetchOpts.timeoutMs;
+    delete fetchOpts.skipAuthReset;
+    delete fetchOpts.cacheTtlMs;
+    delete fetchOpts.skipCache;
+    delete fetchOpts.keepAliveOnViewSwitch;
+    if (controller) fetchOpts.signal = controller.signal;
+    res = await fetch(url, fetchOpts);
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      if (controller?.signal?.reason?.message === 'REQUEST_TIMEOUT') {
+        const timeoutErr = new Error('Permintaan ke server melebihi batas waktu (25 detik).');
+        timeoutErr.status = 408;
+        throw timeoutErr;
+      }
+      err.isAborted = true;
+    }
+    throw err;
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (
+      res.status === 401 &&
+      !options.skipAuthReset &&
+      !AUTH_EXEMPT_PREFIXES.some((prefix) => String(url || '').startsWith(prefix))
+    ) {
+      onUnauthorizedHandler?.(data.error || 'Sesi login telah berakhir. Silakan masuk kembali.');
+    }
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.code = data.code || null;
+    err.retryAfter = res.headers.get('Retry-After') || null;
+    err.details = data.details || null;
+    throw err;
+  }
+  if (data && typeof data === 'object' && !Object.prototype.hasOwnProperty.call(data, '_httpStatus')) {
+    Object.defineProperty(data, '_httpStatus', { value: res.status, enumerable: false, configurable: true });
+  }
+  if (cacheKey) {
+    responseCache.set(cacheKey, { ts: Date.now(), data });
+    if (responseCache.size > 50) {
+      responseCache.delete(responseCache.keys().next().value);
+    }
+  }
+  return data;
+}
+
+export async function downloadAuthorizedFile(url, defaultFilename) {
+  try {
+    const res = await fetch(url, {
+      headers: state.apiKey ? { 'X-API-Key': state.apiKey } : {},
+      credentials: 'same-origin',
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const disp = res.headers.get('Content-Disposition') || '';
+    const utf8Match = disp.match(/filename\*=UTF-8''([^;\r\n]+)/i);
+    let filename = '';
+    if (utf8Match?.[1]) {
+      try {
+        filename = decodeURIComponent(utf8Match[1]);
+      } catch {
+        filename = '';
+      }
+    }
+    if (!filename) {
+      const asciiMatch = disp.match(/filename="?([^";\r\n]+)"?/i);
+      filename = asciiMatch?.[1] || defaultFilename;
+    }
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objUrl);
+  } catch (err) {
+    showToast(`Gagal mengunduh file: ${err.message}`, 'error');
+  }
+}
+
+export async function copyToClipboard(text, label) {
+  const val = String(text || '');
+  try {
+    await navigator.clipboard.writeText(val);
+    showToast(`${label} disalin ke clipboard`, 'success');
+  } catch {
+    const temp = document.createElement('textarea');
+    temp.value = val;
+    temp.setAttribute('readonly', '');
+    temp.style.position = 'absolute';
+    temp.style.left = '-9999px';
+    document.body.appendChild(temp);
+    temp.select();
+    const copied = document.execCommand('copy');
+    temp.remove();
+    showToast(copied ? `${label} disalin` : `${label}: ${val}`, copied ? 'success' : 'info');
+  }
+}

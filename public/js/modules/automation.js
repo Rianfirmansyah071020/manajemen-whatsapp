@@ -1,0 +1,1127 @@
+import { state } from './state.js';
+import {
+  animatePanelEntrance,
+  byId,
+  createRequestTracker,
+  initPaginationBar,
+  openConfirmModal,
+  readFilesIntoMediaSlot,
+  refreshIcons,
+  renderMediaPreviewBox,
+  setTabActive,
+  showToast,
+  syncPaginationBar,
+} from './ui.js';
+import { apiFetch } from './api.js';
+import { isAdminRole, switchView, syncDashboardHash } from './router.js';
+
+const { debounce, escapeHtml, parseVariantsInput } = window.GwUtils;
+
+const templatesTracker = createRequestTracker();
+const autoRepliesTracker = createRequestTracker();
+const tokensTracker = createRequestTracker();
+
+const TOKEN_FORM_PRESETS = {
+  spintax: {
+    label: 'Salam Unit Pagi',
+    category: 'spintax',
+    sort_order: 85,
+    token_text: '{Halo|Selamat {{sapaan_waktu}}|Assalamualaikum} {{nama|Bapak/Ibu}},',
+    var_key: '',
+    default_value: '',
+    description: 'Contoh variasi salam pembuka alami anti-bot',
+  },
+  variabel: {
+    label: '{{nama_unit}}',
+    category: 'identitas',
+    sort_order: 95,
+    token_text: '{{nama_unit}}',
+    var_key: 'nama_unit',
+    default_value: 'Unit Layanan Informasi RSUD Pariaman',
+    description: 'Nama unit pengirim dengan nilai default otomatis',
+  },
+  penutup: {
+    label: 'Penutup RSUD',
+    category: 'penutup',
+    sort_order: 155,
+    token_text: '\nTerima kasih atas kepercayaan Anda.\n{{footer_rsud}}',
+    var_key: '',
+    default_value: '',
+    description: 'Penutup ramah disertai identitas rumah sakit',
+  },
+};
+const BUILTIN_TOKEN_KEYS = new Set(['sapaan_waktu', 'tanggal_hari_ini', 'hari', 'jam', 'nama_akun', 'session_id']);
+
+export function switchOtomasiSubtab(tab) {
+  const valid = ['templates', 'autoreply', 'tokens'].includes(tab) ? tab : 'templates';
+  state.activeOtomasiSubtab = valid;
+  if (state.activeView === 'otomasi') syncDashboardHash('otomasi', state.activeOtomasiSubtab);
+
+  const tabMap = {
+    templates: byId('tabOtomasiTemplates'),
+    autoreply: byId('tabOtomasiAutoReply'),
+    tokens: byId('tabOtomasiTokens'),
+  };
+  const tabs = Object.values(tabMap).filter(Boolean);
+  if (tabs.length > 0) setTabActive(tabs, (b) => b === tabMap[valid]);
+
+  const panelMap = {
+    templates: byId('otomasiTemplatesPanel'),
+    autoreply: byId('otomasiAutoReplyPanel'),
+    tokens: byId('otomasiTokensPanel'),
+  };
+  Object.entries(panelMap).forEach(([key, panel]) => {
+    if (!panel) return;
+    const show = key === valid;
+    const wasHidden = panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', !show);
+    if (show && wasHidden) animatePanelEntrance(panel);
+  });
+}
+
+export async function requestBackendVariations(targetBox, { body, variants, variables, session_id }) {
+  if (!String(body || '').trim()) {
+    showToast('Isi pesan belum ditulis untuk pratinjau variasi', 'warn');
+    return;
+  }
+  targetBox.classList.remove('hidden');
+  targetBox.innerHTML = '<p class="app-text-muted">Menghasilkan contoh variasi...</p>';
+  try {
+    const res = await apiFetch('/api/templates/preview', {
+      method: 'POST',
+      body: JSON.stringify({ body, variants, variables, session_id, count: 3 }),
+    });
+    const list = res.data?.previews || [];
+    const reqVars = res.data?.requiredVariables || [];
+    targetBox.innerHTML =
+      `<p class="font-semibold app-text-primary">Contoh 3 Variasi Pesan Alami:</p>` +
+      list
+        .map(
+          (txt, idx) =>
+            `<p class="app-subcard p-2.5 break-words"><span class="font-mono font-semibold app-text-primary">#${idx + 1}:</span> <span class="app-text-secondary">${escapeHtml(txt)}</span></p>`
+        )
+        .join('') +
+      (reqVars.length > 0
+        ? `<p class="text-[11px] font-mono app-text-muted">Variabel terdeteksi: ${reqVars.map((v) => `{{${escapeHtml(v)}}}`).join(', ')}</p>`
+        : '');
+  } catch (err) {
+    targetBox.innerHTML = `<p class="text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+function buildGroupedTemplateOptionsHtml(source, placeholder) {
+  const byCat = new Map();
+  for (const t of source || []) {
+    const cat = String(t.category || 'Umum').trim() || 'Umum';
+    if (!byCat.has(cat)) byCat.set(cat, []);
+    byCat.get(cat).push(t);
+  }
+  const groupsHtml = Array.from(byCat.entries())
+    .map(
+      ([cat, list]) =>
+        `<optgroup label="${escapeHtml(cat)}">${list
+          .map(
+            (t) =>
+              `<option value="${t.id}">${escapeHtml(t.title)}${t.session_id ? ` [${escapeHtml(t.session_id)}]` : ''}</option>`
+          )
+          .join('')}</optgroup>`
+    )
+    .join('');
+  return `<option value="">${escapeHtml(placeholder)}</option>${groupsHtml}`;
+}
+
+export function renderTemplateDropdowns() {
+  const source = state.templateOptions.length > 0 ? state.templateOptions : state.templates;
+  const opts = buildGroupedTemplateOptionsHtml(source, 'Tulis manual...');
+  ['singleTemplateSelect', 'bulkTemplateSelect', 'campTemplateSelect', 'schedTemplateSelect'].forEach((id) => {
+    const el = byId(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = opts;
+      if (prev && source.some((t) => String(t.id) === prev)) el.value = prev;
+      window.LiveSelect?.syncSelect(el);
+    }
+  });
+  const inboxSelect = byId('inboxTemplateSelect');
+  if (inboxSelect) {
+    const prev = inboxSelect.value;
+    inboxSelect.innerHTML = buildGroupedTemplateOptionsHtml(source, 'Sisip template cepat...');
+    if (prev && source.some((t) => String(t.id) === prev)) inboxSelect.value = prev;
+    window.LiveSelect?.syncSelect(inboxSelect);
+  }
+}
+
+export function renderMessageTokenScopeDropdowns() {
+  const sessionsHtml = (state.sessions || [])
+    .map((s) => `<option value="${escapeHtml(s.session_id)}">${escapeHtml(s.account_name)} (${escapeHtml(s.session_id)})</option>`)
+    .join('');
+
+  const formSel = byId('tokenSessionSelect');
+  if (formSel) {
+    const prev = formSel.value;
+    formSel.innerHTML = `<option value="">Semua Akun / Global</option>${sessionsHtml}`;
+    if (prev && (state.sessions || []).some((s) => s.session_id === prev)) formSel.value = prev;
+    window.LiveSelect?.syncSelect(formSel);
+  }
+
+  const filterSel = byId('tokenSessionFilter');
+  if (filterSel) {
+    const prev = filterSel.value;
+    filterSel.innerHTML = `<option value="">Semua Cakupan</option><option value="__global__">Global (Semua Akun)</option>${sessionsHtml}`;
+    if (prev === '__global__' || (prev && (state.sessions || []).some((s) => s.session_id === prev))) {
+      filterSel.value = prev;
+    }
+    window.LiveSelect?.syncSelect(filterSel);
+  }
+}
+
+export function getTokenDefaultVarsMap(sessionId = '') {
+  const sid = String(sessionId || '').trim();
+  const list = [...(state.messageTokenOptions || [])].sort((a, b) => {
+    const aScope = a.session_id ? 1 : 0;
+    const bScope = b.session_id ? 1 : 0;
+    if (aScope !== bScope) return aScope - bScope;
+    return (Number(a.sort_order ?? 100) - Number(b.sort_order ?? 100)) || (Number(a.id) - Number(b.id));
+  });
+  const map = {};
+  for (const t of list) {
+    if (!t.var_key || t.default_value === null || t.default_value === undefined || String(t.default_value).trim() === '') {
+      continue;
+    }
+    if (t.session_id && t.session_id !== sid) continue;
+    if (!t.session_id && !t.is_shared) continue;
+    map[String(t.var_key).trim().toLowerCase()] = String(t.default_value).trim();
+  }
+  return map;
+}
+
+function getTokensForSessionScope(sessionId = '') {
+  const sid = String(sessionId || '').trim();
+  return (state.messageTokenOptions || [])
+    .filter((t) => !t.session_id || (sid && t.session_id === sid))
+    .sort((a, b) => (Number(a.sort_order ?? 100) - Number(b.sort_order ?? 100)) || (Number(a.id) - Number(b.id)));
+}
+
+function renderSingleTokenChipBar(barId, attrName, sessionId = '') {
+  const bar = byId(barId);
+  if (!bar) return;
+  const items = getTokensForSessionScope(sessionId);
+  if (items.length === 0) {
+    bar.innerHTML = '<span class="text-[11px] app-text-muted">Belum ada kata kunci tersimpan.</span>';
+    return;
+  }
+  bar.innerHTML = items
+    .map((t) => {
+      const hint = [t.description, t.default_value ? `Default: ${t.default_value}` : ''].filter(Boolean).join(' | ');
+      return `<button type="button" ${attrName}="${escapeHtml(t.token_text)}" title="${escapeHtml(hint || t.token_text)}" class="app-token-chip">+ ${escapeHtml(t.label)}</button>`;
+    })
+    .join('');
+}
+
+export function renderTokenChipBars() {
+  renderSingleTokenChipBar('templateTokensChipBar', 'data-insert-token', byId('templateSessionSelect')?.value || '');
+  renderSingleTokenChipBar('arTokensChipBar', 'data-insert-ar-token', byId('arSessionSelect')?.value || '');
+  renderSingleTokenChipBar('singleTokensChipBar', 'data-insert-single-token', byId('singleSessionSelect')?.value || '');
+  renderSingleTokenChipBar('bulkTokensChipBar', 'data-insert-bulk-token', byId('bulkSessionSelect')?.value || '');
+  renderSingleTokenChipBar('campTokensChipBar', 'data-insert-camp-token', byId('campSessionSelect')?.value || '');
+}
+
+export async function loadMessageTokenOptions() {
+  try {
+    const res = await apiFetch('/api/message-tokens?page=1&limit=200', { cacheTtlMs: 2500 });
+    state.messageTokenOptions = res.data || [];
+    renderTokenChipBars();
+    if (byId('singleMessageBody')?.value?.trim()) {
+      byId('singleMessageBody').dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  } catch {}
+}
+
+function canEditMessageToken(token) {
+  if (!token) return false;
+  if (isAdminRole()) return true;
+  if (state.authType === 'apikey' && state.role === 'session') {
+    return Boolean(token.session_id);
+  }
+  if (state.currentUser?.id && Number(token.owner_user_id) === Number(state.currentUser.id)) {
+    return true;
+  }
+  if (token.session_id && token.owner_user_id === null) {
+    const sess = (state.sessions || []).find((s) => s.session_id === token.session_id);
+    return sess?.my_permission === 'owner';
+  }
+  return false;
+}
+
+export function resetTokenForm() {
+  if (byId('tokenFormId')) byId('tokenFormId').value = '';
+  if (byId('tokenEditBanner')) byId('tokenEditBanner').classList.add('hidden');
+  if (byId('tokenFormHeading')) byId('tokenFormHeading').textContent = 'Editor Kata Kunci & Token Cepat';
+  if (byId('btnTokenSubmit')) byId('btnTokenSubmit').textContent = 'Simpan Kata Kunci';
+  if (byId('tokenLabelInput')) byId('tokenLabelInput').value = '';
+  if (byId('tokenCategoryInput')) byId('tokenCategoryInput').value = '';
+  if (byId('tokenSessionSelect')) {
+    byId('tokenSessionSelect').value = '';
+    window.LiveSelect?.syncSelect(byId('tokenSessionSelect'));
+  }
+  if (byId('tokenSortOrderInput')) byId('tokenSortOrderInput').value = '100';
+  if (byId('tokenTextInput')) byId('tokenTextInput').value = '';
+  if (byId('tokenVarKeyInput')) byId('tokenVarKeyInput').value = '';
+  if (byId('tokenDefaultValueInput')) byId('tokenDefaultValueInput').value = '';
+  if (byId('tokenDescInput')) byId('tokenDescInput').value = '';
+  if (byId('tokenIsSharedCheck')) byId('tokenIsSharedCheck').checked = isAdminRole();
+}
+
+function startEditToken(tokenId) {
+  const t = (state.messageTokens || []).find((x) => String(x.id) === String(tokenId));
+  if (!t) return;
+  switchOtomasiSubtab('tokens');
+  byId('tokenFormId').value = String(t.id);
+  byId('tokenEditBanner')?.classList.remove('hidden');
+  byId('tokenFormHeading').textContent = `Ubah Kata Kunci #${t.id}`;
+  byId('btnTokenSubmit').textContent = 'Perbarui Kata Kunci';
+  byId('tokenLabelInput').value = t.label || '';
+  byId('tokenCategoryInput').value = t.category || 'umum';
+  const sessSel = byId('tokenSessionSelect');
+  if (sessSel) {
+    sessSel.value = t.session_id || '';
+    window.LiveSelect?.syncSelect(sessSel);
+  }
+  byId('tokenSortOrderInput').value = String(t.sort_order ?? 100);
+  byId('tokenTextInput').value = t.token_text || '';
+  byId('tokenVarKeyInput').value = t.var_key || '';
+  byId('tokenDefaultValueInput').value = t.default_value || '';
+  byId('tokenDescInput').value = t.description || '';
+  if (byId('tokenIsSharedCheck')) byId('tokenIsSharedCheck').checked = Boolean(t.is_shared);
+  byId('tokenForm')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+export function renderMessageTokensList() {
+  syncPaginationBar(
+    byId('tokensPaginationBar'),
+    state.tokensPagination,
+    state.messageTokens.length,
+    'kata kunci'
+  );
+
+  const restoreBtn = byId('btnRestoreDefaultTokens');
+  if (restoreBtn) {
+    restoreBtn.classList.toggle('hidden', !isAdminRole());
+  }
+
+  const container = byId('tokensListContainer');
+  if (!container) return;
+  if (state.messageTokens.length === 0) {
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada kata kunci / token sesuai filter. Tambah baru di panel kiri.</p>';
+    return;
+  }
+
+  container.innerHTML = state.messageTokens
+    .map((t) => {
+      const editable = canEditMessageToken(t);
+      const varBadge =
+        t.var_key && t.default_value
+          ? `<div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px] app-text-secondary break-words"><span class="font-semibold text-[var(--brand-surface-text)]">{{${escapeHtml(t.var_key)}}}</span> = <span class="app-text-primary">${escapeHtml(t.default_value)}</span></div>`
+          : '';
+      return `
+        <div class="app-subcard p-3.5 text-xs space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span class="app-token-chip pointer-events-none">+ ${escapeHtml(t.label)}</span>
+              <span class="app-badge app-badge-neutral text-[11px]">${escapeHtml(t.category || 'umum')}</span>
+              <span class="app-badge ${t.is_shared ? 'app-badge-emerald' : 'app-badge-amber'} text-[11px]">${t.is_shared ? 'Bersama' : 'Pribadi'}</span>
+              ${t.session_id ? `<span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(t.session_id)}</span>` : '<span class="app-badge app-badge-neutral text-[11px]">Global</span>'}
+              ${t.is_system ? '<span class="app-badge app-badge-neutral text-[11px]">Bawaan</span>' : ''}
+            </div>
+            <span class="font-mono text-[11px] app-text-muted tabular-nums">Urutan: ${Number(t.sort_order ?? 100)}</span>
+          </div>
+          <pre class="app-code-block px-3 py-2 font-mono text-[11px] whitespace-pre-wrap break-all">${escapeHtml(t.token_text)}</pre>
+          ${varBadge}
+          ${t.description ? `<p class="text-[11px] app-text-muted break-words">${escapeHtml(t.description)}</p>` : ''}
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-token-edit="${t.id}" ${editable ? '' : 'disabled title="Hanya pembuat, pemilik sesi, atau admin yang dapat mengubah"'} class="app-btn app-btn-xs app-btn-secondary"><i data-lucide="pencil" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Ubah</span></button>
+            <button type="button" data-token-del="${t.id}" ${editable ? '' : 'disabled title="Hanya pembuat, pemilik sesi, atau admin yang dapat menghapus"'} class="app-btn app-btn-xs app-btn-danger"><i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Hapus</span></button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+  refreshIcons(container);
+}
+
+export async function loadMessageTokens(page = 1) {
+  renderMessageTokenScopeDropdowns();
+  const token = tokensTracker.next();
+  const container = byId('tokensListContainer');
+  if (container && state.messageTokens.length === 0) {
+    container.innerHTML = '<p class="text-xs app-text-muted py-4">Memuat kata kunci...</p>';
+  }
+
+  const limit = Number(state.tokensPagination.limit) || 25;
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const qVal = byId('tokenSearchInput')?.value.trim() || '';
+  const catVal = byId('tokenCategoryFilter')?.value.trim() || '';
+  const sessVal = byId('tokenSessionFilter')?.value || '';
+  if (qVal) params.set('q', qVal);
+  if (catVal) params.set('category', catVal);
+  if (sessVal) {
+    params.set('session_id', sessVal);
+    params.set('include_global', 'false');
+  }
+
+  try {
+    const res = await apiFetch(`/api/message-tokens?${params.toString()}`, {
+      signal: tokensTracker.signal(),
+    });
+    if (!tokensTracker.isLatest(token)) return;
+    state.messageTokens = res.data || [];
+    state.tokensPagination = res.pagination || {
+      page,
+      limit,
+      total: state.messageTokens.length,
+      totalPages: 1,
+    };
+    renderMessageTokensList();
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !tokensTracker.isLatest(token)) return;
+    if (container) {
+      container.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-4">Gagal memuat kata kunci: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+}
+
+function syncTemplateSharedUi() {
+  const wrap = byId('templateSharedFieldWrap');
+  const chk = byId('templateIsSharedCheck');
+  const admin = isAdminRole();
+  wrap?.classList.toggle('hidden', !admin);
+  if (!admin && chk && !byId('templateFormId')?.value) {
+    chk.checked = false;
+  }
+}
+
+export function renderTemplateSessionScopeDropdown() {
+  const sel = byId('templateSessionSelect');
+  if (sel) {
+    const prev = sel.value;
+    sel.innerHTML =
+      '<option value="">Semua Akun / Global</option>' +
+      (state.sessions || [])
+        .map((s) => `<option value="${escapeHtml(s.session_id)}">${escapeHtml(s.account_name)} (${escapeHtml(s.session_id)})</option>`)
+        .join('');
+    if (prev && (state.sessions || []).some((s) => s.session_id === prev)) sel.value = prev;
+    window.LiveSelect?.syncSelect(sel);
+  }
+  syncTemplateSharedUi();
+}
+
+export async function loadTemplateOptions() {
+  try {
+    const res = await apiFetch('/api/templates?page=1&limit=200', { cacheTtlMs: 2500 });
+    state.templateOptions = res.data || [];
+    renderTemplateDropdowns();
+  } catch {}
+}
+
+export function renderTemplates() {
+  syncPaginationBar(
+    byId('templatesPaginationBar'),
+    state.templatesPagination,
+    state.templates.length,
+    'template'
+  );
+
+  const container = byId('templatesListContainer');
+  if (!container) return;
+  if (state.templates.length === 0) {
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada template pesan yang cocok dengan filter.</p>';
+    return;
+  }
+  container.innerHTML = state.templates
+    .map(
+      (t) => `
+        <div class="app-subcard p-3.5 text-xs space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span class="font-bold text-sm app-text-primary">${escapeHtml(t.title)}</span>
+              <span class="app-badge app-badge-neutral text-[11px]">${escapeHtml(t.category)}</span>
+              <span class="app-badge ${t.is_shared === false ? 'app-badge-amber' : 'app-badge-neutral'} text-[11px]">${t.is_shared === false ? 'Pribadi' : 'Bersama'}</span>
+              ${t.session_id ? `<span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(t.session_id)}</span>` : ''}
+            </div>
+            ${
+              Array.isArray(t.variants) && t.variants.length > 0
+                ? `<span class="app-badge app-badge-emerald text-[11px] tabular-nums">+${t.variants.length} varian</span>`
+                : ''
+            }
+          </div>
+          <p class="break-words app-text-secondary leading-relaxed">${escapeHtml(t.body)}</p>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-tpl-use="${t.id}" class="app-btn app-btn-xs app-btn-primary"><i data-lucide="send" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Pakai di Kirim</span></button>
+            <button type="button" data-tpl-edit="${t.id}" class="app-btn app-btn-xs app-btn-secondary"><i data-lucide="pencil" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Ubah</span></button>
+            <button type="button" data-tpl-del="${t.id}" class="app-btn app-btn-xs app-btn-danger"><i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Hapus</span></button>
+          </div>
+        </div>
+      `
+    )
+    .join('');
+  refreshIcons(container);
+}
+
+export async function loadTemplates(page = 1) {
+  renderTemplateSessionScopeDropdown();
+  const token = templatesTracker.next();
+  const container = byId('templatesListContainer');
+  if (container && state.templates.length === 0) {
+    container.innerHTML = '<p class="text-xs app-text-muted py-4">Memuat template...</p>';
+  }
+
+  const limit = Number(state.templatesPagination.limit) || 25;
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const qVal = byId('templateSearchInput')?.value.trim() || '';
+  const catVal = byId('templateCategoryFilter')?.value.trim() || '';
+  if (qVal) params.set('q', qVal);
+  if (catVal) params.set('category', catVal);
+
+  try {
+    const res = await apiFetch(`/api/templates?${params.toString()}`, {
+      signal: templatesTracker.signal(),
+    });
+    if (!templatesTracker.isLatest(token)) return;
+    state.templates = res.data || [];
+    state.templatesPagination = res.pagination || {
+      page,
+      limit,
+      total: state.templates.length,
+      totalPages: 1,
+    };
+    if (!qVal && !catVal && page === 1 && state.templatesPagination.total <= limit) {
+      state.templateOptions = [...state.templates];
+      renderTemplateDropdowns();
+    } else if (state.templateOptions.length === 0) {
+      loadTemplateOptions();
+    }
+    renderTemplates();
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !templatesTracker.isLatest(token)) return;
+    if (container) {
+      container.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-4">Gagal memuat template: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+}
+
+export function resetAutoReplyForm() {
+  byId('arFormId').value = '';
+  byId('arEditBanner').classList.add('hidden');
+  byId('btnAutoReplySubmit').textContent = 'Tambah Aturan';
+  byId('arKeywordInput').value = '';
+  byId('arReplyInput').value = '';
+  byId('arMediaUrlInput').value = '';
+  if (byId('arMediaMode')) byId('arMediaMode').value = 'url';
+  if (byId('arMediaFileInput')) byId('arMediaFileInput').value = '';
+  state.uploadedMedia.autoreply = [];
+  byId('arMediaUrlWrap')?.classList.remove('hidden');
+  byId('arMediaFileWrap')?.classList.add('hidden');
+  renderMediaPreviewBox(byId('arMediaPreview'), []);
+  byId('arActiveStartInput').value = '';
+  byId('arActiveEndInput').value = '';
+  byId('arCooldownInput').value = '60';
+  if (byId('arIsActiveCheck')) byId('arIsActiveCheck').checked = true;
+  byId('arSessionSelect').disabled = false;
+}
+
+export function startEditAutoReply(ruleId) {
+  const rule = state.autoReplies.find((x) => String(x.id) === String(ruleId));
+  if (!rule) return;
+  switchOtomasiSubtab('autoreply');
+  byId('arFormId').value = String(rule.id);
+  byId('arEditBanner').classList.remove('hidden');
+  byId('btnAutoReplySubmit').textContent = 'Simpan Perubahan';
+  const sessionSel = byId('arSessionSelect');
+  sessionSel.value = rule.session_id;
+  sessionSel.disabled = true;
+  window.LiveSelect?.syncSelect(sessionSel);
+  renderTokenChipBars();
+  byId('arMatchTypeSelect').value = rule.match_type || 'contains';
+  window.LiveSelect?.syncSelect(byId('arMatchTypeSelect'));
+  byId('arKeywordInput').value = rule.keyword || '';
+  byId('arReplyInput').value = rule.reply_text || '';
+  byId('arMediaUrlInput').value = rule.media_url && !String(rule.media_url).startsWith('local://') ? rule.media_url : '';
+  const formEl = byId('autoReplyForm');
+  if (formEl) formEl.dataset.preservedMediaUrl = rule.media_url || '';
+  byId('arActiveStartInput').value = rule.active_start || '';
+  byId('arActiveEndInput').value = rule.active_end || '';
+  byId('arCooldownInput').value = String(rule.cooldown_seconds ?? 0);
+  if (byId('arIsActiveCheck')) byId('arIsActiveCheck').checked = Boolean(rule.is_active);
+  byId('autoReplyForm')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+export function renderAutoReplies() {
+  syncPaginationBar(
+    byId('autoRepliesPaginationBar'),
+    state.autoRepliesPagination,
+    state.autoReplies.length,
+    'aturan'
+  );
+
+  const container = byId('autoRepliesListContainer');
+  if (!container) return;
+  if (state.autoReplies.length === 0) {
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada aturan auto-reply sesuai filter.</p>';
+    return;
+  }
+  container.innerHTML = state.autoReplies
+    .map((r) => {
+      const metaBadges = [];
+      if (r.active_start && r.active_end) {
+        metaBadges.push(`Aktif ${escapeHtml(r.active_start)}-${escapeHtml(r.active_end)} WIB`);
+      }
+      if (Number(r.cooldown_seconds || 0) > 0) {
+        metaBadges.push(`Cooldown ${Number(r.cooldown_seconds)} dtk`);
+      }
+      if (r.media_url) metaBadges.push('Lampiran Media');
+
+      return `
+        <div class="app-subcard p-3.5 text-xs space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(r.session_id)}</span>
+              <code class="px-2 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono font-semibold app-text-primary">"${escapeHtml(r.keyword)}"</code>
+              <span class="font-mono text-[11px] app-text-muted">(${escapeHtml(r.match_type)})</span>
+            </div>
+            <span class="app-badge ${r.is_active ? 'app-badge-emerald' : 'app-badge-neutral'}">${r.is_active ? 'Aktif' : 'Nonaktif'}</span>
+          </div>
+          <p class="break-words app-text-secondary leading-relaxed">${escapeHtml(r.reply_text)}</p>
+          ${
+            metaBadges.length > 0
+              ? `<div class="flex flex-wrap gap-1.5 text-[11px] font-mono">${metaBadges
+                  .map((b) => `<span class="app-badge app-badge-neutral text-[11px]">${b}</span>`)
+                  .join('')}</div>`
+              : ''
+          }
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-ar-edit="${r.id}" class="app-btn app-btn-xs app-btn-secondary"><i data-lucide="pencil" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Ubah</span></button>
+            <button type="button" data-ar-toggle="${r.id}" data-ar-active="${r.is_active}" class="app-btn app-btn-xs app-btn-secondary"><i data-lucide="power" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>${r.is_active ? 'Nonaktifkan' : 'Aktifkan'}</span></button>
+            <button type="button" data-ar-del="${r.id}" class="app-btn app-btn-xs app-btn-danger"><i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Hapus</span></button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+  refreshIcons(container);
+}
+
+export async function loadAutoReplies(page = 1) {
+  const token = autoRepliesTracker.next();
+  const container = byId('autoRepliesListContainer');
+  if (container && state.autoReplies.length === 0) {
+    container.innerHTML = '<p class="text-xs app-text-muted py-4">Memuat aturan auto-reply...</p>';
+  }
+
+  const limit = Number(state.autoRepliesPagination.limit) || 25;
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const qVal = byId('arSearchInput')?.value.trim() || '';
+  const sessVal = byId('arSessionFilter')?.value || '';
+  const activeVal = byId('arStatusFilter')?.value ?? '';
+  if (qVal) params.set('q', qVal);
+  if (sessVal) params.set('session_id', sessVal);
+  if (activeVal !== '') params.set('isActive', activeVal);
+
+  try {
+    const res = await apiFetch(`/api/auto-replies?${params.toString()}`, {
+      signal: autoRepliesTracker.signal(),
+    });
+    if (!autoRepliesTracker.isLatest(token)) return;
+    state.autoReplies = res.data || [];
+    state.autoRepliesPagination = res.pagination || {
+      page,
+      limit,
+      total: state.autoReplies.length,
+      totalPages: 1,
+    };
+    renderAutoReplies();
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !autoRepliesTracker.isLatest(token)) return;
+    if (container) {
+      container.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-4">Gagal memuat auto-reply: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+}
+
+function insertSnippetAtCursor(textareaEl, snippet) {
+  if (!textareaEl || !snippet) return;
+  const start = textareaEl.selectionStart ?? textareaEl.value.length;
+  const end = textareaEl.selectionEnd ?? start;
+  textareaEl.value = `${textareaEl.value.slice(0, start)}${snippet}${textareaEl.value.slice(end)}`;
+  const nextCaret = start + snippet.length;
+  textareaEl.focus();
+  if (typeof textareaEl.setSelectionRange === 'function') {
+    textareaEl.setSelectionRange(nextCaret, nextCaret);
+  }
+  textareaEl.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+export function bindAutomationEvents() {
+  initPaginationBar(byId('templatesPaginationBar'), {
+    idPrefix: 'tpl',
+    defaultLimit: state.templatesPagination.limit,
+    ariaLabel: 'Navigasi halaman template pesan',
+    onPageChange: (page) => loadTemplates(page),
+    onLimitChange: (limit) => {
+      state.templatesPagination.limit = limit;
+      loadTemplates(1);
+    },
+  });
+
+  initPaginationBar(byId('autoRepliesPaginationBar'), {
+    idPrefix: 'ar',
+    defaultLimit: state.autoRepliesPagination.limit,
+    ariaLabel: 'Navigasi halaman aturan auto-reply',
+    onPageChange: (page) => loadAutoReplies(page),
+    onLimitChange: (limit) => {
+      state.autoRepliesPagination.limit = limit;
+      loadAutoReplies(1);
+    },
+  });
+
+  initPaginationBar(byId('tokensPaginationBar'), {
+    idPrefix: 'tok',
+    defaultLimit: state.tokensPagination.limit,
+    ariaLabel: 'Navigasi halaman kata kunci pesan',
+    onPageChange: (page) => loadMessageTokens(page),
+    onLimitChange: (limit) => {
+      state.tokensPagination.limit = limit;
+      loadMessageTokens(1);
+    },
+  });
+
+  byId('tabOtomasiTemplates')?.addEventListener('click', () => switchOtomasiSubtab('templates'));
+  byId('tabOtomasiAutoReply')?.addEventListener('click', () => switchOtomasiSubtab('autoreply'));
+  byId('tabOtomasiTokens')?.addEventListener('click', () => switchOtomasiSubtab('tokens'));
+
+  document.addEventListener('click', (e) => {
+    const manageBtn = e.target.closest('button[data-open-tokens-crud="true"]');
+    if (manageBtn) {
+      state.activeOtomasiSubtab = 'tokens';
+      switchView('otomasi', 'tokens');
+    }
+  });
+
+  const debouncedTplFilter = debounce(() => loadTemplates(1), 300);
+  byId('templateSearchInput')?.addEventListener('input', debouncedTplFilter);
+  byId('templateCategoryFilter')?.addEventListener('input', debouncedTplFilter);
+
+  const debouncedArFilter = debounce(() => loadAutoReplies(1), 300);
+  byId('arSearchInput')?.addEventListener('input', debouncedArFilter);
+  byId('arSessionFilter')?.addEventListener('change', () => loadAutoReplies(1));
+  byId('arStatusFilter')?.addEventListener('change', () => loadAutoReplies(1));
+
+  const debouncedTokenFilter = debounce(() => loadMessageTokens(1), 300);
+  byId('tokenSearchInput')?.addEventListener('input', debouncedTokenFilter);
+  byId('tokenCategoryFilter')?.addEventListener('input', debouncedTokenFilter);
+  byId('tokenSessionFilter')?.addEventListener('change', () => loadMessageTokens(1));
+
+  byId('templateSessionSelect')?.addEventListener('change', () => renderTokenChipBars());
+  byId('arSessionSelect')?.addEventListener('change', () => renderTokenChipBars());
+
+  const tokenBarBindings = [
+    ['templateTokensChipBar', 'data-insert-token', 'templateBodyInput'],
+    ['arTokensChipBar', 'data-insert-ar-token', 'arReplyInput'],
+    ['singleTokensChipBar', 'data-insert-single-token', 'singleMessageBody'],
+    ['bulkTokensChipBar', 'data-insert-bulk-token', 'bulkMessageBody'],
+    ['campTokensChipBar', 'data-insert-camp-token', 'campMessageBody'],
+  ];
+  tokenBarBindings.forEach(([barId, attrName, textareaId]) => {
+    byId(barId)?.addEventListener('click', (e) => {
+      const btn = e.target.closest(`button[${attrName}]`);
+      if (!btn) return;
+      insertSnippetAtCursor(byId(textareaId), btn.getAttribute(attrName) || '');
+    });
+  });
+
+  byId('btnCancelEditToken')?.addEventListener('click', resetTokenForm);
+  byId('btnResetTokenForm')?.addEventListener('click', resetTokenForm);
+
+  byId('tokenPresetBar')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-token-preset]');
+    if (!btn) return;
+    const preset = TOKEN_FORM_PRESETS[btn.dataset.tokenPreset];
+    if (!preset) return;
+    resetTokenForm();
+    if (byId('tokenLabelInput')) byId('tokenLabelInput').value = preset.label;
+    if (byId('tokenCategoryInput')) byId('tokenCategoryInput').value = preset.category;
+    if (byId('tokenSortOrderInput')) byId('tokenSortOrderInput').value = String(preset.sort_order);
+    if (byId('tokenTextInput')) byId('tokenTextInput').value = preset.token_text;
+    if (byId('tokenVarKeyInput')) byId('tokenVarKeyInput').value = preset.var_key;
+    if (byId('tokenDefaultValueInput')) byId('tokenDefaultValueInput').value = preset.default_value;
+    if (byId('tokenDescInput')) byId('tokenDescInput').value = preset.description;
+    byId('tokenLabelInput')?.focus();
+  });
+
+  byId('tokenTextInput')?.addEventListener('input', () => {
+    const varKeyInput = byId('tokenVarKeyInput');
+    if (!varKeyInput || varKeyInput.value.trim() || byId('tokenFormId')?.value) return;
+    const m = String(byId('tokenTextInput')?.value || '')
+      .trim()
+      .match(/^\{\{\s*([a-zA-Z0-9_-]+)(?:\|[^}]*)?\s*\}\}$/);
+    if (m) {
+      const candidate = m[1].toLowerCase();
+      if (!BUILTIN_TOKEN_KEYS.has(candidate)) {
+        varKeyInput.placeholder = `Terdeteksi: ${candidate}`;
+      }
+    } else {
+      varKeyInput.placeholder = 'misal: footer_rsud';
+    }
+  });
+
+  byId('tokenForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const editId = byId('tokenFormId')?.value.trim() || '';
+    const rawOrder = byId('tokenSortOrderInput')?.value;
+    const payload = {
+      label: byId('tokenLabelInput')?.value.trim() || '',
+      category: byId('tokenCategoryInput')?.value.trim() || 'umum',
+      session_id: byId('tokenSessionSelect')?.value || null,
+      sort_order: rawOrder === '' ? 100 : Number(rawOrder),
+      token_text: byId('tokenTextInput')?.value.trim() || '',
+      var_key: byId('tokenVarKeyInput')?.value.trim() || null,
+      default_value: byId('tokenDefaultValueInput')?.value.trim() || null,
+      description: byId('tokenDescInput')?.value.trim() || null,
+      is_shared: byId('tokenIsSharedCheck') ? Boolean(byId('tokenIsSharedCheck').checked) : true,
+    };
+    const submitBtn = e.submitter || byId('btnTokenSubmit');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      if (editId) {
+        await apiFetch(`/api/message-tokens/${encodeURIComponent(editId)}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        showToast('Kata kunci diperbarui', 'success');
+      } else {
+        await apiFetch('/api/message-tokens', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        showToast('Kata kunci ditambahkan', 'success');
+      }
+      resetTokenForm();
+      await Promise.all([loadMessageTokens(1), loadMessageTokenOptions()]);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  byId('btnRestoreDefaultTokens')?.addEventListener('click', () => {
+    openConfirmModal(
+      'Pulihkan Kata Kunci Bawaan',
+      'Pulihkan kata kunci bawaan sistem yang sempat dihapus tanpa menimpa kata kunci kustom Anda?',
+      async () => {
+        try {
+          const res = await apiFetch('/api/message-tokens/restore-defaults', { method: 'POST' });
+          const added = Number(res?.data?.addedCount || 0);
+          showToast(
+            added > 0 ? `${added} kata kunci bawaan dipulihkan` : 'Seluruh kata kunci bawaan sudah tersedia',
+            'success'
+          );
+          await Promise.all([loadMessageTokens(1), loadMessageTokenOptions()]);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    );
+  });
+
+  byId('tokensListContainer')?.addEventListener('click', (e) => {
+    const editBtn = e.target.closest('button[data-token-edit]');
+    if (editBtn) return startEditToken(editBtn.dataset.tokenEdit);
+
+    const delBtn = e.target.closest('button[data-token-del]');
+    if (delBtn) {
+      const tokenId = delBtn.dataset.tokenDel;
+      openConfirmModal(
+        'Hapus Kata Kunci',
+        'Hapus kata kunci ini dari tombol sisipan cepat?',
+        async () => {
+          try {
+            await apiFetch(`/api/message-tokens/${encodeURIComponent(tokenId)}`, { method: 'DELETE' });
+            showToast('Kata kunci dihapus', 'info');
+            if (byId('tokenFormId')?.value === String(tokenId)) resetTokenForm();
+            await Promise.all([
+              loadMessageTokens(state.tokensPagination.page),
+              loadMessageTokenOptions(),
+            ]);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        }
+      );
+    }
+  });
+
+  const syncArMediaPreview = () => {
+    renderMediaPreviewBox(
+      byId('arMediaPreview'),
+      state.uploadedMedia.autoreply,
+      (idx) => {
+        state.uploadedMedia.autoreply.splice(idx, 1);
+        syncArMediaPreview();
+      },
+      () => {
+        state.uploadedMedia.autoreply = [];
+        if (byId('arMediaFileInput')) byId('arMediaFileInput').value = '';
+        syncArMediaPreview();
+      }
+    );
+  };
+
+  byId('arMediaMode')?.addEventListener('change', (e) => {
+    const isFile = e.target.value === 'file';
+    byId('arMediaUrlWrap')?.classList.toggle('hidden', isFile);
+    byId('arMediaFileWrap')?.classList.toggle('hidden', !isFile);
+    if (!isFile) {
+      state.uploadedMedia.autoreply = [];
+      if (byId('arMediaFileInput')) byId('arMediaFileInput').value = '';
+      renderMediaPreviewBox(byId('arMediaPreview'), []);
+    } else {
+      syncArMediaPreview();
+    }
+  });
+
+  byId('arMediaFileInput')?.addEventListener('change', async (e) => {
+    const input = e.target;
+    state.uploadedMedia.autoreply = [];
+    try {
+      await readFilesIntoMediaSlot(input.files, 'autoreply', { maxMb: 12, maxItems: 1 });
+    } catch (err) {
+      showToast(err.message || 'Gagal membaca file media auto-reply', 'error');
+    } finally {
+      input.value = '';
+      syncArMediaPreview();
+    }
+  });
+
+  byId('btnPreviewTemplateVars')?.addEventListener('click', () => {
+    requestBackendVariations(byId('templateVariationsPreview'), {
+      body: byId('templateBodyInput').value.trim(),
+      variants: parseVariantsInput(byId('templateVariantsInput').value),
+      variables: { nama: 'Nama Pasien', poli: 'Poli Penyakit Dalam', keterangan: 'Jam 09.00 WIB' },
+    });
+  });
+
+function resetTemplateFormFields() {
+  byId('templateFormId').value = '';
+  byId('templateTitleInput').value = '';
+  byId('templateCategoryInput').value = '';
+  if (byId('templateSessionSelect')) {
+    byId('templateSessionSelect').value = '';
+    window.LiveSelect?.syncSelect(byId('templateSessionSelect'));
+  }
+  if (byId('templateIsSharedCheck')) byId('templateIsSharedCheck').checked = isAdminRole();
+  syncTemplateSharedUi();
+  byId('templateBodyInput').value = '';
+  byId('templateVariantsInput').value = '';
+  byId('templateVariationsPreview').classList.add('hidden');
+}
+
+  byId('btnResetTemplateForm')?.addEventListener('click', resetTemplateFormFields);
+
+  byId('templateForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = byId('templateFormId').value;
+    const admin = isAdminRole();
+    const bodyPayload = {
+      title: byId('templateTitleInput').value.trim(),
+      category: byId('templateCategoryInput').value.trim() || 'umum',
+      session_id: byId('templateSessionSelect')?.value || null,
+      is_shared: admin && byId('templateIsSharedCheck') ? Boolean(byId('templateIsSharedCheck').checked) : false,
+      body: byId('templateBodyInput').value.trim(),
+      variants: parseVariantsInput(byId('templateVariantsInput').value),
+    };
+    const submitBtn = e.submitter || e.target.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      if (id) {
+        await apiFetch(`/api/templates/${id}`, { method: 'PUT', body: JSON.stringify(bodyPayload) });
+        showToast('Template diperbarui', 'success');
+      } else {
+        await apiFetch('/api/templates', { method: 'POST', body: JSON.stringify(bodyPayload) });
+        showToast('Template disimpan', 'success');
+      }
+      resetTemplateFormFields();
+      await Promise.all([loadTemplates(1), loadTemplateOptions()]);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  byId('templatesListContainer')?.addEventListener('click', async (e) => {
+    const useBtn = e.target.closest('button[data-tpl-use]');
+    if (useBtn) {
+      const t = state.templates.find((x) => String(x.id) === useBtn.dataset.tplUse);
+      if (t) {
+        if (!state.templateOptions.some((x) => String(x.id) === String(t.id))) {
+          state.templateOptions = [t, ...state.templateOptions];
+        }
+        renderTemplateDropdowns();
+        switchView('kirim');
+        const singleBody = byId('singleMessageBody');
+        const singleSel = byId('singleTemplateSelect');
+        const bulkBody = byId('bulkMessageBody');
+        const bulkSel = byId('bulkTemplateSelect');
+        if (singleBody) {
+          singleBody.value = t.body;
+          singleBody.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (singleSel) singleSel.value = String(t.id);
+        if (bulkBody) {
+          bulkBody.value = t.body;
+          bulkBody.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (bulkSel) bulkSel.value = String(t.id);
+        showToast(`Template "${t.title}" dimuat`, 'info');
+      }
+      return;
+    }
+    const editBtn = e.target.closest('button[data-tpl-edit]');
+    if (editBtn) {
+      const t = state.templates.find((x) => String(x.id) === editBtn.dataset.tplEdit);
+      if (t) {
+        switchOtomasiSubtab('templates');
+        byId('templateFormId').value = String(t.id);
+        byId('templateTitleInput').value = t.title;
+        byId('templateCategoryInput').value = t.category;
+        if (byId('templateSessionSelect')) {
+          byId('templateSessionSelect').value = t.session_id || '';
+          window.LiveSelect?.syncSelect(byId('templateSessionSelect'));
+        }
+        if (byId('templateIsSharedCheck')) {
+          byId('templateIsSharedCheck').checked = t.is_shared === true || t.is_shared === 1;
+        }
+        syncTemplateSharedUi();
+        byId('templateBodyInput').value = t.body;
+        byId('templateVariantsInput').value = Array.isArray(t.variants) ? t.variants.join('\n---\n') : '';
+        byId('templateForm')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return;
+    }
+    const delBtn = e.target.closest('button[data-tpl-del]');
+    if (delBtn) {
+      const tplId = delBtn.dataset.tplDel;
+      openConfirmModal(
+        'Hapus Template Pesan',
+        'Hapus template pesan ini? Riwayat pengiriman sebelumnya tetap tersimpan.',
+        async () => {
+          try {
+            await apiFetch(`/api/templates/${tplId}`, { method: 'DELETE' });
+            showToast('Template dihapus', 'info');
+            await Promise.all([loadTemplates(state.templatesPagination.page), loadTemplateOptions()]);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        }
+      );
+    }
+  });
+
+  byId('btnCancelEditAutoReply')?.addEventListener('click', resetAutoReplyForm);
+  byId('btnResetAutoReplyForm')?.addEventListener('click', resetAutoReplyForm);
+
+  byId('autoReplyForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const editId = byId('arFormId').value.trim();
+    const arMode = byId('arMediaMode')?.value || 'url';
+    const uploadedAr = Array.isArray(state.uploadedMedia.autoreply) ? state.uploadedMedia.autoreply[0] : null;
+    const bodyPayload = {
+      match_type: byId('arMatchTypeSelect').value,
+      keyword: byId('arKeywordInput').value.trim(),
+      reply_text: byId('arReplyInput').value.trim(),
+      media_url: arMode === 'url' ? byId('arMediaUrlInput').value.trim() || null : undefined,
+      ...(arMode === 'file' && uploadedAr
+        ? {
+            mediaBase64: uploadedAr.base64,
+            mimetype: uploadedAr.mimetype,
+            filename: uploadedAr.filename,
+          }
+        : {}),
+      active_start: byId('arActiveStartInput').value.trim() || null,
+      active_end: byId('arActiveEndInput').value.trim() || null,
+      cooldown_seconds: Number(byId('arCooldownInput').value || 0),
+      is_active: byId('arIsActiveCheck') ? Boolean(byId('arIsActiveCheck').checked) : true,
+    };
+    const btn = byId('btnAutoReplySubmit');
+    if (btn) btn.disabled = true;
+    try {
+      if (editId) {
+        const preservedUrl = byId('autoReplyForm')?.dataset.preservedMediaUrl || '';
+        if (arMode === 'url' && !bodyPayload.media_url && preservedUrl.startsWith('local://') && !uploadedAr) {
+          delete bodyPayload.media_url;
+        }
+        await apiFetch(`/api/auto-replies/${encodeURIComponent(editId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(bodyPayload),
+        });
+        showToast('Aturan auto-reply diperbarui', 'success');
+      } else {
+        await apiFetch('/api/auto-replies', {
+          method: 'POST',
+          body: JSON.stringify({
+            session_id: byId('arSessionSelect').value,
+            ...bodyPayload,
+          }),
+        });
+        showToast('Aturan auto-reply ditambahkan', 'success');
+      }
+      if (byId('autoReplyForm')) delete byId('autoReplyForm').dataset.preservedMediaUrl;
+      resetAutoReplyForm();
+      await loadAutoReplies(1);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  byId('autoRepliesListContainer')?.addEventListener('click', async (e) => {
+    const editBtn = e.target.closest('button[data-ar-edit]');
+    if (editBtn) return startEditAutoReply(editBtn.dataset.arEdit);
+
+    const toggleBtn = e.target.closest('button[data-ar-toggle]');
+    if (toggleBtn) {
+      const current = toggleBtn.dataset.arActive === 'true';
+      try {
+        await apiFetch(`/api/auto-replies/${toggleBtn.dataset.arToggle}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_active: !current }),
+        });
+        await loadAutoReplies(state.autoRepliesPagination.page);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const delBtn = e.target.closest('button[data-ar-del]');
+    if (delBtn) {
+      const ruleId = delBtn.dataset.arDel;
+      openConfirmModal(
+        'Hapus Aturan Auto-Reply',
+        'Hapus aturan balasan kata kunci ini?',
+        async () => {
+          try {
+            await apiFetch(`/api/auto-replies/${ruleId}`, { method: 'DELETE' });
+            showToast('Aturan auto-reply dihapus', 'info');
+            await loadAutoReplies(state.autoRepliesPagination.page);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        }
+      );
+    }
+  });
+}

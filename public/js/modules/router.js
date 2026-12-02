@@ -1,0 +1,572 @@
+import { MENU_ITEMS, VALID_ROUTES, state } from './state.js';
+import { animatePanelEntrance, byId, closeFloatingMenus, closeModal, refreshIcons, updateSocketBadge } from './ui.js';
+import { registerViewSignalProvider } from './api.js';
+
+const { escapeHtml } = window.GwUtils;
+
+const viewLoaders = new Map();
+let policyUiRenderer = () => {};
+let lastNavSignature = '';
+let viewAbortController = typeof AbortController === 'function' ? new AbortController() : null;
+
+registerViewSignalProvider(() => viewAbortController?.signal || null);
+
+export function registerViewLoader(viewId, loaderFn) {
+  viewLoaders.set(viewId, loaderFn);
+}
+
+export function registerPolicyUiRenderer(fn) {
+  policyUiRenderer = fn;
+}
+
+export function isAdminRole() {
+  return state.role === 'admin' || state.role === 'master';
+}
+
+export function canCreateSession() {
+  if (isAdminRole()) return true;
+  if (state.authType === 'user' && state.currentUser) {
+    return Boolean(state.currentUser.can_create_sessions);
+  }
+  return false;
+}
+
+export function normalizeRoutePath(rawPath) {
+  const clean = String(rawPath || '/').replace(/\/+$/, '') || '/';
+  return VALID_ROUTES.has(clean) ? clean : '/';
+}
+
+export function renderPublicNavHighlights() {
+  document.querySelectorAll('[data-public-nav]').forEach((link) => {
+    const target = link.dataset.publicNav;
+    const isCurrent = state.currentRoute === target;
+    link.setAttribute('aria-current', isCurrent ? 'page' : 'false');
+    if (target === '/register') {
+      link.className = isCurrent
+        ? 'app-btn app-btn-primary text-sm ring-2 ring-[var(--brand-primary)]/40'
+        : 'app-btn app-btn-primary text-sm';
+    } else if (isCurrent) {
+      link.className =
+        'app-btn app-btn-secondary text-sm border-[var(--brand-primary)] bg-[var(--brand-surface)] text-[var(--brand-surface-text)]';
+    } else {
+      link.className = 'app-btn app-btn-ghost text-sm';
+    }
+  });
+}
+
+function getInitials(label) {
+  const words = String(label || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return 'AK';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0]}${words[1][0]}`.toUpperCase();
+}
+
+function renderSidebarAccountCard(targetEl) {
+  if (!targetEl) return;
+  if (!state.authType) {
+    targetEl.classList.add('hidden');
+    targetEl.innerHTML = '';
+    return;
+  }
+
+  targetEl.classList.remove('hidden');
+  if (state.authType === 'user' && state.currentUser) {
+    const u = state.currentUser;
+    const roleLabel = u.role === 'admin' ? 'Administrator' : 'Operator';
+    const initials = getInitials(u.full_name || u.username);
+    const owned = Number(state.quota?.ownedCount ?? 0);
+    const maxSess = Number(u.max_sessions || 0);
+    const showQuotaBar = u.role !== 'admin' && u.can_create_sessions && maxSess > 0;
+    const quotaPct = showQuotaBar ? Math.min(100, Math.round((owned / maxSess) * 100)) : 0;
+    const quotaLine =
+      u.role === 'admin'
+        ? 'Akses penuh semua sesi'
+        : u.can_create_sessions
+          ? `Kuota sesi: ${owned} / ${maxSess === 0 ? 'Bebas' : maxSess}`
+          : 'Sesi ditugaskan Admin';
+    targetEl.innerHTML = `
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="w-9 h-9 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">${escapeHtml(initials)}</span>
+        <div class="min-w-0 flex-1">
+          <p class="font-bold app-text-primary truncate">${escapeHtml(u.full_name)}</p>
+          <p class="font-mono text-[11px] app-text-muted truncate">@${escapeHtml(u.username)} | ${escapeHtml(roleLabel)}</p>
+        </div>
+      </div>
+      <div class="space-y-1.5 pt-1">
+        <p class="text-[11px] app-text-secondary tabular-nums">${escapeHtml(quotaLine)}</p>
+        ${
+          showQuotaBar
+            ? `<div class="w-full h-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
+                 <div class="h-full rounded-full ${quotaPct >= 100 ? 'bg-[var(--danger-solid)]' : 'bg-[var(--brand-primary)]'}" style="width: ${quotaPct}%"></div>
+               </div>`
+            : ''
+        }
+      </div>
+      ${
+        targetEl.id === 'mobileDrawerAccountBox'
+          ? `<div class="flex gap-2 pt-2">
+               <button type="button" data-drawer-action="profile" class="app-btn app-btn-sm app-btn-secondary flex-1">Profil</button>
+               <button type="button" data-drawer-action="logout" class="app-btn app-btn-sm app-btn-danger flex-1">Keluar</button>
+             </div>`
+          : ''
+      }
+    `;
+  } else {
+    const roleLabel = state.role === 'master' ? 'Master API Key' : `API Key (${state.role})`;
+    targetEl.innerHTML = `
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="w-9 h-9 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">AK</span>
+        <div class="min-w-0 flex-1">
+          <p class="font-bold app-text-primary truncate">${escapeHtml(roleLabel)}</p>
+          <p class="text-[11px] app-text-muted">Autentikasi via X-API-Key</p>
+        </div>
+      </div>
+      ${
+        targetEl.id === 'mobileDrawerAccountBox'
+          ? `<div class="pt-2">
+               <button type="button" data-drawer-action="logout" class="app-btn app-btn-sm app-btn-danger w-full">Keluar</button>
+             </div>`
+          : ''
+      }
+    `;
+  }
+}
+
+export function getTotalInboxUnread() {
+  let total = 0;
+  if (state.inboxSessionUnreadTotals instanceof Map) {
+    for (const val of state.inboxSessionUnreadTotals.values()) {
+      total += Number(val || 0);
+    }
+  }
+  return total;
+}
+
+export function renderNavMenus() {
+  const desktopNavList = byId('desktopNavList');
+  const mobileNavList = byId('mobileNavList');
+  const sidebarAccount = byId('sidebarAccountSummary');
+  const mobileAccount = byId('mobileDrawerAccountBox');
+  const loggedIn = Boolean(state.authType);
+
+  if (!loggedIn) {
+    const publicItems = [
+      { route: '/', label: 'Beranda', icon: 'home' },
+      { route: '/login', label: 'Masuk ke Konsol', icon: 'log-in' },
+      { route: '/register', label: 'Daftar Akun Pengguna', icon: 'user-plus' },
+    ];
+    if (desktopNavList) desktopNavList.innerHTML = '';
+    if (mobileNavList) {
+      mobileNavList.innerHTML = publicItems
+        .map((item) => {
+          const active = state.currentRoute === item.route;
+          return `
+            <a
+              href="${item.route}"
+              data-route="${item.route}"
+              data-mobile-nav="true"
+              class="app-nav-item ${active ? 'is-active' : ''}"
+            >
+              <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+              <span class="truncate">${escapeHtml(item.label)}</span>
+            </a>
+          `;
+        })
+        .join('');
+    }
+    renderSidebarAccountCard(sidebarAccount);
+    renderSidebarAccountCard(mobileAccount);
+    lastNavSignature = `home:${state.currentRoute}:${Boolean(state.authType)}`;
+    if (desktopNavList) refreshIcons(desktopNavList);
+    if (mobileNavList) refreshIcons(mobileNavList);
+    return;
+  }
+
+  const admin = isAdminRole();
+  const totalUnread = getTotalInboxUnread();
+  const nextSignature = `dash:${state.currentRoute}:${state.activeView}:${admin}`;
+  if (
+    lastNavSignature === nextSignature &&
+    desktopNavList?.querySelector('[data-nav-view="riwayat"]')
+  ) {
+    const unreadText = totalUnread > 99 ? '99+' : String(totalUnread);
+    for (const root of [desktopNavList, mobileNavList]) {
+      if (!root) continue;
+      const riwayatBtn = root.querySelector('[data-nav-view="riwayat"]');
+      if (!riwayatBtn) continue;
+      let pill = riwayatBtn.querySelector('[data-nav-unread-pill]');
+      if (totalUnread > 0) {
+        if (!pill) {
+          pill = document.createElement('span');
+          pill.setAttribute('data-nav-unread-pill', '1');
+          pill.className =
+            'ml-auto px-1.5 py-0.5 rounded-full bg-[var(--danger-solid)] text-[var(--danger-solid-ink)] font-mono text-[11px] font-bold tabular-nums';
+          riwayatBtn.appendChild(pill);
+        }
+        if (pill.textContent !== unreadText) pill.textContent = unreadText;
+      } else if (pill) {
+        pill.remove();
+      }
+    }
+    renderSidebarAccountCard(sidebarAccount);
+    renderSidebarAccountCard(mobileAccount);
+    return;
+  }
+  lastNavSignature = nextSignature;
+
+  const allowedItems = MENU_ITEMS.filter((item) => !item.adminOnly || admin);
+  const groups = [];
+  for (const item of allowedItems) {
+    let g = groups.find((x) => x.name === item.group);
+    if (!g) {
+      g = { name: item.group, items: [] };
+      groups.push(g);
+    }
+    g.items.push(item);
+  }
+
+  const buildNavHtml = (isMobile) =>
+    groups
+      .map(
+        (grp) => `
+          <div class="space-y-1">
+            <p class="px-3 pt-1 text-[11px] font-bold uppercase tracking-wide app-text-muted">${escapeHtml(grp.name)}</p>
+            ${grp.items
+              .map((item) => {
+                const active = state.currentRoute === '/dashboard' && state.activeView === item.id;
+                const unreadPill =
+                  item.id === 'riwayat' && totalUnread > 0
+                    ? `<span data-nav-unread-pill="1" class="ml-auto px-1.5 py-0.5 rounded-full bg-[var(--danger-solid)] text-[var(--danger-solid-ink)] font-mono text-[11px] font-bold tabular-nums">${totalUnread > 99 ? '99+' : totalUnread}</span>`
+                    : '';
+                return `
+                  <button
+                    type="button"
+                    data-nav-view="${item.id}"
+                    ${isMobile ? 'data-mobile-nav="true"' : ''}
+                    class="app-nav-item ${active ? 'is-active' : ''}"
+                  >
+                    <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                    <span class="truncate flex-1 text-left">${escapeHtml(item.label)}</span>
+                    ${unreadPill}
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+      )
+      .join('') +
+    `
+      <div class="pt-3 mt-2 border-t border-[var(--border-subtle)]">
+        <a
+          href="/"
+          data-route="/"
+          ${isMobile ? 'data-mobile-nav="true"' : ''}
+          class="app-nav-item"
+        >
+          <i data-lucide="home" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+          <span class="truncate">Halaman Utama</span>
+        </a>
+      </div>
+    `;
+
+  if (desktopNavList) {
+    desktopNavList.innerHTML = buildNavHtml(false);
+    refreshIcons(desktopNavList);
+  }
+  if (mobileNavList) {
+    mobileNavList.innerHTML = buildNavHtml(true);
+    refreshIcons(mobileNavList);
+  }
+  renderSidebarAccountCard(sidebarAccount);
+  renderSidebarAccountCard(mobileAccount);
+}
+
+export function updateAuthChrome() {
+  const loggedIn = Boolean(state.authType);
+  const homeView = byId('homeView');
+  const loginView = byId('loginView');
+  const registerView = byId('registerView');
+  const dashboardWorkspace = byId('dashboardWorkspace');
+  const publicNavLinks = byId('publicNavLinks');
+  const btnOpenDashboard = byId('btnOpenDashboard');
+  const btnLogoutAuth = byId('btnLogoutAuth');
+  const btnProfileModal = byId('btnProfileModal');
+  const btnNewSession = byId('btnNewSession');
+  const btnNewSessionLabel = byId('btnNewSessionLabel');
+  const defaultPasswordBanner = byId('defaultPasswordBanner');
+  const socketStatusBadge = byId('socketStatusBadge');
+  const btnMobileMenu = byId('btnMobileMenu');
+  const headerViewCrumb = byId('headerViewCrumb');
+  const homeGuestCtaGroup = byId('homeGuestCtaGroup');
+  const homeAuthCtaGroup = byId('homeAuthCtaGroup');
+  const homeSignedInBanner = byId('homeSignedInBanner');
+  const authRoleLabel = byId('authRoleLabel');
+  const operatorNoticeBanner = byId('operatorNoticeBanner');
+  const btnEmptyAddSession = byId('btnEmptyAddSession');
+
+  if (!loggedIn) {
+    if (state.currentRoute === '/dashboard') {
+      state.currentRoute = '/login';
+      if (normalizeRoutePath(window.location.pathname) !== '/login') {
+        window.history.replaceState({ path: '/login' }, '', '/login');
+      }
+    }
+    const route = VALID_ROUTES.has(state.currentRoute) ? state.currentRoute : '/';
+    if (homeView) {
+      const wasHidden = homeView.classList.contains('hidden');
+      homeView.classList.toggle('hidden', route !== '/');
+      if (route === '/' && wasHidden) animatePanelEntrance(homeView);
+    }
+    if (loginView) {
+      const wasHidden = loginView.classList.contains('hidden');
+      loginView.classList.toggle('hidden', route !== '/login');
+      if (route === '/login' && wasHidden) animatePanelEntrance(loginView);
+    }
+    if (registerView) {
+      const wasHidden = registerView.classList.contains('hidden');
+      registerView.classList.toggle('hidden', route !== '/register');
+      if (route === '/register' && wasHidden) animatePanelEntrance(registerView);
+    }
+    if (dashboardWorkspace) dashboardWorkspace.classList.add('hidden');
+    if (homeGuestCtaGroup) homeGuestCtaGroup.classList.remove('hidden');
+    if (homeAuthCtaGroup) homeAuthCtaGroup.classList.add('hidden');
+
+    if (publicNavLinks) {
+      publicNavLinks.classList.add('hidden', 'md:flex');
+    }
+    if (btnOpenDashboard) btnOpenDashboard.classList.add('hidden');
+    if (btnLogoutAuth) {
+      btnLogoutAuth.classList.add('hidden');
+      btnLogoutAuth.classList.remove('sm:inline-flex');
+    }
+    if (btnProfileModal) {
+      btnProfileModal.classList.add('hidden');
+      btnProfileModal.classList.remove('sm:inline-flex');
+    }
+    if (btnNewSession) btnNewSession.classList.add('hidden');
+    if (defaultPasswordBanner) defaultPasswordBanner.classList.add('hidden');
+    if (socketStatusBadge) {
+      socketStatusBadge.classList.add('hidden');
+      socketStatusBadge.classList.remove('sm:inline-flex');
+    }
+    if (headerViewCrumb) {
+      headerViewCrumb.textContent = '';
+      headerViewCrumb.classList.add('hidden');
+    }
+
+    if (btnMobileMenu) {
+      btnMobileMenu.classList.remove('hidden', 'lg:hidden');
+      btnMobileMenu.classList.add('md:hidden');
+    }
+
+    if (route === '/login') document.title = 'Masuk | wa-multi-gateway';
+    else if (route === '/register') document.title = 'Daftar Akun | wa-multi-gateway';
+    else document.title = 'wa-multi-gateway | Gateway Multi-Akun WhatsApp & Antrean Terjadwal';
+
+    renderPublicNavHighlights();
+    policyUiRenderer();
+    renderNavMenus();
+    updateSocketBadge(false, 'Belum Masuk');
+    return;
+  }
+
+  if (state.currentRoute === '/login' || state.currentRoute === '/register') {
+    state.currentRoute = '/dashboard';
+    if (normalizeRoutePath(window.location.pathname) !== '/dashboard') {
+      window.history.replaceState({ path: '/dashboard' }, '', '/dashboard');
+    }
+  }
+
+  const onHomePage = state.currentRoute === '/';
+  if (homeView) {
+    const wasHidden = homeView.classList.contains('hidden');
+    homeView.classList.toggle('hidden', !onHomePage);
+    if (onHomePage && wasHidden) animatePanelEntrance(homeView);
+  }
+  if (dashboardWorkspace) {
+    const wasHidden = dashboardWorkspace.classList.contains('hidden');
+    dashboardWorkspace.classList.toggle('hidden', onHomePage);
+    if (!onHomePage && wasHidden) animatePanelEntrance(dashboardWorkspace);
+  }
+  if (loginView) loginView.classList.add('hidden');
+  if (registerView) registerView.classList.add('hidden');
+  if (homeGuestCtaGroup) homeGuestCtaGroup.classList.add('hidden');
+  if (homeAuthCtaGroup) homeAuthCtaGroup.classList.remove('hidden');
+
+  if (publicNavLinks) {
+    publicNavLinks.classList.add('hidden');
+    publicNavLinks.classList.remove('md:flex');
+  }
+  if (btnOpenDashboard) btnOpenDashboard.classList.toggle('hidden', !onHomePage);
+  if (btnLogoutAuth) {
+    btnLogoutAuth.classList.remove('hidden');
+    btnLogoutAuth.classList.add('hidden', 'sm:inline-flex');
+  }
+  if (btnProfileModal) {
+    btnProfileModal.classList.remove('hidden');
+    btnProfileModal.classList.add('hidden', 'sm:inline-flex');
+  }
+  if (socketStatusBadge) {
+    socketStatusBadge.classList.remove('hidden');
+    socketStatusBadge.classList.add('hidden', 'sm:inline-flex');
+  }
+
+  if (btnMobileMenu) {
+    btnMobileMenu.classList.remove('hidden', 'md:hidden');
+    btnMobileMenu.classList.add('lg:hidden');
+  }
+
+  const admin = isAdminRole();
+  const allowCreate = canCreateSession();
+  if (btnNewSession) btnNewSession.classList.toggle('hidden', onHomePage || !allowCreate);
+  if (btnEmptyAddSession) btnEmptyAddSession.classList.toggle('hidden', !allowCreate);
+  if (defaultPasswordBanner) {
+    defaultPasswordBanner.classList.toggle('hidden', !state.usingDefaultPassword || state.dismissedPasswordBanner);
+  }
+
+  const authAvatarInitial = byId('authAvatarInitial');
+  if (state.authType === 'user' && state.currentUser) {
+    const roleTag = state.currentUser.role === 'admin' ? 'Admin' : 'Pengguna';
+    if (authAvatarInitial) authAvatarInitial.textContent = getInitials(state.currentUser.full_name || state.currentUser.username);
+    if (authRoleLabel) authRoleLabel.textContent = `${state.currentUser.username} (${roleTag})`;
+    if (homeSignedInBanner) {
+      homeSignedInBanner.textContent = `Anda masuk sebagai ${state.currentUser.full_name} (@${state.currentUser.username}).`;
+    }
+    if (operatorNoticeBanner) operatorNoticeBanner.classList.toggle('hidden', admin || allowCreate);
+
+    if (btnNewSessionLabel) {
+      if (!admin && allowCreate && state.currentUser.max_sessions > 0) {
+        const owned = state.quota?.ownedCount ?? 0;
+        btnNewSessionLabel.textContent = `Tambah Akun (${owned}/${state.currentUser.max_sessions})`;
+      } else {
+        btnNewSessionLabel.textContent = 'Tambah Akun';
+      }
+    }
+  } else if (state.authType === 'apikey') {
+    const keyLabel = state.role === 'master' ? 'Master API Key' : `API Key: ${state.role}`;
+    if (authAvatarInitial) authAvatarInitial.textContent = 'AK';
+    if (authRoleLabel) authRoleLabel.textContent = keyLabel;
+    if (homeSignedInBanner) homeSignedInBanner.textContent = `Terhubung dengan ${keyLabel}.`;
+    if (operatorNoticeBanner) operatorNoticeBanner.classList.add('hidden');
+    if (btnNewSessionLabel) btnNewSessionLabel.textContent = 'Tambah Akun';
+  }
+
+  const refreshBtn = byId('btnRefreshAll');
+  if (refreshBtn) {
+    refreshBtn.classList.toggle('hidden', onHomePage || state.activeView !== 'dasbor');
+  }
+
+  if (headerViewCrumb) {
+    if (onHomePage) {
+      headerViewCrumb.textContent = '';
+      headerViewCrumb.classList.add('hidden');
+      headerViewCrumb.classList.remove('sm:inline');
+    } else {
+      const activeItem = MENU_ITEMS.find((m) => m.id === state.activeView);
+      headerViewCrumb.textContent = activeItem ? `/ ${activeItem.label}` : '';
+      headerViewCrumb.classList.add('hidden');
+      headerViewCrumb.classList.toggle('sm:inline', Boolean(activeItem));
+    }
+  }
+
+  const totalUnread = getTotalInboxUnread();
+  document.title = onHomePage
+    ? 'wa-multi-gateway | Gateway Multi-Akun WhatsApp & Antrean Terjadwal'
+    : `${totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ` : ''}wa-multi-gateway | Konsol Multi-Sesi WhatsApp`;
+
+  policyUiRenderer();
+  renderNavMenus();
+}
+
+export function getDashboardHashState() {
+  try {
+    const raw = String(window.location.hash || '').replace(/^#/, '');
+    const params = new URLSearchParams(raw);
+    return {
+      view: params.get('view') || '',
+      sub: params.get('sub') || '',
+    };
+  } catch {
+    return { view: '', sub: '' };
+  }
+}
+
+export function syncDashboardHash(viewId = state.activeView, subtab = '') {
+  if (!state.authType || state.currentRoute !== '/dashboard') return;
+  try {
+    const params = new URLSearchParams();
+    if (viewId && viewId !== 'dasbor') params.set('view', viewId);
+    if (subtab) params.set('sub', subtab);
+    const qs = params.toString();
+    const nextUrl = `${normalizeRoutePath(window.location.pathname)}${qs ? `#${qs}` : ''}`;
+    if (`${window.location.pathname}${window.location.hash}` !== nextUrl) {
+      window.history.replaceState({ path: state.currentRoute }, '', nextUrl);
+    }
+  } catch {}
+}
+
+export function navigateRoute(targetPath, { replace = false } = {}) {
+  const next = normalizeRoutePath(targetPath);
+  closeFloatingMenus();
+  const mobileDrawer = byId('mobileNavDrawer');
+  if (mobileDrawer && !mobileDrawer.classList.contains('hidden') && !mobileDrawer.classList.contains('is-closing')) {
+    closeModal('mobileNavDrawer');
+  }
+  state.currentRoute = next;
+  const currentWinPath = normalizeRoutePath(window.location.pathname);
+  if (currentWinPath !== next) {
+    const fn = replace ? 'replaceState' : 'pushState';
+    window.history[fn]({ path: next }, '', next);
+  }
+  updateAuthChrome();
+}
+
+export function switchView(viewId, subtab = '') {
+  closeFloatingMenus();
+  if (state.authType && state.currentRoute !== '/dashboard') {
+    state.currentRoute = '/dashboard';
+    if (normalizeRoutePath(window.location.pathname) !== '/dashboard') {
+      window.history.pushState({ path: '/dashboard' }, '', '/dashboard');
+    }
+  }
+
+  const targetItem = MENU_ITEMS.find((m) => m.id === viewId);
+  const resolved = !targetItem || (targetItem.adminOnly && !isAdminRole()) ? MENU_ITEMS[0] : targetItem;
+  const changedView = state.activeView !== resolved.id;
+  if (changedView && typeof AbortController === 'function') {
+    if (viewAbortController) {
+      try {
+        viewAbortController.abort();
+      } catch {}
+    }
+    viewAbortController = new AbortController();
+  }
+  state.activeView = resolved.id;
+  syncDashboardHash(resolved.id, subtab);
+  if (changedView && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  const titleEl = byId('workspacePageTitle');
+  const subtitleEl = byId('workspacePageSubtitle');
+  if (titleEl) titleEl.textContent = resolved.label;
+  if (subtitleEl) subtitleEl.textContent = resolved.subtitle;
+
+  document.querySelectorAll('[data-view-panel]').forEach((panel) => {
+    const show = panel.dataset.viewPanel === state.activeView;
+    const wasHidden = panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', !show);
+    if (show && wasHidden) animatePanelEntrance(panel);
+  });
+
+  updateAuthChrome();
+
+  const loader = viewLoaders.get(state.activeView);
+  if (typeof loader === 'function') {
+    loader();
+  }
+}

@@ -1,0 +1,1005 @@
+'use strict';
+
+const core = require('./core');
+
+const {
+  getDb,
+  isDbOpen,
+  invalidateGatewaySummaryStatsCache,
+  invalidateMessageTokenCache,
+  parseStrictBoolean,
+  normalizeSqliteDateStr,
+  buildPaginationMeta,
+  escapeLikePattern,
+  parseJsonSafe,
+  getWibTodayUtcBounds,
+  canonicalPeerKey,
+  hydrateMediaItems,
+  ensureColumn,
+  ensureDirectoryForFile,
+  getGatewaySetting,
+} = core;
+
+function hydrateTemplate(row) {
+  if (!row) return null;
+  const parsed = parseJsonSafe(row.variants_json || '[]', []);
+  return {
+    ...row,
+    is_shared: Boolean(row.is_shared),
+    variants: Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string' && x.trim()) : [],
+  };
+}
+
+
+function createTemplate({
+  owner_user_id = null,
+  session_id = null,
+  title,
+  category = 'umum',
+  body,
+  variants = [],
+  is_shared = false,
+}) {
+  const db = getDb();
+  const cleanVariants = Array.isArray(variants)
+    ? variants.map((v) => String(v || '').trim()).filter(Boolean)
+    : [];
+  const info = db
+    .prepare(
+      `INSERT INTO message_templates (owner_user_id, session_id, title, category, body, variants_json, is_shared)
+       VALUES (@owner_user_id, @session_id, @title, @category, @body, @variants_json, @is_shared)`
+    )
+    .run({
+      owner_user_id,
+      session_id: session_id || null,
+      title,
+      category: category || 'umum',
+      body,
+      variants_json: JSON.stringify(cleanVariants),
+      is_shared: is_shared ? 1 : 0,
+    });
+  return getTemplateById(info.lastInsertRowid);
+}
+
+
+function getTemplateById(id) {
+  const db = getDb();
+  return hydrateTemplate(db.prepare('SELECT * FROM message_templates WHERE id = ?').get(Number(id)) || null);
+}
+
+
+function buildTemplateVisibilityClause(
+  { userId = null, isAdmin = false, accessibleSessionIds = null } = {},
+  params = {}
+) {
+  if (isAdmin) return null;
+  const visibility = ['is_shared = 1'];
+  if (userId) {
+    visibility.push('owner_user_id = @uid');
+    params.uid = Number(userId);
+  }
+  if (Array.isArray(accessibleSessionIds) && accessibleSessionIds.length > 0) {
+    const ph = accessibleSessionIds.map((_, idx) => `@tsid_${idx}`);
+    accessibleSessionIds.forEach((sid, idx) => {
+      params[`tsid_${idx}`] = sid;
+    });
+    visibility.push(`(session_id IS NOT NULL AND session_id IN (${ph.join(', ')}))`);
+  }
+  return `(${visibility.join(' OR ')})`;
+}
+
+
+function listTemplates({ userId = null, isAdmin = false, accessibleSessionIds = null } = {}) {
+  const db = getDb();
+  const params = {};
+  const vis = buildTemplateVisibilityClause({ userId, isAdmin, accessibleSessionIds }, params);
+  const whereSql = vis ? `WHERE ${vis}` : '';
+  return db
+    .prepare(`SELECT * FROM message_templates ${whereSql} ORDER BY id DESC`)
+    .all(params)
+    .map(hydrateTemplate);
+}
+
+
+function queryTemplates({
+  userId = null,
+  isAdmin = false,
+  accessibleSessionIds = null,
+  session_id = '',
+  q = '',
+  category = '',
+  page = 1,
+  limit = 25,
+} = {}) {
+  const db = getDb();
+  const clauses = [];
+  const params = {};
+
+  const vis = buildTemplateVisibilityClause({ userId, isAdmin, accessibleSessionIds }, params);
+  if (vis) {
+    clauses.push(vis);
+  }
+  if (session_id && String(session_id).trim()) {
+    clauses.push('(session_id = @filter_session_id OR session_id IS NULL)');
+    params.filter_session_id = String(session_id).trim();
+  }
+  if (category && String(category).trim()) {
+    clauses.push('LOWER(category) = LOWER(@category)');
+    params.category = String(category).trim();
+  }
+  if (q && String(q).trim()) {
+    clauses.push("(title LIKE @q ESCAPE '\\' OR category LIKE @q ESCAPE '\\' OR body LIKE @q ESCAPE '\\')");
+    params.q = `%${escapeLikePattern(String(q).trim())}%`;
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const total = db.prepare(`SELECT COUNT(*) AS cnt FROM message_templates ${whereSql}`).get(params).cnt;
+  const pg = buildPaginationMeta(total, page, limit, 200);
+  const rows = db
+    .prepare(`SELECT * FROM message_templates ${whereSql} ORDER BY id DESC LIMIT @limit OFFSET @offset`)
+    .all({ ...params, limit: pg.limit, offset: pg.offset })
+    .map(hydrateTemplate);
+
+  return { rows, total: pg.total, page: pg.page, limit: pg.limit, totalPages: pg.totalPages };
+}
+
+
+function updateTemplate(id, fields = {}) {
+  const db = getDb();
+  const sets = ["updated_at = datetime('now')"];
+  const params = { id: Number(id) };
+  for (const key of ['title', 'category', 'body', 'session_id']) {
+    if (fields[key] !== undefined) {
+      sets.push(`${key} = @${key}`);
+      params[key] = fields[key] === '' && key === 'session_id' ? null : fields[key];
+    }
+  }
+  if (fields.is_shared !== undefined) {
+    sets.push('is_shared = @is_shared');
+    params.is_shared = fields.is_shared ? 1 : 0;
+  }
+  if (fields.variants !== undefined) {
+    const cleanVariants = Array.isArray(fields.variants)
+      ? fields.variants.map((v) => String(v || '').trim()).filter(Boolean)
+      : [];
+    sets.push('variants_json = @variants_json');
+    params.variants_json = JSON.stringify(cleanVariants);
+  }
+  db.prepare(`UPDATE message_templates SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  return getTemplateById(id);
+}
+
+
+function deleteTemplate(id) {
+  const db = getDb();
+  return db.prepare('DELETE FROM message_templates WHERE id = ?').run(Number(id)).changes > 0;
+}
+
+
+function createAutoReply({
+  session_id,
+  keyword,
+  match_type = 'contains',
+  reply_text,
+  is_active = true,
+  media_url = null,
+  active_start = null,
+  active_end = null,
+  cooldown_seconds = 0,
+}) {
+  const db = getDb();
+  const info = db
+    .prepare(
+      `INSERT INTO auto_replies (
+         session_id, keyword, match_type, reply_text, is_active,
+         media_url, active_start, active_end, cooldown_seconds
+       )
+       VALUES (
+         @session_id, @keyword, @match_type, @reply_text, @is_active,
+         @media_url, @active_start, @active_end, @cooldown_seconds
+       )`
+    )
+    .run({
+      session_id,
+      keyword,
+      match_type: match_type === 'exact' ? 'exact' : 'contains',
+      reply_text,
+      is_active: is_active ? 1 : 0,
+      media_url: media_url || null,
+      active_start: active_start || null,
+      active_end: active_end || null,
+      cooldown_seconds: Math.max(0, Math.floor(Number(cooldown_seconds) || 0)),
+    });
+  return getAutoReplyById(info.lastInsertRowid);
+}
+
+
+function getAutoReplyById(id) {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM auto_replies WHERE id = ?').get(Number(id));
+  return row ? { ...row, is_active: Boolean(row.is_active) } : null;
+}
+
+
+function listAutoReplies({ session_id, session_ids } = {}) {
+  const db = getDb();
+  const clauses = [];
+  const params = {};
+
+  if (Array.isArray(session_ids)) {
+    if (session_ids.length === 0) return [];
+    const placeholders = session_ids.map((_, idx) => `@sid_${idx}`);
+    session_ids.forEach((sid, idx) => {
+      params[`sid_${idx}`] = sid;
+    });
+    clauses.push(`session_id IN (${placeholders.join(', ')})`);
+  }
+  if (session_id) {
+    clauses.push('session_id = @session_id');
+    params.session_id = session_id;
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  return db
+    .prepare(`SELECT * FROM auto_replies ${whereSql} ORDER BY id DESC`)
+    .all(params)
+    .map((r) => ({ ...r, is_active: Boolean(r.is_active) }));
+}
+
+
+function queryAutoReplies({ session_id, session_ids, q = '', isActive, page = 1, limit = 25 } = {}) {
+  const db = getDb();
+  const clauses = [];
+  const params = {};
+
+  if (Array.isArray(session_ids)) {
+    if (session_ids.length === 0) {
+      return { rows: [], total: 0, page: 1, limit: Number(limit) || 25, totalPages: 1 };
+    }
+    const placeholders = session_ids.map((_, idx) => `@sid_${idx}`);
+    session_ids.forEach((sid, idx) => {
+      params[`sid_${idx}`] = sid;
+    });
+    clauses.push(`session_id IN (${placeholders.join(', ')})`);
+  }
+  if (session_id) {
+    clauses.push('session_id = @session_id');
+    params.session_id = session_id;
+  }
+  if (isActive !== undefined && isActive !== '' && isActive !== null) {
+    const parsedBool = parseStrictBoolean(isActive, null);
+    if (parsedBool !== null) {
+      clauses.push('is_active = @is_active');
+      params.is_active = parsedBool ? 1 : 0;
+    }
+  }
+  if (q && String(q).trim()) {
+    clauses.push("(keyword LIKE @q ESCAPE '\\' OR reply_text LIKE @q ESCAPE '\\' OR session_id LIKE @q ESCAPE '\\')");
+    params.q = `%${escapeLikePattern(String(q).trim())}%`;
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const total = db.prepare(`SELECT COUNT(*) AS cnt FROM auto_replies ${whereSql}`).get(params).cnt;
+  const pg = buildPaginationMeta(total, page, limit, 200);
+  const rows = db
+    .prepare(`SELECT * FROM auto_replies ${whereSql} ORDER BY id DESC LIMIT @limit OFFSET @offset`)
+    .all({ ...params, limit: pg.limit, offset: pg.offset })
+    .map((r) => ({ ...r, is_active: Boolean(r.is_active) }));
+
+  return { rows, total: pg.total, page: pg.page, limit: pg.limit, totalPages: pg.totalPages };
+}
+
+
+function getActiveAutoReplies(sessionId) {
+  if (!core.state.dbInstance) return [];
+  return core.state.dbInstance
+    .prepare('SELECT * FROM auto_replies WHERE session_id = ? AND is_active = 1 ORDER BY id ASC')
+    .all(sessionId);
+}
+
+
+function updateAutoReply(id, fields = {}) {
+  const db = getDb();
+  const sets = ["updated_at = datetime('now')"];
+  const params = { id: Number(id) };
+  if (fields.keyword !== undefined) {
+    sets.push('keyword = @keyword');
+    params.keyword = fields.keyword;
+  }
+  if (fields.match_type !== undefined) {
+    sets.push('match_type = @match_type');
+    params.match_type = fields.match_type === 'exact' ? 'exact' : 'contains';
+  }
+  if (fields.reply_text !== undefined) {
+    sets.push('reply_text = @reply_text');
+    params.reply_text = fields.reply_text;
+  }
+  if (fields.is_active !== undefined) {
+    sets.push('is_active = @is_active');
+    params.is_active = fields.is_active ? 1 : 0;
+  }
+  if (fields.media_url !== undefined) {
+    sets.push('media_url = @media_url');
+    params.media_url = fields.media_url || null;
+  }
+  if (fields.active_start !== undefined) {
+    sets.push('active_start = @active_start');
+    params.active_start = fields.active_start || null;
+  }
+  if (fields.active_end !== undefined) {
+    sets.push('active_end = @active_end');
+    params.active_end = fields.active_end || null;
+  }
+  if (fields.cooldown_seconds !== undefined) {
+    sets.push('cooldown_seconds = @cooldown_seconds');
+    params.cooldown_seconds = Math.max(0, Math.floor(Number(fields.cooldown_seconds) || 0));
+  }
+  db.prepare(`UPDATE auto_replies SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  return getAutoReplyById(id);
+}
+
+
+function deleteAutoReply(id) {
+  const db = getDb();
+  return db.prepare('DELETE FROM auto_replies WHERE id = ?').run(Number(id)).changes > 0;
+}
+
+
+function hydrateScheduledMessage(row) {
+  if (!row) return null;
+  const parsed = parseJsonSafe(row.media_items_json || '[]', []);
+  const media_items =
+    Array.isArray(parsed) && parsed.length > 0
+      ? parsed.filter((it) => it && typeof it === 'object' && (it.url || it.mediaUrl || it.mediaRef))
+      : row.media_url
+        ? [{ url: row.media_url, mimetype: null, filename: null }]
+        : [];
+  return {
+    ...row,
+    media_items,
+  };
+}
+
+
+function createScheduledMessage({
+  session_id,
+  target_number,
+  message_type = 'text',
+  content,
+  media_url = null,
+  media_items = [],
+  scheduled_at,
+  created_by = null,
+}) {
+  const db = getDb();
+  const normalizedScheduledAt = normalizeSqliteDateStr(scheduled_at);
+  const cleanItems = Array.isArray(media_items) ? media_items : [];
+  const info = db
+    .prepare(
+      `INSERT INTO scheduled_messages (
+         session_id, target_number, message_type, content, media_url, media_items_json, scheduled_at, created_by
+       )
+       VALUES (
+         @session_id, @target_number, @message_type, @content, @media_url, @media_items_json, @scheduled_at, @created_by
+       )`
+    )
+    .run({
+      session_id,
+      target_number,
+      message_type,
+      content,
+      media_url: media_url || cleanItems[0]?.url || null,
+      media_items_json: JSON.stringify(cleanItems),
+      scheduled_at: normalizedScheduledAt,
+      created_by,
+    });
+  return getScheduledMessageById(info.lastInsertRowid);
+}
+
+
+function getScheduledMessageById(id) {
+  const db = getDb();
+  return hydrateScheduledMessage(db.prepare('SELECT * FROM scheduled_messages WHERE id = ?').get(Number(id)) || null);
+}
+
+
+function listScheduledMessages({ session_id, session_ids, status } = {}) {
+  const db = getDb();
+  const clauses = [];
+  const params = {};
+
+  if (Array.isArray(session_ids)) {
+    if (session_ids.length === 0) return [];
+    const placeholders = session_ids.map((_, idx) => `@sid_${idx}`);
+    session_ids.forEach((sid, idx) => {
+      params[`sid_${idx}`] = sid;
+    });
+    clauses.push(`session_id IN (${placeholders.join(', ')})`);
+  }
+  if (session_id) {
+    clauses.push('session_id = @session_id');
+    params.session_id = session_id;
+  }
+  if (status) {
+    clauses.push('status = @status');
+    params.status = status;
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  return db
+    .prepare(`SELECT * FROM scheduled_messages ${whereSql} ORDER BY scheduled_at DESC, id DESC`)
+    .all(params)
+    .map(hydrateScheduledMessage);
+}
+
+
+function queryScheduledMessages({ session_id, session_ids, status, page = 1, limit = 25 } = {}) {
+  const db = getDb();
+  const clauses = [];
+  const params = {};
+
+  if (Array.isArray(session_ids)) {
+    if (session_ids.length === 0) {
+      return { rows: [], total: 0, page: 1, limit: Number(limit) || 25, totalPages: 1 };
+    }
+    const placeholders = session_ids.map((_, idx) => `@sid_${idx}`);
+    session_ids.forEach((sid, idx) => {
+      params[`sid_${idx}`] = sid;
+    });
+    clauses.push(`session_id IN (${placeholders.join(', ')})`);
+  }
+  if (session_id) {
+    clauses.push('session_id = @session_id');
+    params.session_id = session_id;
+  }
+  if (status) {
+    clauses.push('status = @status');
+    params.status = status;
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const total = db.prepare(`SELECT COUNT(*) AS cnt FROM scheduled_messages ${whereSql}`).get(params).cnt;
+  const pg = buildPaginationMeta(total, page, limit, 200);
+  const rows = db
+    .prepare(`SELECT * FROM scheduled_messages ${whereSql} ORDER BY scheduled_at DESC, id DESC LIMIT @limit OFFSET @offset`)
+    .all({ ...params, limit: pg.limit, offset: pg.offset })
+    .map(hydrateScheduledMessage);
+  return { rows, total: pg.total, page: pg.page, limit: pg.limit, totalPages: pg.totalPages };
+}
+
+
+function getDueScheduledMessages(limit = 200) {
+  if (!core.state.dbInstance) return [];
+  const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+  return core.state.dbInstance
+    .prepare(
+      `SELECT * FROM scheduled_messages
+       WHERE status = 'pending' AND scheduled_at <= datetime('now')
+       ORDER BY scheduled_at ASC, id ASC
+       LIMIT ?`
+    )
+    .all(safeLimit)
+    .map(hydrateScheduledMessage);
+}
+
+
+function updateScheduledMessage(id, fields = {}) {
+  const db = getDb();
+  const sets = ["updated_at = datetime('now')"];
+  const params = { id: Number(id) };
+  for (const key of ['target_number', 'message_type', 'content', 'media_url', 'status', 'error_message', 'first_due_at']) {
+    if (fields[key] !== undefined) {
+      sets.push(`${key} = @${key}`);
+      params[key] = fields[key];
+    }
+  }
+  if (fields.scheduled_at !== undefined) {
+    sets.push('scheduled_at = @scheduled_at');
+    params.scheduled_at = normalizeSqliteDateStr(fields.scheduled_at);
+  }
+  if (fields.media_items !== undefined) {
+    sets.push('media_items_json = @media_items_json');
+    params.media_items_json = JSON.stringify(Array.isArray(fields.media_items) ? fields.media_items : []);
+  }
+  if (fields.clear_first_due) {
+    sets.push('first_due_at = NULL');
+  }
+  db.prepare(`UPDATE scheduled_messages SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  return getScheduledMessageById(id);
+}
+
+
+function touchScheduledMessageFirstDue(id, firstDueAt) {
+  const db = getDb();
+  db.prepare("UPDATE scheduled_messages SET first_due_at = ?, updated_at = datetime('now') WHERE id = ?").run(
+    firstDueAt,
+    Number(id)
+  );
+  return getScheduledMessageById(id);
+}
+
+
+function updateScheduledMessageStatus(id, status, errorMessage = null, extra = {}) {
+  const db = getDb();
+  const clearFirstDue = extra.clearFirstDue === true;
+  if (clearFirstDue) {
+    db.prepare(
+      `UPDATE scheduled_messages
+       SET status = ?, error_message = ?, first_due_at = NULL, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(status, errorMessage, Number(id));
+  } else {
+    db.prepare(
+      `UPDATE scheduled_messages
+       SET status = ?, error_message = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(status, errorMessage, Number(id));
+  }
+  return getScheduledMessageById(id);
+}
+
+
+function deleteScheduledMessage(id) {
+  const db = getDb();
+  return db.prepare('DELETE FROM scheduled_messages WHERE id = ?').run(Number(id)).changes > 0;
+}
+
+
+function hydrateCampaign(row) {
+  if (!row) return null;
+  const variants = parseJsonSafe(row.variants_json || '[]', []);
+  const staticTargets = parseJsonSafe(row.static_targets_json || '[]', []);
+  const media_items = hydrateMediaItems(row, 'media_url', 'mimetype', 'filename');
+  return {
+    ...row,
+    variants: Array.isArray(variants) ? variants : [],
+    static_targets: Array.isArray(staticTargets) ? staticTargets : [],
+    media_items,
+    quiet_hours_respect: Boolean(row.quiet_hours_respect),
+    has_media: Boolean(row.media_url || (row.media_base64 && row.mimetype) || media_items.length > 0),
+  };
+}
+
+
+function hydrateCampaignSummary(row) {
+  if (!row) return null;
+  const variants = parseJsonSafe(row.variants_json || '[]', []);
+  const staticTargets = parseJsonSafe(row.static_targets_json || '[]', []);
+  const media_items = hydrateMediaItems(row, 'media_url', 'mimetype', 'filename');
+  return {
+    ...row,
+    variants: Array.isArray(variants) ? variants : [],
+    static_targets: Array.isArray(staticTargets) ? staticTargets : [],
+    media_items,
+    quiet_hours_respect: Boolean(row.quiet_hours_respect),
+    has_media: Boolean(row.media_url || row.has_media_blob || media_items.length > 0),
+  };
+}
+
+
+function createScheduledCampaign({
+  session_id,
+  title,
+  template_id = null,
+  message_body,
+  variants = [],
+  media_url = null,
+  media_base64 = null,
+  mimetype = null,
+  filename = null,
+  media_items = [],
+  target_mode = 'csv',
+  tag_id = null,
+  static_targets = [],
+  recurrence = 'once',
+  scheduled_at,
+  quiet_hours_respect = true,
+  total_targets = 0,
+  created_by = null,
+}) {
+  const db = getDb();
+  const normalizedScheduledAt = normalizeSqliteDateStr(scheduled_at);
+  const cleanMediaItems = Array.isArray(media_items) ? media_items : [];
+  const info = db
+    .prepare(
+      `INSERT INTO scheduled_campaigns (
+         session_id, title, template_id, message_body, variants_json,
+         media_url, media_base64, mimetype, filename, media_items_json,
+         target_mode, tag_id, static_targets_json, recurrence,
+         scheduled_at, next_run_at, recurrence_anchor_at, quiet_hours_respect, total_targets, created_by
+       ) VALUES (
+         @session_id, @title, @template_id, @message_body, @variants_json,
+         @media_url, @media_base64, @mimetype, @filename, @media_items_json,
+         @target_mode, @tag_id, @static_targets_json, @recurrence,
+         @scheduled_at, @next_run_at, @recurrence_anchor_at, @quiet_hours_respect, @total_targets, @created_by
+       )`
+    )
+    .run({
+      session_id,
+      title,
+      template_id: template_id || null,
+      message_body,
+      variants_json: JSON.stringify(Array.isArray(variants) ? variants : []),
+      media_url: media_url || cleanMediaItems[0]?.url || null,
+      media_base64: media_base64 || null,
+      mimetype: mimetype || cleanMediaItems[0]?.mimetype || null,
+      filename: filename || cleanMediaItems[0]?.filename || null,
+      media_items_json: JSON.stringify(cleanMediaItems),
+      target_mode,
+      tag_id: tag_id || null,
+      static_targets_json: JSON.stringify(Array.isArray(static_targets) ? static_targets : []),
+      recurrence,
+      scheduled_at: normalizedScheduledAt,
+      next_run_at: normalizedScheduledAt,
+      recurrence_anchor_at: normalizedScheduledAt,
+      quiet_hours_respect: quiet_hours_respect ? 1 : 0,
+      total_targets: Number(total_targets) || 0,
+      created_by,
+    });
+  return getScheduledCampaignById(info.lastInsertRowid);
+}
+
+
+function getScheduledCampaignById(id) {
+  const db = getDb();
+  return hydrateCampaign(
+    db.prepare('SELECT * FROM scheduled_campaigns WHERE id = ?').get(Number(id)) || null
+  );
+}
+
+
+const CAMPAIGN_LIST_COLUMNS = `
+  c.id, c.session_id, c.title, c.template_id, c.message_body, c.variants_json,
+  c.media_url, c.mimetype, c.filename, c.media_items_json,
+  CASE WHEN c.media_base64 IS NOT NULL AND c.mimetype IS NOT NULL THEN 1 ELSE 0 END AS has_media_blob,
+  c.target_mode, c.tag_id, c.static_targets_json, c.recurrence,
+  c.scheduled_at, c.next_run_at, c.last_run_at, c.first_due_at,
+  c.quiet_hours_respect, c.status, c.total_targets, c.dispatched_count, c.failed_count,
+  c.error_message, c.created_by, c.created_at, c.updated_at, t.name AS tag_name
+`;
+
+
+function listScheduledCampaigns({ session_id, session_ids, status } = {}) {
+  const db = getDb();
+  const clauses = [];
+  const params = {};
+
+  if (Array.isArray(session_ids)) {
+    if (session_ids.length === 0) return [];
+    const placeholders = session_ids.map((_, idx) => `@sid_${idx}`);
+    session_ids.forEach((sid, idx) => {
+      params[`sid_${idx}`] = sid;
+    });
+    clauses.push(`c.session_id IN (${placeholders.join(', ')})`);
+  }
+  if (session_id) {
+    clauses.push('c.session_id = @session_id');
+    params.session_id = session_id;
+  }
+  if (status) {
+    clauses.push('c.status = @status');
+    params.status = status;
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = db
+    .prepare(
+      `SELECT ${CAMPAIGN_LIST_COLUMNS}
+       FROM scheduled_campaigns c
+       LEFT JOIN session_contact_tags t ON t.id = c.tag_id
+       ${whereSql}
+       ORDER BY c.id DESC`
+    )
+    .all(params);
+  return rows.map((r) => {
+    const hydrated = hydrateCampaignSummary(r);
+    delete hydrated.has_media_blob;
+    return { ...hydrated, tag_name: r.tag_name || null };
+  });
+}
+
+
+function queryScheduledCampaigns({ session_id, session_ids, status, q = '', page = 1, limit = 25 } = {}) {
+  const db = getDb();
+  const clauses = [];
+  const params = {};
+
+  if (Array.isArray(session_ids)) {
+    if (session_ids.length === 0) {
+      return { rows: [], total: 0, page: 1, limit: Number(limit) || 25, totalPages: 1 };
+    }
+    const placeholders = session_ids.map((_, idx) => `@sid_${idx}`);
+    session_ids.forEach((sid, idx) => {
+      params[`sid_${idx}`] = sid;
+    });
+    clauses.push(`c.session_id IN (${placeholders.join(', ')})`);
+  }
+  if (session_id) {
+    clauses.push('c.session_id = @session_id');
+    params.session_id = session_id;
+  }
+  if (status) {
+    clauses.push('c.status = @status');
+    params.status = status;
+  }
+  if (q && String(q).trim()) {
+    clauses.push("(c.title LIKE @q ESCAPE '\\' OR c.message_body LIKE @q ESCAPE '\\' OR c.session_id LIKE @q ESCAPE '\\')");
+    params.q = `%${escapeLikePattern(String(q).trim())}%`;
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const total = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM scheduled_campaigns c ${whereSql}`)
+    .get(params).cnt;
+  const pg = buildPaginationMeta(total, page, limit, 200);
+  const rows = db
+    .prepare(
+      `SELECT ${CAMPAIGN_LIST_COLUMNS}
+       FROM scheduled_campaigns c
+       LEFT JOIN session_contact_tags t ON t.id = c.tag_id
+       ${whereSql}
+       ORDER BY c.id DESC LIMIT @limit OFFSET @offset`
+    )
+    .all({ ...params, limit: pg.limit, offset: pg.offset })
+    .map((r) => {
+      const hydrated = hydrateCampaignSummary(r);
+      delete hydrated.has_media_blob;
+      return { ...hydrated, tag_name: r.tag_name || null };
+    });
+
+  return { rows, total: pg.total, page: pg.page, limit: pg.limit, totalPages: pg.totalPages };
+}
+
+
+function getDueScheduledCampaigns() {
+  if (!core.state.dbInstance) return [];
+  return core.state.dbInstance
+    .prepare(
+      `SELECT * FROM scheduled_campaigns
+       WHERE status = 'pending' AND next_run_at IS NOT NULL AND next_run_at <= datetime('now')
+       ORDER BY next_run_at ASC, id ASC
+       LIMIT 20`
+    )
+    .all()
+    .map(hydrateCampaign);
+}
+
+
+function recoverInterruptedCampaigns() {
+  if (!isDbOpen()) return 0;
+  const db = getDb();
+  return db
+    .prepare(
+      `UPDATE scheduled_campaigns
+       SET status = 'pending',
+           error_message = 'Dipulihkan otomatis setelah server restart',
+           updated_at = datetime('now')
+       WHERE status = 'running'`
+    )
+    .run().changes;
+}
+
+
+function getLatestCompletedTargetsForCampaign(campaignId, sinceUtc = null, batchId = null) {
+  const db = getDb();
+  const clauses = [
+    'r.campaign_id = ?',
+    "COALESCE(ml.status, r.status) IN ('queued', 'processing', 'sent', 'delivered', 'read', 'played')",
+  ];
+  const params = [Number(campaignId)];
+  if (batchId) {
+    clauses.push('r.batch_id = ?');
+    params.push(String(batchId));
+  } else if (sinceUtc) {
+    clauses.push('r.run_at >= ?');
+    params.push(sinceUtc);
+  }
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT r.target_number
+       FROM scheduled_campaign_runs r
+       LEFT JOIN message_logs ml ON ml.id = r.log_id
+       WHERE ${clauses.join(' AND ')}`
+    )
+    .all(...params);
+  return new Set(rows.map((r) => String(r.target_number)));
+}
+
+
+function updateScheduledCampaign(id, fields = {}) {
+  const db = getDb();
+  const sets = ["updated_at = datetime('now')"];
+  const params = { id: Number(id) };
+
+  const allowed = [
+    'title',
+    'template_id',
+    'message_body',
+    'media_url',
+    'media_base64',
+    'mimetype',
+    'filename',
+    'target_mode',
+    'tag_id',
+    'recurrence',
+    'scheduled_at',
+    'status',
+    'next_run_at',
+    'recurrence_anchor_at',
+    'active_batch_id',
+    'last_run_at',
+    'first_due_at',
+    'total_targets',
+    'dispatched_count',
+    'failed_count',
+    'error_message',
+  ];
+  for (const key of allowed) {
+    if (fields[key] !== undefined) {
+      sets.push(`${key} = @${key}`);
+      params[key] =
+        key === 'scheduled_at' || key === 'next_run_at' || key === 'recurrence_anchor_at'
+          ? fields[key]
+            ? normalizeSqliteDateStr(fields[key])
+            : null
+          : fields[key];
+    }
+  }
+  if (fields.variants !== undefined) {
+    sets.push('variants_json = @variants_json');
+    params.variants_json = JSON.stringify(Array.isArray(fields.variants) ? fields.variants : []);
+  }
+  if (fields.media_items !== undefined) {
+    sets.push('media_items_json = @media_items_json');
+    params.media_items_json = JSON.stringify(Array.isArray(fields.media_items) ? fields.media_items : []);
+  }
+  if (fields.static_targets !== undefined) {
+    sets.push('static_targets_json = @static_targets_json');
+    params.static_targets_json = JSON.stringify(
+      Array.isArray(fields.static_targets) ? fields.static_targets : []
+    );
+  }
+  if (fields.quiet_hours_respect !== undefined) {
+    sets.push('quiet_hours_respect = @quiet_hours_respect');
+    params.quiet_hours_respect = fields.quiet_hours_respect ? 1 : 0;
+  }
+  db.prepare(`UPDATE scheduled_campaigns SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  return getScheduledCampaignById(id);
+}
+
+
+function recordScheduledCampaignRun({
+  campaign_id,
+  target_number,
+  contact_name = null,
+  rendered_message = '',
+  log_id = null,
+  status = 'queued',
+  error_message = null,
+}) {
+  if (!core.state.dbInstance) return null;
+  core.state.dbInstance
+    .prepare(
+      `INSERT INTO scheduled_campaign_runs (
+         campaign_id, target_number, contact_name, rendered_message, log_id, status, error_message
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(campaign_id, target_number, contact_name, rendered_message, log_id, status, error_message);
+}
+
+
+function recordScheduledCampaignRunsBulk(entries = []) {
+  if (!core.state.dbInstance || !Array.isArray(entries) || entries.length === 0) return;
+  const stmt = core.state.dbInstance.prepare(
+    `INSERT INTO scheduled_campaign_runs (
+       campaign_id, batch_id, target_number, contact_name, rendered_message, log_id, status, error_message
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const tx = core.state.dbInstance.transaction(() => {
+    for (const r of entries) {
+      stmt.run(
+        r.campaign_id,
+        r.batch_id || null,
+        r.target_number,
+        r.contact_name || null,
+        r.rendered_message || '',
+        r.log_id || null,
+        r.status || 'queued',
+        r.error_message || null
+      );
+    }
+  });
+  tx();
+}
+
+
+function listScheduledCampaignRuns(campaignId, limit = 100) {
+  const db = getDb();
+  const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 300);
+  return db
+    .prepare(
+      `SELECT r.*, ml.status AS delivery_status, ml.error_message AS delivery_error
+       FROM scheduled_campaign_runs r
+       LEFT JOIN message_logs ml ON ml.id = r.log_id
+       WHERE r.campaign_id = ?
+       ORDER BY r.id DESC
+       LIMIT ?`
+    )
+    .all(Number(campaignId), safeLimit);
+}
+
+
+function queryScheduledCampaignRuns(campaignId, { page = 1, limit = 50, status = '' } = {}) {
+  const db = getDb();
+  const clauses = ['r.campaign_id = @campaign_id'];
+  const params = { campaign_id: Number(campaignId) };
+  if (status && String(status).trim()) {
+    clauses.push('COALESCE(ml.status, r.status) = @status');
+    params.status = String(status).trim();
+  }
+  const whereSql = `WHERE ${clauses.join(' AND ')}`;
+  const total = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM scheduled_campaign_runs r
+       LEFT JOIN message_logs ml ON ml.id = r.log_id
+       ${whereSql}`
+    )
+    .get(params).cnt;
+  const pg = buildPaginationMeta(total, page, limit, 300);
+  const rows = db
+    .prepare(
+      `SELECT r.*, ml.status AS delivery_status, ml.error_message AS delivery_error
+       FROM scheduled_campaign_runs r
+       LEFT JOIN message_logs ml ON ml.id = r.log_id
+       ${whereSql}
+       ORDER BY r.id DESC LIMIT @limit OFFSET @offset`
+    )
+    .all({ ...params, limit: pg.limit, offset: pg.offset });
+  return { rows, total: pg.total, page: pg.page, limit: pg.limit, totalPages: pg.totalPages };
+}
+
+
+function deleteScheduledCampaign(id) {
+  const db = getDb();
+  return db.prepare('DELETE FROM scheduled_campaigns WHERE id = ?').run(Number(id)).changes > 0;
+}
+
+
+module.exports = {
+  createTemplate,
+  getTemplateById,
+  listTemplates,
+  queryTemplates,
+  updateTemplate,
+  deleteTemplate,
+  createAutoReply,
+  getAutoReplyById,
+  listAutoReplies,
+  queryAutoReplies,
+  getActiveAutoReplies,
+  updateAutoReply,
+  deleteAutoReply,
+  createScheduledMessage,
+  getScheduledMessageById,
+  listScheduledMessages,
+  queryScheduledMessages,
+  getDueScheduledMessages,
+  updateScheduledMessage,
+  touchScheduledMessageFirstDue,
+  updateScheduledMessageStatus,
+  deleteScheduledMessage,
+  createScheduledCampaign,
+  getScheduledCampaignById,
+  listScheduledCampaigns,
+  queryScheduledCampaigns,
+  getDueScheduledCampaigns,
+  recoverInterruptedCampaigns,
+  getLatestCompletedTargetsForCampaign,
+  updateScheduledCampaign,
+  recordScheduledCampaignRun,
+  recordScheduledCampaignRunsBulk,
+  listScheduledCampaignRuns,
+  queryScheduledCampaignRuns,
+  deleteScheduledCampaign,
+};

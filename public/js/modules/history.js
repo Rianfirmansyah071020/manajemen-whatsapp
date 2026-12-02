@@ -1,0 +1,1992 @@
+import { state } from './state.js';
+import {
+  animatePanelEntrance,
+  byId,
+  closeModal,
+  createRequestTracker,
+  getMsgStatusBadgeClass,
+  initPaginationBar,
+  openConfirmModal,
+  openModal,
+  readFilesIntoMediaSlot,
+  refreshIcons,
+  setTabActive,
+  showToast,
+  syncPaginationBar,
+} from './ui.js';
+import { apiFetch, downloadAuthorizedFile } from './api.js';
+import { loadSessions, updateInboxSessionSelectUnread } from './sessions.js';
+import { syncDashboardHash, updateAuthChrome } from './router.js';
+
+const { escapeHtml, formatStatusLabel, formatTime, debounce, canonicalPeerKeyClient } = window.GwUtils;
+
+const historyTracker = createRequestTracker();
+const inboxListTracker = createRequestTracker();
+const inboxThreadTracker = createRequestTracker();
+let pendingBubbleAnimateId = null;
+let unreadSummaryInFlight = null;
+let lastUnreadSummaryAt = 0;
+let lastUnreadAuthKey = '';
+
+function syncInboxMobilePane() {
+  const listPane = byId('inboxListPane');
+  const threadPane = byId('inboxThreadPane');
+  if (!listPane || !threadPane) return;
+  if (state.inboxMobileThreadOpen) {
+    listPane.classList.add('hidden', 'lg:flex');
+    threadPane.classList.remove('hidden');
+    threadPane.classList.add('flex');
+  } else {
+    listPane.classList.remove('hidden');
+    threadPane.classList.add('hidden', 'lg:flex');
+  }
+}
+
+export function renderQueueControls() {
+  const grid = byId('queueControlsGrid');
+  if (!grid) return;
+  if (state.sessions.length === 0) {
+    grid.innerHTML = '<p class="text-xs app-text-muted">Belum ada sesi untuk dikelola antreannya.</p>';
+    return;
+  }
+
+  grid.innerHTML = state.sessions
+    .map((s) => {
+      const q = s.queue || { waiting: 0, active: 0, completed: 0, failed: 0, paused: false };
+      return `
+        <div class="app-subcard p-3.5 space-y-3 text-xs">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-bold app-text-primary truncate">${escapeHtml(s.account_name)} <span class="font-mono font-normal app-text-muted">(${escapeHtml(s.session_id)})</span></span>
+            <span class="app-badge ${q.paused ? 'app-badge-amber' : 'app-badge-emerald'} shrink-0">${q.paused ? 'Dijeda' : 'Aktif'}</span>
+          </div>
+          <div class="grid grid-cols-4 gap-1.5">
+            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
+              <div class="font-mono font-bold text-sm tabular-nums app-text-primary">${Number(q.waiting || 0)}</div>
+              <div class="text-[11px] app-text-muted">Menunggu</div>
+            </div>
+            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
+              <div class="font-mono font-bold text-sm tabular-nums text-[var(--brand-surface-text)]">${Number(q.active || 0)}</div>
+              <div class="text-[11px] app-text-muted">Proses</div>
+            </div>
+            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
+              <div class="font-mono font-bold text-sm tabular-nums app-text-primary">${Number(q.completed || 0)}</div>
+              <div class="text-[11px] app-text-muted">Selesai</div>
+            </div>
+            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
+              <div class="font-mono font-bold text-sm tabular-nums ${Number(q.failed || 0) > 0 ? 'text-[var(--danger-text)]' : 'app-text-primary'}">${Number(q.failed || 0)}</div>
+              <div class="text-[11px] app-text-muted">Gagal</div>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            ${
+              q.paused
+                ? `<button type="button" data-queue-action="resume" data-id="${escapeHtml(s.session_id)}" class="app-btn app-btn-xs app-btn-primary"><i data-lucide="play" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Lanjutkan</span></button>`
+                : `<button type="button" data-queue-action="pause" data-id="${escapeHtml(s.session_id)}" class="app-btn app-btn-xs app-btn-amber"><i data-lucide="pause" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Jeda</span></button>`
+            }
+            <button type="button" data-queue-inspect="${escapeHtml(s.session_id)}" class="app-btn app-btn-xs app-btn-secondary"><i data-lucide="eye" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Lihat Pekerjaan</span></button>
+            <button type="button" data-queue-action="drain" data-id="${escapeHtml(s.session_id)}" class="app-btn app-btn-xs app-btn-danger"><i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Kosongkan Antrean</span></button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+  refreshIcons(grid);
+}
+
+export async function loadQueueControls() {
+  await loadSessions({ silent: true });
+  renderQueueControls();
+}
+
+function getRowMediaList(row) {
+  if (!row) return [];
+  if (Array.isArray(row.media_items) && row.media_items.length > 0) {
+    return row.media_items;
+  }
+  if (row.media_url) {
+    return [{ url: row.media_url, mimetype: row.media_mime || null, filename: row.media_filename || null }];
+  }
+  return [];
+}
+
+function renderMediaListMarkup(row, items, { compact = false } = {}) {
+  if (!items || items.length === 0) return '';
+  const blocks = items
+    .map((item, idx) => {
+      const url = String(item.url || '');
+      const mime = String(item.mimetype || '').toLowerCase();
+      const safeName = escapeHtml(item.filename || `lampiran-${row.id}-${idx + 1}`);
+      if (url.startsWith('local://')) {
+        const isImg = mime.startsWith('image/');
+        const isAudio = mime.startsWith('audio/');
+        const isVideo = mime.startsWith('video/');
+        const isPdf = mime === 'application/pdf' || /\.pdf$/i.test(String(item.filename || ''));
+        return `
+          <div data-media-wrap="${row.id}:${idx}" class="space-y-1.5 ${idx > 0 ? 'pt-1.5 border-t border-current/15' : 'pt-0.5'}">
+            ${isImg ? `<img data-media-log-id="${row.id}" data-media-index="${idx}" alt="${safeName}" class="hidden ${compact ? 'max-h-40' : 'max-h-48'} max-w-full rounded-lg border border-black/10 object-contain" />` : ''}
+            ${isAudio ? `<audio controls preload="metadata" data-media-log-id="${row.id}" data-media-index="${idx}" data-media-tag="audio" class="hidden w-full max-w-xs"></audio>` : ''}
+            ${isVideo ? `<video controls preload="metadata" data-media-log-id="${row.id}" data-media-index="${idx}" data-media-tag="video" class="hidden ${compact ? 'max-h-40' : 'max-h-56'} max-w-full rounded-lg border border-black/10"></video>` : ''}
+            <p data-media-missing="${row.id}:${idx}" class="hidden text-[11px] font-mono opacity-80 italic">File media sudah kedaluwarsa atau dihapus dari server.</p>
+            <div class="flex flex-wrap items-center gap-1.5" data-media-actions="${row.id}:${idx}">
+              ${
+                isPdf
+                  ? `<button type="button" data-preview-pdf="${row.id}" data-media-index="${idx}" class="min-h-[44px] px-3 py-1 rounded-lg border border-current/40 text-xs font-semibold inline-flex items-center gap-1.5">Pratinjau PDF</button>`
+                  : ''
+              }
+              <button type="button" data-download-media="${row.id}" data-media-index="${idx}" data-media-filename="${safeName}" class="min-h-[44px] px-3 py-1 rounded-lg border border-current/40 text-xs font-semibold inline-flex items-center gap-1.5">Unduh ${safeName}</button>
+            </div>
+          </div>
+        `;
+      }
+      if (/^https?:\/\//i.test(url)) {
+        return `<div class="${idx > 0 ? 'pt-1' : ''}"><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="underline text-xs font-mono break-all">${escapeHtml(item.filename || url)}</a></div>`;
+      }
+      return '';
+    })
+    .join('');
+  return blocks;
+}
+
+async function openPdfPreviewTab(logId, mediaIdx = '0') {
+  try {
+    const cacheKey = `${logId}:${mediaIdx}`;
+    let objUrl = state.mediaObjectUrls.get(cacheKey);
+    if (!objUrl) {
+      const res = await fetch(
+        `/api/messages/media/${encodeURIComponent(logId)}?index=${encodeURIComponent(mediaIdx)}`,
+        {
+          headers: state.apiKey ? { 'X-API-Key': state.apiKey } : {},
+          credentials: 'same-origin',
+        }
+      );
+      if (!res.ok) {
+        throw new Error(
+          res.status === 404 || res.status === 410
+            ? 'File media sudah kedaluwarsa atau dihapus dari server'
+            : 'Gagal membuka pratinjau file'
+        );
+      }
+      const blob = await res.blob();
+      objUrl = URL.createObjectURL(blob);
+      state.mediaObjectUrls.set(cacheKey, objUrl);
+    }
+    window.open(objUrl, '_blank', 'noopener,noreferrer');
+  } catch (err) {
+    showToast(err.message || 'Gagal membuka pratinjau PDF', 'error');
+  }
+}
+
+function openMessageDetailModal(logId) {
+  const row = state.historyRows.find((r) => String(r.id) === String(logId));
+  if (!row) return;
+
+  const titleEl = byId('messageDetailTitle');
+  const bodyEl = byId('messageDetailBody');
+  const retryBtn = byId('btnModalRetryMessage');
+
+  if (titleEl) {
+    titleEl.textContent = `Detail Pesan #${row.id} (${row.direction === 'inbound' ? 'Masuk' : 'Keluar'})`;
+  }
+
+  const badgeCls = getMsgStatusBadgeClass(row.status);
+  const mediaList = getRowMediaList(row);
+  const mediaDesc =
+    mediaList.length > 0
+      ? mediaList.map((it, i) => `${i + 1}. ${it.filename || it.mimetype || 'Media'} (${it.url})`).join(' | ')
+      : '-';
+
+  if (bodyEl) {
+    const mediaHtml = mediaList.length > 0 ? renderMediaListMarkup(row, mediaList, { compact: true }) : '';
+    bodyEl.innerHTML = `
+      <dl class="app-subcard p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs">
+        <div>
+          <dt class="app-text-muted">Akun / Sesi</dt>
+          <dd class="font-mono font-semibold app-text-primary mt-0.5">${escapeHtml(row.session_id)}</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Status Pengiriman</dt>
+          <dd class="mt-0.5"><span class="${badgeCls}">${escapeHtml(formatStatusLabel(row.status))}</span></dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">${row.direction === 'inbound' ? 'Nomor Pengirim' : 'Nomor Tujuan'}</dt>
+          <dd class="font-mono app-text-primary mt-0.5 break-all">${escapeHtml(row.target_number)}</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Waktu Tercatat</dt>
+          <dd class="font-mono app-text-secondary mt-0.5 tabular-nums">${escapeHtml(formatTime(row.created_at))}</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Tipe &amp; Pemicu</dt>
+          <dd class="font-mono app-text-secondary mt-0.5">${escapeHtml(row.message_type || 'text')}${row.triggered_by ? ` | ${escapeHtml(row.triggered_by)}` : ''}</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Lampiran (${mediaList.length})</dt>
+          <dd class="font-mono app-text-secondary mt-0.5 break-all">${escapeHtml(mediaDesc)}</dd>
+        </div>
+      </dl>
+      ${mediaHtml ? `<div class="app-subcard p-3 space-y-2">${mediaHtml}</div>` : ''}
+      <div class="space-y-1.5">
+        <p class="text-xs font-semibold app-text-secondary">Isi Pesan Lengkap</p>
+        <div class="app-subcard p-3.5 text-xs sm:text-sm app-text-primary whitespace-pre-wrap break-words leading-relaxed max-h-60 overflow-y-auto app-scroll-thin">${escapeHtml(row.content || '-')}</div>
+      </div>
+      ${
+        row.error_message
+          ? `<div class="app-alert-danger p-3 text-xs font-medium break-words">Error: ${escapeHtml(row.error_message)}</div>`
+          : ''
+      }
+    `;
+    if (mediaHtml) {
+      hydrateLocalMediaElements(bodyEl);
+      bodyEl.querySelectorAll('button[data-preview-pdf]').forEach((btn) => {
+        btn.addEventListener('click', () => openPdfPreviewTab(btn.dataset.previewPdf, btn.dataset.mediaIndex || '0'));
+      });
+      bodyEl.querySelectorAll('button[data-download-media]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = btn.dataset.mediaIndex || '0';
+          downloadAuthorizedFile(
+            `/api/messages/media/${encodeURIComponent(btn.dataset.downloadMedia)}?index=${encodeURIComponent(idx)}`,
+            btn.dataset.mediaFilename || 'lampiran'
+          );
+        });
+      });
+    }
+  }
+
+  const cancelBtn = byId('btnModalCancelMessage');
+  if (cancelBtn) {
+    const canCancel = row.direction === 'outbound' && row.status === 'queued';
+    cancelBtn.classList.toggle('hidden', !canCancel);
+    cancelBtn.dataset.cancelLog = canCancel ? String(row.id) : '';
+  }
+
+  if (retryBtn) {
+    const canRetry = row.direction === 'outbound' && row.status === 'failed';
+    retryBtn.classList.toggle('hidden', !canRetry);
+    retryBtn.dataset.retryLog = canRetry ? String(row.id) : '';
+  }
+
+  openModal('messageDetailModal');
+}
+
+function syncHistoryFailedSelectionToolbar() {
+  const retryableVisibleIds = state.historyRows
+    .filter((r) => r.direction === 'outbound' && r.status === 'failed')
+    .map((r) => Number(r.id));
+  const selected = state.historySelectedFailedIds;
+  const count = selected.size;
+  const countEl = byId('selectedHistoryFailedCount');
+  const bulkBtn = byId('btnBulkRetryHistory');
+  const selectAllEl = byId('checkSelectAllHistoryFailed');
+  if (countEl) countEl.textContent = String(count);
+  if (bulkBtn) bulkBtn.classList.toggle('hidden', count === 0);
+  if (selectAllEl) {
+    selectAllEl.disabled = retryableVisibleIds.length === 0;
+    selectAllEl.checked =
+      retryableVisibleIds.length > 0 && retryableVisibleIds.every((id) => selected.has(id));
+  }
+}
+
+export function renderHistoryTable() {
+  const p = state.historyPagination;
+  syncPaginationBar(byId('historyPaginationBar'), p, state.historyRows.length, 'catatan pesan');
+
+  const topLabel = byId('historyTotalLabel');
+  if (topLabel) {
+    if (p.total === 0) {
+      topLabel.textContent = '0 catatan pesan sesuai filter';
+    } else {
+      const start = (p.page - 1) * p.limit + 1;
+      const end = start + Math.max(0, state.historyRows.length - 1);
+      topLabel.textContent = `Menampilkan ${start}-${end} dari ${p.total} catatan pesan`;
+    }
+  }
+
+  const container = byId('historyTableContainer');
+  if (!container) return;
+  if (state.historyRows.length === 0) {
+    state.historySelectedFailedIds.clear();
+    syncHistoryFailedSelectionToolbar();
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-8 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Tidak ada riwayat pesan yang cocok dengan filter.</p>';
+    return;
+  }
+
+  const rowsHtml = state.historyRows
+    .map((row) => {
+      const statusBadge = getMsgStatusBadgeClass(row.status);
+      const isInbound = row.direction === 'inbound';
+      const isFailedOutbound = row.direction === 'outbound' && row.status === 'failed';
+      const checked = isFailedOutbound && state.historySelectedFailedIds.has(Number(row.id)) ? 'checked' : '';
+      const dirBadge = isInbound
+        ? '<span class="app-badge app-badge-emerald text-[11px] inline-flex items-center gap-1"><i data-lucide="arrow-down-left" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Masuk</span></span>'
+        : '<span class="app-badge app-badge-neutral text-[11px] inline-flex items-center gap-1"><i data-lucide="arrow-up-right" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Keluar</span></span>';
+      const senderNote = row.sender_jid
+        ? `<div class="text-[11px] font-mono app-text-muted">Pengirim: ${escapeHtml(String(row.sender_jid).split('@')[0])}</div>`
+        : '';
+      const rawContent = String(row.content || '');
+      const snippet = rawContent.length > 120 ? `${rawContent.slice(0, 117)}...` : rawContent || '-';
+      const mediaCount = getRowMediaList(row).length;
+      const hasMedia =
+        mediaCount > 1
+          ? `<span class="app-badge app-badge-neutral font-mono text-[11px]">Media (${mediaCount})</span>`
+          : mediaCount === 1
+            ? '<span class="app-badge app-badge-neutral font-mono text-[11px]">Media</span>'
+            : '';
+
+      return `
+        <tr>
+          <td class="w-10">
+            ${
+              isFailedOutbound
+                ? `<label class="min-h-[44px] sm:min-h-[36px] min-w-[44px] sm:min-w-[36px] flex items-center justify-center cursor-pointer">
+                     <input type="checkbox" class="history-failed-check app-checkbox" data-history-check="${row.id}" aria-label="Pilih log gagal #${row.id}" ${checked} />
+                   </label>`
+                : '<span class="sr-only">-</span>'
+            }
+          </td>
+          <td class="font-mono whitespace-nowrap tabular-nums">
+            <div class="font-semibold app-text-primary">#${row.id}</div>
+            <div class="text-[11px] app-text-muted">${escapeHtml(formatTime(row.created_at))}</div>
+          </td>
+          <td class="whitespace-nowrap">
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${dirBadge}
+              <span class="font-mono font-medium app-text-primary">${escapeHtml(row.session_id)}</span>
+            </div>
+            ${row.triggered_by ? `<div class="mt-0.5 font-mono text-[11px] app-text-muted">${escapeHtml(row.triggered_by)}</div>` : ''}
+          </td>
+          <td class="font-mono break-all min-w-[140px]">
+            <div class="app-text-primary">${escapeHtml(row.target_number)}</div>
+            ${senderNote}
+          </td>
+          <td class="min-w-[220px] max-w-md">
+            <div class="flex items-start gap-1.5">
+              ${hasMedia}
+              <p class="app-text-secondary break-words">${escapeHtml(snippet)}</p>
+            </div>
+            ${row.error_message ? `<p class="mt-1 text-[11px] font-medium text-[var(--danger-text)] break-words">Error: ${escapeHtml(row.error_message)}</p>` : ''}
+          </td>
+          <td class="whitespace-nowrap">
+            <span class="${statusBadge}">${escapeHtml(formatStatusLabel(row.status))}</span>
+          </td>
+          <td class="whitespace-nowrap">
+            <div class="flex items-center gap-1.5">
+              <button type="button" data-detail-log="${row.id}" class="app-btn app-btn-xs app-btn-secondary">Detail</button>
+              ${
+                row.direction === 'outbound' && row.status === 'queued'
+                  ? `<button type="button" data-cancel-log="${row.id}" class="app-btn app-btn-xs app-btn-amber">Batalkan</button>`
+                  : ''
+              }
+              ${
+                isFailedOutbound
+                  ? `<button type="button" data-retry-log="${row.id}" class="app-btn app-btn-xs app-btn-primary">Kirim Ulang</button>`
+                  : ''
+              }
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="app-table-wrap app-scroll-thin">
+      <table class="app-table">
+        <thead>
+          <tr>
+            <th class="w-10">
+              <label class="min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer" title="Pilih semua pesan gagal pada halaman ini">
+                <input id="checkSelectAllHistoryFailed" type="checkbox" class="app-checkbox" aria-label="Pilih semua pesan gagal di halaman ini" />
+              </label>
+            </th>
+            <th>ID &amp; Waktu</th>
+            <th>Sesi &amp; Arah</th>
+            <th>Nomor / Peer</th>
+            <th>Cuplikan Pesan</th>
+            <th>Status</th>
+            <th>Aksi</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+  syncHistoryFailedSelectionToolbar();
+  refreshIcons(container);
+}
+
+export async function loadHistoryTable(page = 1) {
+  const token = historyTracker.next();
+  const container = byId('historyTableContainer');
+  if (container && state.historyRows.length === 0) {
+    container.innerHTML = '<p class="text-xs app-text-muted py-6 text-center">Memuat riwayat pesan...</p>';
+  }
+
+  const limit = Number(state.historyPagination.limit) || 25;
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const qVal = byId('histQueryInput')?.value.trim() || '';
+  const sVal = byId('histSessionSelect')?.value || '';
+  const stVal = byId('histStatusSelect')?.value || '';
+  const dirVal = byId('histDirectionSelect')?.value || '';
+  const dfVal = byId('histDateFrom')?.value || '';
+  const dtVal = byId('histDateTo')?.value || '';
+
+  if (qVal) params.set('q', qVal);
+  if (sVal) params.set('session_id', sVal);
+  if (stVal) params.set('status', stVal);
+  if (dirVal) params.set('direction', dirVal);
+  if (dfVal) params.set('dateFrom', dfVal);
+  if (dtVal) params.set('dateTo', dtVal);
+
+  try {
+    const res = await apiFetch(`/api/messages/logs?${params.toString()}`, {
+      signal: historyTracker.signal(),
+    });
+    if (!historyTracker.isLatest(token)) return;
+    state.historyRows = res.data || [];
+    state.historyPagination = res.pagination || {
+      total: state.historyRows.length,
+      page,
+      limit,
+      totalPages: 1,
+    };
+    renderHistoryTable();
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !historyTracker.isLatest(token)) return;
+    if (container) {
+      container.innerHTML = `<p class="text-xs text-[var(--danger-text)] p-3">Gagal memuat riwayat: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+}
+
+export function switchRiwayatSubtab(subtab) {
+  state.activeRiwayatSubtab = subtab === 'inbox' ? 'inbox' : 'main';
+  if (state.activeView === 'riwayat') syncDashboardHash('riwayat', state.activeRiwayatSubtab);
+  const isInbox = state.activeRiwayatSubtab === 'inbox';
+  const mainPanel = byId('riwayatMainPanel');
+  const inboxPanel = byId('riwayatInboxPanel');
+  const mainWasHidden = mainPanel?.classList.contains('hidden');
+  const inboxWasHidden = inboxPanel?.classList.contains('hidden');
+  mainPanel?.classList.toggle('hidden', isInbox);
+  inboxPanel?.classList.toggle('hidden', !isInbox);
+  if (!isInbox && mainWasHidden) animatePanelEntrance(mainPanel);
+  if (isInbox && inboxWasHidden) animatePanelEntrance(inboxPanel);
+  const tabMain = byId('tabRiwayatMain');
+  const tabInbox = byId('tabRiwayatInbox');
+  if (tabMain && tabInbox) setTabActive([tabMain, tabInbox], (b) => (isInbox ? b === tabInbox : b === tabMain));
+  if (isInbox) {
+    state.inboxMobileThreadOpen = false;
+    syncInboxMobilePane();
+    loadInboxConversations(1);
+  }
+}
+
+function setInboxReplyEnabled(enabled) {
+  byId('inboxReplyInput').disabled = !enabled;
+  byId('btnInboxSend').disabled = !enabled;
+  byId('inboxTemplateSelect').disabled = !enabled;
+  byId('inboxMediaFile').disabled = !enabled;
+  const attachBtn = byId('btnInboxAttachMedia');
+  if (attachBtn) attachBtn.disabled = !enabled;
+}
+
+function renderInboxMediaAttachmentUi() {
+  const badge = byId('inboxMediaBadge');
+  const nameEl = byId('inboxMediaName');
+  const chipsEl = byId('inboxMediaChips');
+  const items = Array.isArray(state.uploadedMedia.inbox) ? state.uploadedMedia.inbox : [];
+  if (!badge || !nameEl) return;
+  if (items.length === 0) {
+    nameEl.textContent = '';
+    if (chipsEl) chipsEl.innerHTML = '';
+    badge.classList.add('hidden');
+    return;
+  }
+  nameEl.textContent = items.length === 1 ? items[0].filename : `${items.length} file siap`;
+  if (chipsEl) {
+    chipsEl.innerHTML = items
+      .map(
+        (f, idx) =>
+          `<button type="button" data-inbox-remove-media="${idx}" aria-label="Hapus lampiran ${escapeHtml(f.filename)}" class="app-btn app-btn-xs app-btn-secondary font-mono">${escapeHtml(f.filename)} x</button>`
+      )
+      .join('');
+  }
+  badge.classList.remove('hidden');
+}
+
+function clearInboxMediaAttachment() {
+  state.uploadedMedia.inbox = [];
+  if (byId('inboxMediaFile')) byId('inboxMediaFile').value = '';
+  renderInboxMediaAttachmentUi();
+}
+
+function getUnreadKey(sid, peer) {
+  return `${sid}::${peer}`;
+}
+
+export function updateInboxUnreadBadge() {
+  const badge = byId('inboxTabUnreadBadge');
+  if (!badge) return;
+  let total = 0;
+  if (state.inboxSessionUnreadTotals instanceof Map && state.inboxSessionUnreadTotals.size > 0) {
+    for (const count of state.inboxSessionUnreadTotals.values()) {
+      total += Math.max(0, Number(count || 0));
+    }
+  } else {
+    for (const count of state.inboxUnreadMap.values()) {
+      total += Math.max(0, Number(count || 0));
+    }
+  }
+  badge.textContent = String(total);
+  badge.classList.toggle('hidden', total <= 0);
+  updateInboxSessionSelectUnread();
+  updateAuthChrome();
+}
+
+export async function loadInboxUnreadSummary({ force = false } = {}) {
+  if (!state.authType) {
+    lastUnreadAuthKey = '';
+    return;
+  }
+  const authKey = `${state.authType}:${state.currentUser?.id || state.role || ''}`;
+  if (authKey !== lastUnreadAuthKey) {
+    lastUnreadSummaryAt = 0;
+    lastUnreadAuthKey = authKey;
+  }
+  if (!force && unreadSummaryInFlight) return unreadSummaryInFlight;
+  const now = Date.now();
+  if (!force && now - lastUnreadSummaryAt < 2000) return;
+
+  unreadSummaryInFlight = (async () => {
+    try {
+      const res = await apiFetch('/api/messages/inbox/unread');
+      const nextTotals = new Map();
+      for (const [sid, info] of Object.entries(res.data || {})) {
+        nextTotals.set(sid, Number(info?.unreadMessages || 0));
+      }
+      state.inboxSessionUnreadTotals = nextTotals;
+      lastUnreadSummaryAt = Date.now();
+      updateInboxUnreadBadge();
+    } catch {
+      // Avoid tight retry loops if transient network errors occur on page load.
+      lastUnreadSummaryAt = Date.now();
+    } finally {
+      unreadSummaryInFlight = null;
+    }
+  })();
+
+  return unreadSummaryInFlight;
+}
+
+function renderInboxConversations() {
+  const container = byId('inboxConversationsList');
+  if (!container) return;
+  if (state.inboxConversations.length === 0) {
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada riwayat percakapan untuk akun ini.</p>';
+    return;
+  }
+  const sid = byId('inboxSessionSelect')?.value || '';
+  const activePeer = state.inboxActiveConv?.peer;
+  const itemsHtml = state.inboxConversations
+    .map((c) => {
+      const isSelected = activePeer === c.peer;
+      const unreadCount = state.inboxUnreadMap.get(getUnreadKey(sid, c.peer)) || 0;
+      const isGroup = String(c.peer || '').endsWith('@g.us');
+      const initial = String(c.name || c.peer || '?')
+        .trim()
+        .charAt(0)
+        .toUpperCase() || '?';
+      const avatarInner = isGroup
+        ? '<i data-lucide="users" class="w-4 h-4"></i>'
+        : escapeHtml(initial);
+      const avatarTone = isSelected
+        ? 'bg-[var(--brand-primary)] text-[var(--brand-ink)] border-[var(--brand-primary)]'
+        : 'bg-[var(--bg-subtle)] text-[var(--text-primary)] border-[var(--border-subtle)]';
+      const activeCls = isSelected
+        ? 'border-[var(--brand-primary)] bg-[var(--brand-surface)] shadow-xs'
+        : unreadCount > 0
+          ? 'border-[var(--brand-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)]';
+      const unreadPill =
+        unreadCount > 0
+          ? `<span class="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[var(--brand-primary)] text-[var(--brand-ink)] font-mono text-[11px] font-bold tabular-nums">${unreadCount} baru</span>`
+          : '';
+      const displayTime = c.lastAt || c.lastTime;
+      const dirPrefix = c.lastDirection === 'inbound' ? 'Masuk: ' : 'Keluar: ';
+      return `
+        <button type="button" data-inbox-peer="${escapeHtml(c.peer)}" class="w-full min-h-[44px] text-left rounded-xl border p-2.5 text-xs flex items-start gap-2.5 transition-colors ${activeCls}">
+          <span class="w-9 h-9 rounded-lg border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
+          <div class="min-w-0 flex-1 space-y-0.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold app-text-primary truncate">${escapeHtml(c.name || c.peer)}</span>
+              <span class="inline-flex items-center gap-1.5 shrink-0">
+                ${unreadPill}
+                <span class="font-mono text-[11px] app-text-muted tabular-nums">${escapeHtml(c.messageCount || 0)}</span>
+              </span>
+            </div>
+            <p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(c.peer)}${displayTime ? ` | ${escapeHtml(formatTime(displayTime))}` : ''}${c.isOptedOut ? ' | Opt-Out' : ''}</p>
+            <p class="truncate app-text-secondary">${escapeHtml(dirPrefix)}${escapeHtml(c.lastMessage || '-')}</p>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+
+  const pg = state.inboxConvPagination;
+  const remaining = Math.max(0, (pg.total || 0) - state.inboxConversations.length);
+  const loadMoreHtml =
+    pg.page < pg.totalPages && remaining > 0
+      ? `<button type="button" id="btnInboxLoadMoreConvs" class="app-btn app-btn-xs app-btn-secondary w-full mt-1">Muat percakapan lainnya (${remaining} tersisa)</button>`
+      : '';
+
+  container.innerHTML = itemsHtml + loadMoreHtml;
+  refreshIcons(container);
+}
+
+export async function loadInboxConversations(page = 1, { append = false } = {}) {
+  const sid = byId('inboxSessionSelect')?.value;
+  const listEl = byId('inboxConversationsList');
+  if (!sid) {
+    state.inboxConversations = [];
+    if (listEl) listEl.innerHTML = '<p class="text-xs app-text-muted py-4">Belum ada akun WhatsApp tersedia.</p>';
+    return;
+  }
+
+  const token = inboxListTracker.next();
+  try {
+    const limit = Number(state.inboxConvPagination.limit) || 25;
+    const params = new URLSearchParams({
+      session_id: sid,
+      page: String(page),
+      limit: String(limit),
+    });
+    const qVal = byId('inboxSearchInput')?.value.trim() || '';
+    if (qVal) params.set('q', qVal);
+    if (state.inboxFilter?.unreadOnly) params.set('unreadOnly', 'true');
+
+    const res = await apiFetch(`/api/messages/conversations?${params.toString()}`, {
+      signal: inboxListTracker.signal(),
+    });
+    if (!inboxListTracker.isLatest(token)) return;
+
+    const rows = res.data || [];
+    rows.forEach((c) => {
+      if (typeof c.unreadCount === 'number') {
+        const key = getUnreadKey(sid, c.peer);
+        if (c.unreadCount > 0) state.inboxUnreadMap.set(key, c.unreadCount);
+        else state.inboxUnreadMap.delete(key);
+      }
+    });
+    state.inboxConversations = append ? [...state.inboxConversations, ...rows] : rows;
+    state.inboxConvPagination = res.pagination || {
+      page,
+      limit,
+      total: state.inboxConversations.length,
+      totalPages: 1,
+    };
+    updateInboxUnreadBadge();
+    renderInboxConversations();
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !inboxListTracker.isLatest(token)) return;
+    if (listEl) listEl.innerHTML = `<p class="text-xs text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function hydrateLocalMediaElements(containerEl) {
+  const mediaEls = containerEl.querySelectorAll('[data-media-log-id]');
+  const trackThreadBottom = containerEl.id === 'inboxThreadContainer';
+  const wasNearBottom = trackThreadBottom
+    ? containerEl.scrollHeight - containerEl.scrollTop - containerEl.clientHeight < 90
+    : false;
+
+  for (const mediaEl of mediaEls) {
+    const logId = mediaEl.dataset.mediaLogId;
+    const mediaIdx = mediaEl.dataset.mediaIndex || '0';
+    if (!logId || mediaEl.dataset.loaded === '1') continue;
+    mediaEl.dataset.loaded = '1';
+    const cacheKey = `${logId}:${mediaIdx}`;
+    let objUrl = state.mediaObjectUrls.get(cacheKey);
+    if (!objUrl) {
+      try {
+        const res = await fetch(
+          `/api/messages/media/${encodeURIComponent(logId)}?index=${encodeURIComponent(mediaIdx)}`,
+          {
+            headers: state.apiKey ? { 'X-API-Key': state.apiKey } : {},
+            credentials: 'same-origin',
+          }
+        );
+        if (!res.ok) {
+          if (res.status === 404 || res.status === 410) {
+            const missingEl = containerEl.querySelector(`[data-media-missing="${cacheKey}"]`);
+            const actionsEl = containerEl.querySelector(`[data-media-actions="${cacheKey}"]`);
+            if (missingEl) missingEl.classList.remove('hidden');
+            if (actionsEl) actionsEl.classList.add('hidden');
+          }
+          continue;
+        }
+        const blob = await res.blob();
+        objUrl = URL.createObjectURL(blob);
+        if (state.mediaObjectUrls.size > 60) {
+          const firstKey = state.mediaObjectUrls.keys().next().value;
+          URL.revokeObjectURL(state.mediaObjectUrls.get(firstKey));
+          state.mediaObjectUrls.delete(firstKey);
+        }
+        state.mediaObjectUrls.set(cacheKey, objUrl);
+      } catch {
+        continue;
+      }
+    }
+    if (mediaEl.tagName === 'IMG' && trackThreadBottom) {
+      mediaEl.addEventListener(
+        'load',
+        () => {
+          if (wasNearBottom) containerEl.scrollTop = containerEl.scrollHeight;
+        },
+        { once: true }
+      );
+    }
+    mediaEl.src = objUrl;
+    mediaEl.classList.remove('hidden');
+  }
+}
+
+function renderInboxPeerHeader(conv) {
+  const headerEl = byId('inboxActivePeerHeader');
+  if (!headerEl || !conv) return;
+  const isGroup = String(conv.peer || '').endsWith('@g.us');
+  const optBtn = !isGroup
+    ? `<button type="button" id="btnInboxToggleOptOut" class="app-btn app-btn-xs ${
+        conv.isOptedOut ? 'app-btn-primary' : 'app-btn-amber'
+      } shrink-0">${conv.isOptedOut ? 'Aktifkan (Opt-In)' : 'Tandai Opt-Out'}</button>`
+    : '';
+  headerEl.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="min-w-0 flex flex-wrap items-center gap-2">
+        <span class="font-bold text-sm app-text-primary">${escapeHtml(conv.name || conv.peer)}</span>
+        <span class="font-mono app-text-muted truncate">${escapeHtml(conv.peer)} (${escapeHtml(conv.session_id)})</span>
+        ${conv.isOptedOut ? '<span class="app-badge app-badge-danger text-[11px]">Opt-Out</span>' : ''}
+      </div>
+      ${optBtn}
+    </div>
+  `;
+}
+
+function clearInboxQuoteTarget() {
+  state.inboxQuoteTarget = null;
+  byId('inboxQuoteBanner')?.classList.add('hidden');
+  if (byId('inboxQuotePreview')) byId('inboxQuotePreview').textContent = '';
+}
+
+export function clearActiveInboxSession(sessionId) {
+  if (!sessionId) return;
+  if (state.inboxActiveConv?.session_id === sessionId) {
+    state.inboxActiveConv = null;
+    state.inboxThread = [];
+    state.inboxMobileThreadOpen = false;
+    clearInboxQuoteTarget();
+    const headerEl = byId('inboxActivePeerHeader');
+    if (headerEl) {
+      headerEl.innerHTML = '<span class="text-xs app-text-muted">Sesi telah dihapus atau dicabut. Pilih akun/percakapan lain.</span>';
+    }
+    syncInboxMobilePane();
+    renderInboxThread();
+  }
+  if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'inbox') {
+    loadInboxConversations(1);
+  }
+}
+
+function setInboxQuoteTarget(waMessageId, previewText) {
+  if (!waMessageId) return;
+  state.inboxQuoteTarget = {
+    waMessageId: String(waMessageId),
+    preview: String(previewText || '[Pesan]'),
+  };
+  const banner = byId('inboxQuoteBanner');
+  const prevEl = byId('inboxQuotePreview');
+  if (prevEl) prevEl.textContent = state.inboxQuoteTarget.preview;
+  banner?.classList.remove('hidden');
+  byId('inboxReplyInput')?.focus();
+}
+
+function parseMessageReactionsMarkup(reactionsJson) {
+  if (!reactionsJson) return '';
+  let items = reactionsJson;
+  if (typeof reactionsJson === 'string') {
+    try {
+      items = JSON.parse(reactionsJson);
+    } catch {
+      return '';
+    }
+  }
+  if (!Array.isArray(items) || items.length === 0) return '';
+  const counts = new Map();
+  for (const r of items) {
+    const emoji = String(r?.reaction || r?.emoji || r?.text || '').trim();
+    if (!emoji) continue;
+    counts.set(emoji, (counts.get(emoji) || 0) + 1);
+  }
+  if (counts.size === 0) return '';
+  return `<div class="flex flex-wrap gap-1 pt-1">${Array.from(counts.entries())
+    .map(([emoji, cnt]) => `<span class="px-1.5 py-0.5 rounded-full bg-black/10 text-[11px] font-mono">${escapeHtml(emoji)}${cnt > 1 ? ` ${cnt}` : ''}</span>`)
+    .join('')}</div>`;
+}
+
+function formatStructuredInboxContent(m) {
+  if (m.is_revoked) {
+    return '<p class="italic opacity-80">Pesan ini telah ditarik / dihapus</p>';
+  }
+  const raw = String(m.content || `[${m.message_type || 'pesan'}]`).trim();
+  if (raw.startsWith('[Lokasi')) {
+    const inner = raw.slice(7, raw.endsWith(']') ? -1 : raw.length).replace(/^:\s*/, '').trim();
+    const coordMatch = inner.match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+    let label = inner.replace(/\(?-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\)?/, '').trim();
+    if (!label && coordMatch) label = `${coordMatch[1]}, ${coordMatch[2]}`;
+    const lat = coordMatch ? Number(coordMatch[1]) : NaN;
+    const lng = coordMatch ? Number(coordMatch[2]) : NaN;
+    const hasCoords = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+    return `
+      <div class="rounded-lg border border-current/20 bg-black/5 px-2.5 py-2 space-y-1">
+        <div class="flex items-center gap-1.5 font-semibold">
+          <i data-lucide="map-pin" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+          <span>Lokasi</span>
+        </div>
+        ${label ? `<p class="break-words opacity-90">${escapeHtml(label)}</p>` : ''}
+        ${
+          hasCoords
+            ? `<a href="https://maps.google.com/?q=${encodeURIComponent(`${lat},${lng}`)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 underline text-[11px] font-mono">Buka Peta (${escapeHtml(`${lat}, ${lng}`)})</a>`
+            : ''
+        }
+      </div>
+    `;
+  }
+  if (raw.startsWith('[Polling')) {
+    const title = raw.slice(8, raw.endsWith(']') ? -1 : raw.length).replace(/^:\s*/, '').trim();
+    return `
+      <div class="rounded-lg border border-current/20 bg-black/5 px-2.5 py-2 space-y-1">
+        <div class="flex items-center gap-1.5 font-semibold">
+          <i data-lucide="bar-chart-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+          <span>Polling WhatsApp</span>
+        </div>
+        <p class="break-words opacity-90">${escapeHtml(title || 'Polling interaktif')}</p>
+      </div>
+    `;
+  }
+  if (raw.startsWith('[Kontak')) {
+    const label = raw.slice(7, raw.endsWith(']') ? -1 : raw.length).replace(/^:\s*/, '').trim();
+    return `
+      <div class="rounded-lg border border-current/20 bg-black/5 px-2.5 py-2 flex items-center gap-2">
+        <i data-lucide="contact" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+        <div class="min-w-0">
+          <p class="font-semibold">Kartu Kontak (vCard)</p>
+          <p class="break-words opacity-90">${escapeHtml(label || 'Kontak dibagikan')}</p>
+        </div>
+      </div>
+    `;
+  }
+  return `<p class="whitespace-pre-wrap break-words leading-relaxed">${escapeHtml(raw)}</p>`;
+}
+
+function renderSingleInboxBubbleHtml(m) {
+  const isOut = m.direction === 'outbound';
+  const wrapCls = isOut ? 'items-end' : 'items-start';
+  const bubbleCls = isOut
+    ? 'bg-[var(--bubble-out-bg)] text-[var(--bubble-out-text)] rounded-2xl rounded-tr-sm shadow-sm'
+    : 'bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] rounded-2xl rounded-tl-sm shadow-xs';
+  const senderLabel = m.sender_jid
+    ? `<p class="text-[11px] font-mono opacity-85 font-semibold">Pengirim: ${escapeHtml(String(m.sender_jid).split('@')[0])}</p>`
+    : '';
+  const quotedSnippet = m.quoted_message_id
+    ? m.quoted_preview || state.inboxThread.find((x) => x.wa_message_id === m.quoted_message_id)?.content || ''
+    : '';
+  const quotedHeader = m.quoted_message_id
+    ? `<p class="text-[11px] font-mono opacity-85 border-l-2 border-current/50 pl-2 truncate">Membalas: ${escapeHtml(
+        quotedSnippet ? `"${String(quotedSnippet).slice(0, 64)}"` : String(m.quoted_message_id).slice(0, 32)
+      )}</p>`
+    : '';
+  const mediaBlock = m.is_revoked ? '' : renderMediaListMarkup(m, getRowMediaList(m));
+  const bubbleEnterCls = m.id != null && m.id === pendingBubbleAnimateId ? ' app-bubble-enter' : '';
+  const bodyText = formatStructuredInboxContent(m);
+  const reactionsBlock = parseMessageReactionsMarkup(m.reactions_json);
+  const retryInline =
+    isOut && m.status === 'failed' && m.id
+      ? `<button type="button" data-retry-log="${m.id}" class="underline font-bold ml-1.5 min-h-[36px] inline-flex items-center">Kirim Ulang</button>`
+      : '';
+  const canInteractWa = Boolean(m.wa_message_id) && !m.is_revoked;
+  const canEdit = canInteractWa && isOut && (!m.message_type || m.message_type === 'text');
+  const actionControls = canInteractWa
+    ? `<span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 ml-2">
+         <button type="button" data-quote-msg="${escapeHtml(m.wa_message_id)}" data-quote-text="${escapeHtml((m.content || `[${m.message_type}]`).slice(0, 80))}" title="Balas pesan ini" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="reply" class="w-3 h-3" aria-hidden="true"></i><span>Balas</span></button>
+         <button type="button" data-react-msg="${escapeHtml(m.wa_message_id)}" title="Kirim reaksi emoji" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="smile-plus" class="w-3 h-3" aria-hidden="true"></i><span>Reaksi</span></button>
+         ${canEdit ? `<button type="button" data-edit-msg="${escapeHtml(m.wa_message_id)}" data-edit-text="${escapeHtml(m.content || '')}" title="Edit teks pesan terkirim" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="pencil" class="w-3 h-3" aria-hidden="true"></i><span>Ubah</span></button>` : ''}
+         <button type="button" data-forward-msg="${escapeHtml(m.wa_message_id)}" title="Teruskan pesan ke kontak lain" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="forward" class="w-3 h-3" aria-hidden="true"></i><span>Teruskan</span></button>
+         ${isOut ? `<button type="button" data-revoke-msg="${escapeHtml(m.wa_message_id)}" title="Tarik atau hapus pesan" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="undo-2" class="w-3 h-3" aria-hidden="true"></i><span>Tarik</span></button>` : ''}
+       </span>`
+    : '';
+  return `
+    <div data-msg-row-id="${escapeHtml(m.id ?? '')}" class="flex flex-col ${wrapCls}${bubbleEnterCls}">
+      <div class="max-w-[85%] px-3.5 py-2.5 text-xs space-y-1 ${bubbleCls}">
+        ${senderLabel}
+        ${quotedHeader}
+        ${mediaBlock}
+        ${bodyText}
+        ${reactionsBlock}
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-90 font-mono tabular-nums pt-0.5">
+          <span>${escapeHtml(formatTime(m.created_at))} | ${escapeHtml(formatStatusLabel(m.status))}${m.edited_at ? ' (diedit)' : ''}</span>
+          <span>${retryInline}${actionControls}</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function syncInboxScrollBottomBtn() {
+  const container = byId('inboxThreadContainer');
+  const btn = byId('btnInboxScrollBottom');
+  if (!container || !btn) return;
+  const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+  btn.classList.toggle('hidden', state.inboxThread.length === 0 || distFromBottom <= 140);
+}
+
+export function renderInboxThread({ scrollMode = 'bottom' } = {}) {
+  const container = byId('inboxThreadContainer');
+  if (!container) return;
+  if (state.inboxThread.length === 0) {
+    container.innerHTML = '<p class="text-xs app-text-muted py-6 text-center">Belum ada pesan pada utas ini.</p>';
+    return;
+  }
+
+  const prevScrollHeight = container.scrollHeight;
+  const prevScrollTop = container.scrollTop;
+
+  const searchQuery = byId('inboxThreadSearchInput')?.value.trim().toLowerCase() || '';
+  const visibleMessages = searchQuery
+    ? state.inboxThread.filter((m) =>
+        `${m.content || ''} ${m.message_type || ''} ${m.sender_jid || ''}`.toLowerCase().includes(searchQuery)
+      )
+    : state.inboxThread;
+
+  const olderBtnHtml = state.inboxThreadMeta.hasMore && !searchQuery
+    ? `<div class="flex justify-center pb-1"><button type="button" id="btnInboxLoadOlder" ${state.inboxThreadMeta.loadingOlder ? 'disabled' : ''} class="app-btn app-btn-xs app-btn-secondary">${state.inboxThreadMeta.loadingOlder ? 'Memuat pesan lama...' : 'Muat pesan lebih lama'}</button></div>`
+    : '';
+
+  const messagesHtml =
+    visibleMessages.length === 0
+      ? '<p class="text-xs app-text-muted py-6 text-center">Tidak ada pesan yang cocok dengan kata kunci pencarian.</p>'
+      : visibleMessages.map(renderSingleInboxBubbleHtml).join('');
+
+  container.innerHTML = olderBtnHtml + messagesHtml;
+  pendingBubbleAnimateId = null;
+  hydrateLocalMediaElements(container);
+  refreshIcons(container);
+
+  if (scrollMode === 'preserve') {
+    const delta = container.scrollHeight - prevScrollHeight;
+    container.scrollTop = prevScrollTop + Math.max(0, delta);
+  } else if (scrollMode === 'keep') {
+    container.scrollTop = prevScrollTop;
+  } else if (scrollMode === 'bottom') {
+    container.scrollTop = container.scrollHeight;
+  }
+  syncInboxScrollBottomBtn();
+}
+
+async function markActivePeerReadOnServer(sid, peer) {
+  const maxId = state.inboxThread.reduce((acc, m) => Math.max(acc, Number(m.id || 0)), 0);
+  try {
+    await apiFetch('/api/messages/inbox/read', {
+      method: 'POST',
+      body: JSON.stringify({ session_id: sid, peer, ...(maxId > 0 ? { lastReadLogId: maxId } : {}) }),
+    });
+    loadInboxUnreadSummary({ force: true });
+  } catch {}
+}
+
+async function refreshActiveInboxTail(sid, peer) {
+  const res = await apiFetch(
+    `/api/messages/conversations/${encodeURIComponent(peer)}?session_id=${encodeURIComponent(sid)}&limit=40`
+  );
+  const incoming = res.data || [];
+  const byIdMap = new Map(state.inboxThread.map((m) => [m.id, m]));
+  for (const row of incoming) {
+    byIdMap.set(row.id, row);
+  }
+  state.inboxThread = Array.from(byIdMap.values()).sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
+  if (state.inboxThread.length > 0 && !state.inboxThreadMeta.oldestId) {
+    state.inboxThreadMeta.oldestId = state.inboxThread[0].id;
+  }
+  renderInboxThread({ scrollMode: 'bottom' });
+}
+
+export async function openInboxThread(peer) {
+  const sid = byId('inboxSessionSelect').value;
+  if (!sid || !peer) return;
+  const unreadKey = getUnreadKey(sid, peer);
+  const clearedCount = Number(state.inboxUnreadMap.get(unreadKey) || 0);
+  state.inboxUnreadMap.delete(unreadKey);
+  if (clearedCount > 0 && state.inboxSessionUnreadTotals instanceof Map && state.inboxSessionUnreadTotals.has(sid)) {
+    const prevSess = Number(state.inboxSessionUnreadTotals.get(sid) || 0);
+    state.inboxSessionUnreadTotals.set(sid, Math.max(0, prevSess - clearedCount));
+  }
+  updateInboxUnreadBadge();
+
+  const conv = state.inboxConversations.find((c) => c.peer === peer) || { peer, session_id: sid };
+  state.inboxActiveConv = { ...conv, session_id: sid };
+  state.inboxMobileThreadOpen = true;
+  state.inboxThreadMeta = { hasMore: false, oldestId: null, loadingOlder: false };
+  clearInboxQuoteTarget();
+  if (byId('inboxThreadSearchInput')) byId('inboxThreadSearchInput').value = '';
+  syncInboxMobilePane();
+  renderInboxConversations();
+
+  renderInboxPeerHeader(state.inboxActiveConv);
+  setInboxReplyEnabled(true);
+
+  const threadEl = byId('inboxThreadContainer');
+  threadEl.innerHTML = '<p class="text-xs app-text-muted py-4 text-center">Memuat percakapan...</p>';
+  const token = inboxThreadTracker.next();
+
+  try {
+    const res = await apiFetch(
+      `/api/messages/conversations/${encodeURIComponent(peer)}?session_id=${encodeURIComponent(sid)}&limit=40`,
+      { signal: inboxThreadTracker.signal() }
+    );
+    if (!inboxThreadTracker.isLatest(token)) return;
+    state.inboxThread = res.data || [];
+    state.inboxThreadMeta = {
+      hasMore: Boolean(res.pagination?.hasMore),
+      oldestId: res.pagination?.oldestId || state.inboxThread[0]?.id || null,
+      loadingOlder: false,
+    };
+    renderInboxThread({ scrollMode: 'bottom' });
+    markActivePeerReadOnServer(sid, peer);
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !inboxThreadTracker.isLatest(token)) return;
+    threadEl.innerHTML = `<p class="text-xs text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function loadOlderInboxMessages() {
+  const conv = state.inboxActiveConv;
+  if (!conv || !state.inboxThreadMeta.hasMore || !state.inboxThreadMeta.oldestId || state.inboxThreadMeta.loadingOlder) {
+    return;
+  }
+  state.inboxThreadMeta.loadingOlder = true;
+  renderInboxThread({ scrollMode: 'keep' });
+
+  const token = inboxThreadTracker.next();
+  try {
+    const params = new URLSearchParams({
+      session_id: conv.session_id,
+      limit: '40',
+      beforeId: String(state.inboxThreadMeta.oldestId),
+    });
+    const res = await apiFetch(
+      `/api/messages/conversations/${encodeURIComponent(conv.peer)}?${params.toString()}`
+    );
+    if (!inboxThreadTracker.isLatest(token)) return;
+
+    const olderRows = res.data || [];
+    const existingIds = new Set(state.inboxThread.map((m) => m.id));
+    const prepended = olderRows.filter((m) => !existingIds.has(m.id));
+    state.inboxThread = [...prepended, ...state.inboxThread];
+    state.inboxThreadMeta = {
+      hasMore: Boolean(res.pagination?.hasMore),
+      oldestId: res.pagination?.oldestId || state.inboxThread[0]?.id || null,
+      loadingOlder: false,
+    };
+    renderInboxThread({ scrollMode: 'preserve' });
+  } catch (err) {
+    state.inboxThreadMeta.loadingOlder = false;
+    renderInboxThread({ scrollMode: 'keep' });
+    showToast(`Gagal memuat pesan lama: ${err.message}`, 'error');
+  }
+}
+
+const scheduleInboxListRefresh = debounce(() => {
+  if (state.authType && state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'inbox') {
+    loadInboxConversations(1);
+  }
+}, 900);
+
+export function handlePollVoteEvent(payload) {
+  if (!payload || !payload.session_id) return;
+  const opts = Array.isArray(payload.selectedOptions)
+    ? payload.selectedOptions.map((o) => o?.name || String(o || '')).filter(Boolean).join(', ')
+    : '';
+  const viewingSameSession =
+    state.activeView === 'riwayat' &&
+    state.activeRiwayatSubtab === 'inbox' &&
+    state.inboxActiveConv?.session_id === payload.session_id;
+  if (viewingSameSession) {
+    showToast(`Suara poll baru${opts ? `: ${opts}` : ''}`, 'info');
+    if (
+      payload.parentMessageId &&
+      state.inboxThread.some((m) => m.wa_message_id === payload.parentMessageId)
+    ) {
+      refreshActiveInboxTail(state.inboxActiveConv.session_id, state.inboxActiveConv.peer);
+    }
+  }
+}
+
+export function handleLiveMessageForInbox(logRow, isNewMessage) {
+  if (!logRow) return;
+  const incomingPeer = canonicalPeerKeyClient(logRow.target_number);
+  const viewingInbox = state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'inbox';
+  const activeMatches =
+    viewingInbox &&
+    state.inboxActiveConv?.session_id === logRow.session_id &&
+    state.inboxActiveConv?.peer === incomingPeer;
+
+  if (isNewMessage && logRow.direction === 'inbound') {
+    if (!activeMatches) {
+      const key = getUnreadKey(logRow.session_id, incomingPeer);
+      state.inboxUnreadMap.set(key, (state.inboxUnreadMap.get(key) || 0) + 1);
+      if (state.inboxSessionUnreadTotals instanceof Map) {
+        state.inboxSessionUnreadTotals.set(
+          logRow.session_id,
+          Number(state.inboxSessionUnreadTotals.get(logRow.session_id) || 0) + 1
+        );
+      }
+      updateInboxUnreadBadge();
+    }
+    if (state.inboxNotifyEnabled && (!activeMatches || document.hidden)) {
+      try {
+        if (typeof window.Notification === 'function' && window.Notification.permission === 'granted') {
+          new window.Notification(`Pesan WA baru (${logRow.session_id})`, {
+            body: `${incomingPeer}: ${String(logRow.content || '[Media]').slice(0, 80)}`,
+            tag: `wa-inbox-${logRow.session_id}-${incomingPeer}`,
+          });
+        }
+      } catch {}
+    }
+  }
+
+  if (!viewingInbox) return;
+  if (byId('inboxSessionSelect')?.value !== logRow.session_id) return;
+
+  const activePeer = state.inboxActiveConv?.peer;
+
+  if (activePeer && incomingPeer === activePeer) {
+    const container = byId('inboxThreadContainer');
+    const nearBottom = container
+      ? container.scrollHeight - container.scrollTop - container.clientHeight < 90
+      : true;
+    const threadSearchQ = byId('inboxThreadSearchInput')?.value.trim() || '';
+    const idx = state.inboxThread.findIndex((m) => m.id === logRow.id);
+    if (idx !== -1) {
+      const updatedMsg = { ...state.inboxThread[idx], ...logRow };
+      state.inboxThread[idx] = updatedMsg;
+      const existingNode =
+        !threadSearchQ && container && updatedMsg.id != null
+          ? container.querySelector(`[data-msg-row-id="${CSS?.escape ? CSS.escape(String(updatedMsg.id)) : String(updatedMsg.id)}"]`)
+          : null;
+      if (existingNode) {
+        const prevScrollTop = container.scrollTop;
+        const tpl = document.createElement('template');
+        tpl.innerHTML = renderSingleInboxBubbleHtml(updatedMsg).trim();
+        const nextNode = tpl.content.firstElementChild;
+        if (nextNode) {
+          existingNode.replaceWith(nextNode);
+          hydrateLocalMediaElements(nextNode);
+          refreshIcons(nextNode);
+          if (nearBottom) container.scrollTop = container.scrollHeight;
+          else container.scrollTop = prevScrollTop;
+        }
+      } else {
+        renderInboxThread({ scrollMode: nearBottom ? 'bottom' : 'keep' });
+      }
+    } else if (isNewMessage || logRow.direction === 'outbound') {
+      state.inboxThread.push(logRow);
+      pendingBubbleAnimateId = logRow.id ?? null;
+      if (!threadSearchQ && container && container.querySelector('[data-msg-row-id]')) {
+        const prevScrollTop = container.scrollTop;
+        const bubbleHtml = renderSingleInboxBubbleHtml(logRow).trim();
+        pendingBubbleAnimateId = null;
+        container.insertAdjacentHTML('beforeend', bubbleHtml);
+        const insertedNode = container.lastElementChild;
+        if (insertedNode) {
+          hydrateLocalMediaElements(insertedNode);
+          refreshIcons(insertedNode);
+        }
+        if (nearBottom) container.scrollTop = container.scrollHeight;
+        else container.scrollTop = prevScrollTop;
+      } else {
+        renderInboxThread({ scrollMode: nearBottom ? 'bottom' : 'keep' });
+      }
+    }
+    if (isNewMessage && logRow.direction === 'inbound') {
+      markActivePeerReadOnServer(logRow.session_id, incomingPeer);
+    }
+  }
+
+  // Update cached conversation card in place while honoring active filters
+  const convIdx = state.inboxConversations.findIndex((c) => c.peer === incomingPeer);
+  if (convIdx !== -1) {
+    const existing = state.inboxConversations[convIdx];
+    const nextTimestamp = logRow.created_at || new Date().toISOString();
+    const updated = {
+      ...existing,
+      lastDirection: logRow.direction,
+      lastMessage: logRow.content || `[${logRow.message_type || 'media'}]`,
+      lastAt: nextTimestamp,
+      lastTime: nextTimestamp,
+      messageCount: isNewMessage ? Number(existing.messageCount || 0) + 1 : existing.messageCount,
+    };
+    const searchQ = byId('inboxSearchInput')?.value.trim().toLowerCase() || '';
+    const matchesSearch =
+      !searchQ ||
+      `${updated.peer || ''} ${updated.name || ''} ${updated.lastMessage || ''}`.toLowerCase().includes(searchQ);
+    state.inboxConversations.splice(convIdx, 1);
+    if (matchesSearch) {
+      state.inboxConversations.unshift(updated);
+    }
+    renderInboxConversations();
+  } else if (isNewMessage) {
+    scheduleInboxListRefresh();
+  }
+}
+
+async function fireInboxSwal(options = {}) {
+  if (!window.Swal || typeof window.Swal.fire !== 'function') return null;
+  const extraInputCls =
+    options.input === 'select'
+      ? 'app-swal-select'
+      : options.input === 'textarea'
+        ? 'app-textarea text-xs'
+        : 'app-swal-input';
+  return window.Swal.fire({
+    showCancelButton: true,
+    cancelButtonText: 'Batal',
+    confirmButtonText: 'Kirim',
+    buttonsStyling: false,
+    ...options,
+    customClass: {
+      popup: 'app-swal-popup',
+      title: 'app-swal-title',
+      htmlContainer: 'app-swal-text',
+      input: extraInputCls,
+      inputLabel: 'app-swal-input-label',
+      actions: 'app-swal-actions',
+      confirmButton: 'app-btn app-btn-primary text-xs',
+      cancelButton: 'app-btn app-btn-secondary text-xs',
+      ...(options.customClass || {}),
+    },
+  });
+}
+
+export function bindHistoryEvents() {
+  initPaginationBar(byId('historyPaginationBar'), {
+    idPrefix: 'hist',
+    defaultLimit: state.historyPagination.limit,
+    ariaLabel: 'Navigasi halaman riwayat pesan',
+    onPageChange: (page) => loadHistoryTable(page),
+    onLimitChange: (limit) => {
+      state.historyPagination.limit = limit;
+      loadHistoryTable(1);
+    },
+  });
+
+  byId('btnRefreshQueueControls')?.addEventListener('click', loadQueueControls);
+
+  let activeQueueInspectSid = '';
+  const loadQueueJobsIntoModal = async (sessionId) => {
+    if (!sessionId) return;
+    activeQueueInspectSid = sessionId;
+    if (byId('queueJobsSubtitle')) byId('queueJobsSubtitle').textContent = `Sesi: ${sessionId}`;
+    const listEl = byId('queueJobsListContainer');
+    if (listEl) listEl.innerHTML = '<p class="text-xs app-text-muted py-4 text-center">Memuat daftar antrean...</p>';
+    try {
+      const res = await apiFetch(`/api/messages/queues/${encodeURIComponent(sessionId)}/jobs?limit=50`);
+      const rows = res.data || [];
+      if (!listEl) return;
+      if (rows.length === 0) {
+        listEl.innerHTML = '<p class="text-xs app-text-muted py-5 text-center">Antrean sesi ini saat ini kosong.</p>';
+        return;
+      }
+      listEl.innerHTML = rows
+        .map((j) => {
+          const logId = j.logId || j.id;
+          const statusVal = j.state || j.status || 'queued';
+          const canCancel = Boolean(logId) && ['waiting', 'delayed', 'queued'].includes(statusVal);
+          const previewTxt = j.preview || j.content || '';
+          return `
+            <div class="app-subcard p-3 flex items-center justify-between gap-2 text-xs">
+              <div class="min-w-0 space-y-0.5">
+                <p class="font-semibold app-text-primary truncate">${escapeHtml(j.to || j.target_number || '-')} <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(statusVal)}</span></p>
+                <p class="font-mono text-[11px] app-text-muted">Job: ${escapeHtml(j.job_id || j.jobId || '-')} ${logId ? `| Log #${logId}` : ''}</p>
+                ${previewTxt ? `<p class="app-text-secondary truncate">${escapeHtml(previewTxt)}</p>` : ''}
+              </div>
+              ${
+                canCancel
+                  ? `<button type="button" data-cancel-queue-log="${logId}" class="app-btn app-btn-xs app-btn-amber shrink-0">Batalkan</button>`
+                  : ''
+              }
+            </div>
+          `;
+        })
+        .join('');
+    } catch (err) {
+      if (listEl) listEl.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-3">${escapeHtml(err.message)}</p>`;
+    }
+  };
+
+  byId('btnRefreshQueueJobsModal')?.addEventListener('click', () => {
+    if (activeQueueInspectSid) loadQueueJobsIntoModal(activeQueueInspectSid);
+  });
+
+  byId('queueJobsListContainer')?.addEventListener('click', (e) => {
+    const cancelBtn = e.target.closest('button[data-cancel-queue-log]');
+    if (!cancelBtn) return;
+    const logId = cancelBtn.dataset.cancelQueueLog;
+    openConfirmModal('Batalkan Pekerjaan Antrean', `Batalkan pengiriman pesan Log #${logId} sebelum dikirim?`, async () => {
+      try {
+        await apiFetch(`/api/messages/logs/${encodeURIComponent(logId)}/cancel`, { method: 'POST' });
+        showToast(`Pesan #${logId} dibatalkan dari antrean`, 'success');
+        await loadQueueJobsIntoModal(activeQueueInspectSid);
+        await loadQueueControls();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  byId('queueControlsGrid')?.addEventListener('click', async (e) => {
+    const inspectBtn = e.target.closest('button[data-queue-inspect]');
+    if (inspectBtn) {
+      openModal('queueJobsModal');
+      await loadQueueJobsIntoModal(inspectBtn.dataset.queueInspect);
+      return;
+    }
+    const btn = e.target.closest('button[data-queue-action]');
+    if (!btn) return;
+    const action = btn.dataset.queueAction;
+    const sid = btn.dataset.id;
+    const exec = async () => {
+      try {
+        await apiFetch(`/api/messages/queues/${encodeURIComponent(sid)}/${action}`, { method: 'POST' });
+        showToast(`Antrean ${sid}: ${action} berhasil`, 'success');
+        await loadSessions({ silent: true });
+        renderQueueControls();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    };
+    if (action === 'drain') {
+      openConfirmModal(
+        'Kosongkan Antrean Sesi',
+        `Semua pesan berstatus queued di antrean "${sid}" akan dibatalkan.`,
+        exec
+      );
+    } else {
+      await exec();
+    }
+  });
+
+  byId('historyFilterForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    loadHistoryTable(1);
+  });
+
+  const debouncedHistorySearch = debounce(() => loadHistoryTable(1), 300);
+  byId('histQueryInput')?.addEventListener('input', debouncedHistorySearch);
+  ['histSessionSelect', 'histStatusSelect', 'histDirectionSelect', 'histDateFrom', 'histDateTo'].forEach((id) => {
+    byId(id)?.addEventListener('change', () => loadHistoryTable(1));
+  });
+
+  byId('btnResetHistoryFilter')?.addEventListener('click', () => {
+    byId('histQueryInput').value = '';
+    byId('histSessionSelect').value = '';
+    byId('histStatusSelect').value = '';
+    byId('histDirectionSelect').value = '';
+    byId('histDateFrom').value = '';
+    byId('histDateTo').value = '';
+    loadHistoryTable(1);
+  });
+
+  const executeRetry = async (logId) => {
+    try {
+      await apiFetch(`/api/messages/retry/${logId}`, { method: 'POST' });
+      showToast('Pesan dimasukkan kembali ke antrean', 'success');
+      await loadHistoryTable(state.historyPagination.page);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const executeCancelLog = async (logId) => {
+    openConfirmModal('Batalkan Pengiriman Terantre', `Batalkan pesan berstatus queued (#${logId})?`, async () => {
+      try {
+        await apiFetch(`/api/messages/logs/${encodeURIComponent(logId)}/cancel`, { method: 'POST' });
+        showToast(`Pesan #${logId} dibatalkan`, 'success');
+        await loadHistoryTable(state.historyPagination.page);
+        await loadQueueControls();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  };
+
+  byId('historyTableContainer')?.addEventListener('change', (e) => {
+    const selectAll = e.target.closest('#checkSelectAllHistoryFailed');
+    if (selectAll) {
+      const checked = selectAll.checked;
+      state.historyRows
+        .filter((r) => r.direction === 'outbound' && r.status === 'failed')
+        .forEach((r) => {
+          if (checked) state.historySelectedFailedIds.add(Number(r.id));
+          else state.historySelectedFailedIds.delete(Number(r.id));
+        });
+      document.querySelectorAll('.history-failed-check').forEach((cb) => {
+        cb.checked = checked;
+      });
+      syncHistoryFailedSelectionToolbar();
+      return;
+    }
+    const rowCb = e.target.closest('input[data-history-check]');
+    if (rowCb) {
+      const id = Number(rowCb.dataset.historyCheck);
+      if (rowCb.checked) state.historySelectedFailedIds.add(id);
+      else state.historySelectedFailedIds.delete(id);
+      syncHistoryFailedSelectionToolbar();
+    }
+  });
+
+  byId('btnBulkRetryHistory')?.addEventListener('click', async () => {
+    const logIds = Array.from(state.historySelectedFailedIds);
+    if (logIds.length === 0) return;
+    const btn = byId('btnBulkRetryHistory');
+    btn.disabled = true;
+    try {
+      const res = await apiFetch('/api/messages/retry-bulk', {
+        method: 'POST',
+        body: JSON.stringify({ logIds }),
+      });
+      const okCount = res.data?.queuedCount || 0;
+      const skipCount = res.data?.skippedCount || 0;
+      state.historySelectedFailedIds.clear();
+      showToast(
+        `${okCount} pesan gagal masuk kembali ke antrean${skipCount > 0 ? ` (${skipCount} dilewati)` : ''}`,
+        okCount > 0 ? 'success' : 'warn'
+      );
+      await loadHistoryTable(state.historyPagination.page);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      syncHistoryFailedSelectionToolbar();
+    }
+  });
+
+  byId('historyTableContainer')?.addEventListener('click', async (e) => {
+    const detailBtn = e.target.closest('button[data-detail-log]');
+    if (detailBtn) {
+      openMessageDetailModal(detailBtn.dataset.detailLog);
+      return;
+    }
+    const cancelBtn = e.target.closest('button[data-cancel-log]');
+    if (cancelBtn) {
+      await executeCancelLog(cancelBtn.dataset.cancelLog);
+      return;
+    }
+    const retryBtn = e.target.closest('button[data-retry-log]');
+    if (retryBtn) {
+      await executeRetry(retryBtn.dataset.retryLog);
+    }
+  });
+
+  byId('btnModalCancelMessage')?.addEventListener('click', async (e) => {
+    const logId = e.currentTarget.dataset.cancelLog;
+    if (!logId) return;
+    closeModal('messageDetailModal');
+    await executeCancelLog(logId);
+  });
+
+  byId('btnModalRetryMessage')?.addEventListener('click', async (e) => {
+    const logId = e.currentTarget.dataset.retryLog;
+    if (!logId) return;
+    closeModal('messageDetailModal');
+    await executeRetry(logId);
+  });
+
+  byId('btnExportCsv')?.addEventListener('click', () => {
+    const params = new URLSearchParams();
+    const qVal = byId('histQueryInput').value.trim();
+    const sVal = byId('histSessionSelect').value;
+    const stVal = byId('histStatusSelect').value;
+    const dirVal = byId('histDirectionSelect').value;
+    const dfVal = byId('histDateFrom').value;
+    const dtVal = byId('histDateTo').value;
+    if (qVal) params.set('q', qVal);
+    if (sVal) params.set('session_id', sVal);
+    if (stVal) params.set('status', stVal);
+    if (dirVal) params.set('direction', dirVal);
+    if (dfVal) params.set('dateFrom', dfVal);
+    if (dtVal) params.set('dateTo', dtVal);
+    downloadAuthorizedFile(`/api/messages/logs/export?${params.toString()}`, 'message-logs.csv');
+  });
+
+  byId('tabRiwayatMain')?.addEventListener('click', () => switchRiwayatSubtab('main'));
+  byId('tabRiwayatInbox')?.addEventListener('click', () => switchRiwayatSubtab('inbox'));
+
+  byId('btnInboxMobileBack')?.addEventListener('click', () => {
+    state.inboxMobileThreadOpen = false;
+    syncInboxMobilePane();
+  });
+
+  byId('inboxSessionSelect')?.addEventListener('change', () => {
+    state.inboxActiveConv = null;
+    state.inboxThread = [];
+    state.inboxThreadMeta = { hasMore: false, oldestId: null, loadingOlder: false };
+    state.inboxMobileThreadOpen = false;
+    syncInboxMobilePane();
+    setInboxReplyEnabled(false);
+    clearInboxMediaAttachment();
+    const peerHeader = byId('inboxActivePeerHeader');
+    if (peerHeader) peerHeader.textContent = 'Pilih salah satu percakapan untuk membuka riwayat obrolan.';
+    byId('inboxThreadContainer').innerHTML = '';
+    loadInboxConversations(1);
+  });
+
+  byId('btnRefreshInbox')?.addEventListener('click', () => loadInboxConversations(1));
+
+  const syncNotifyBtnLabel = () => {
+    const notifyBtn = byId('btnToggleInboxNotify');
+    if (!notifyBtn) return;
+    const on = Boolean(state.inboxNotifyEnabled);
+    notifyBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const iconName = on ? 'bell' : 'bell-off';
+    const labelText = on ? 'Notifikasi: Aktif' : 'Notifikasi: Mati';
+    const labelSpan = byId('inboxNotifyLabel');
+    if (labelSpan) {
+      labelSpan.textContent = labelText;
+      const svgOrI = notifyBtn.querySelector('i[data-lucide], svg[data-lucide]');
+      if (svgOrI) {
+        svgOrI.outerHTML = `<i data-lucide="${iconName}" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>`;
+        refreshIcons(true);
+      }
+    } else {
+      notifyBtn.innerHTML = `<i data-lucide="${iconName}" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span id="inboxNotifyLabel">${labelText}</span>`;
+      refreshIcons(true);
+    }
+    notifyBtn.classList.toggle('app-btn-primary', on);
+    notifyBtn.classList.toggle('app-btn-secondary', !on);
+  };
+  syncNotifyBtnLabel();
+
+  byId('btnToggleUnreadFilter')?.addEventListener('click', (e) => {
+    state.inboxFilter.unreadOnly = !Boolean(state.inboxFilter.unreadOnly);
+    const btn = e.currentTarget;
+    btn.setAttribute('aria-pressed', state.inboxFilter.unreadOnly ? 'true' : 'false');
+    btn.classList.toggle('app-btn-primary', state.inboxFilter.unreadOnly);
+    btn.classList.toggle('app-btn-secondary', !state.inboxFilter.unreadOnly);
+    loadInboxConversations(1);
+  });
+
+  byId('btnMarkAllInboxRead')?.addEventListener('click', async () => {
+    const sid = byId('inboxSessionSelect')?.value;
+    if (!sid) return showToast('Pilih akun terlebih dahulu', 'warn');
+    try {
+      await apiFetch('/api/messages/inbox/read', {
+        method: 'POST',
+        body: JSON.stringify({ session_id: sid, all: true }),
+      });
+      for (const k of Array.from(state.inboxUnreadMap.keys())) {
+        if (k.startsWith(`${sid}::`)) state.inboxUnreadMap.delete(k);
+      }
+      state.inboxSessionUnreadTotals?.set(sid, 0);
+      updateInboxUnreadBadge();
+      renderInboxConversations();
+      showToast(`Semua percakapan sesi ${sid} ditandai dibaca`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  byId('btnToggleInboxNotify')?.addEventListener('click', async () => {
+    const next = !Boolean(state.inboxNotifyEnabled);
+    if (next && typeof window.Notification === 'function' && window.Notification.permission === 'default') {
+      try {
+        await window.Notification.requestPermission();
+      } catch {}
+    }
+    state.inboxNotifyEnabled = next;
+    try {
+      localStorage.setItem('wa_gateway_inbox_notify', next ? 'true' : 'false');
+    } catch {}
+    syncNotifyBtnLabel();
+    showToast(next ? 'Notifikasi desktop pesan masuk diaktifkan' : 'Notifikasi desktop dimatikan', 'info');
+  });
+
+  const debouncedThreadSearch = debounce(() => renderInboxThread({ scrollMode: 'keep' }), 180);
+  byId('inboxThreadSearchInput')?.addEventListener('input', debouncedThreadSearch);
+  byId('btnCancelInboxQuote')?.addEventListener('click', clearInboxQuoteTarget);
+
+  byId('btnNewInboxChat')?.addEventListener('click', async () => {
+    const sid = byId('inboxSessionSelect')?.value;
+    if (!sid) return showToast('Pilih akun WhatsApp terlebih dahulu', 'warn');
+    let rawPeer = null;
+    if (window.Swal && typeof window.Swal.fire === 'function') {
+      const res = await window.Swal.fire({
+        title: 'Mulai Obrolan Baru',
+        input: 'text',
+        inputLabel: 'Nomor WhatsApp (mis. 62812... / 0812...) atau ID Grup (@g.us)',
+        inputPlaceholder: '6281234567890',
+        showCancelButton: true,
+        confirmButtonText: 'Buka Obrolan',
+        cancelButtonText: 'Batal',
+        customClass: {
+          popup: 'app-swal-popup',
+          title: 'app-swal-title',
+          htmlContainer: 'app-swal-text',
+          input: 'app-swal-input',
+          inputLabel: 'app-swal-input-label',
+          actions: 'app-swal-actions',
+          confirmButton: 'app-btn app-btn-primary text-xs',
+          cancelButton: 'app-btn app-btn-secondary text-xs',
+        },
+        buttonsStyling: false,
+      });
+      if (!res.isConfirmed) return;
+      rawPeer = String(res.value || '').trim();
+    } else {
+      const prompted = window.prompt('Masukkan nomor WhatsApp (62812...) atau ID Grup (@g.us):');
+      if (!prompted) return;
+      rawPeer = prompted.trim();
+    }
+    const peer = canonicalPeerKeyClient(rawPeer);
+    if (!peer || peer.length < 6) return showToast('Nomor tujuan tidak valid', 'warn');
+    if (!state.inboxConversations.some((c) => c.peer === peer)) {
+      state.inboxConversations.unshift({
+        peer,
+        session_id: sid,
+        name: peer,
+        lastDirection: 'outbound',
+        lastMessage: 'Obrolan baru dimulai',
+        messageCount: 0,
+        isOptedOut: false,
+      });
+    }
+    await openInboxThread(peer);
+    byId('inboxReplyInput')?.focus();
+  });
+
+  byId('inboxActivePeerHeader')?.addEventListener('click', async (e) => {
+    const optBtn = e.target.closest('#btnInboxToggleOptOut');
+    if (!optBtn || !state.inboxActiveConv) return;
+    const conv = state.inboxActiveConv;
+    if (!conv.session_id || !conv.peer || conv.peer.endsWith('@g.us')) return;
+    const nextOptOut = !Boolean(conv.isOptedOut);
+    optBtn.disabled = true;
+    try {
+      await apiFetch(`/api/sessions/${encodeURIComponent(conv.session_id)}/contacts`, {
+        method: 'POST',
+        body: JSON.stringify({
+          phone_number: conv.peer,
+          name: conv.name && conv.name !== conv.peer ? conv.name : undefined,
+          is_opted_out: nextOptOut,
+        }),
+      });
+      conv.isOptedOut = nextOptOut;
+      const listConv = state.inboxConversations.find((c) => c.peer === conv.peer);
+      if (listConv) listConv.isOptedOut = nextOptOut;
+      renderInboxPeerHeader(conv);
+      renderInboxConversations();
+      showToast(nextOptOut ? 'Kontak ditandai Opt-Out' : 'Kontak diaktifkan kembali (Opt-In)', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      optBtn.disabled = false;
+    }
+  });
+
+  const debouncedInboxSearch = debounce(() => loadInboxConversations(1), 280);
+  byId('inboxSearchInput')?.addEventListener('input', debouncedInboxSearch);
+
+  byId('inboxConversationsList')?.addEventListener('click', (e) => {
+    const loadMoreBtn = e.target.closest('#btnInboxLoadMoreConvs');
+    if (loadMoreBtn) {
+      if (state.inboxConvPagination.page < state.inboxConvPagination.totalPages) {
+        loadInboxConversations(state.inboxConvPagination.page + 1, { append: true });
+      }
+      return;
+    }
+    const btn = e.target.closest('button[data-inbox-peer]');
+    if (btn) openInboxThread(btn.dataset.inboxPeer);
+  });
+
+  byId('inboxThreadContainer')?.addEventListener('click', async (e) => {
+    const olderBtn = e.target.closest('#btnInboxLoadOlder');
+    if (olderBtn) {
+      loadOlderInboxMessages();
+      return;
+    }
+    const retryBtn = e.target.closest('button[data-retry-log]');
+    if (retryBtn) {
+      await executeRetry(retryBtn.dataset.retryLog);
+      if (state.inboxActiveConv) {
+        await refreshActiveInboxTail(state.inboxActiveConv.session_id, state.inboxActiveConv.peer);
+      }
+      return;
+    }
+    const previewPdfBtn = e.target.closest('button[data-preview-pdf]');
+    if (previewPdfBtn) {
+      openPdfPreviewTab(previewPdfBtn.dataset.previewPdf, previewPdfBtn.dataset.mediaIndex || '0');
+      return;
+    }
+    const quoteBtn = e.target.closest('button[data-quote-msg]');
+    if (quoteBtn) {
+      setInboxQuoteTarget(quoteBtn.dataset.quoteMsg, quoteBtn.dataset.quoteText || '');
+      return;
+    }
+    const reactBtn = e.target.closest('button[data-react-msg]');
+    if (reactBtn && state.inboxActiveConv) {
+      const waMessageId = reactBtn.dataset.reactMsg;
+      const conv = state.inboxActiveConv;
+      let emoji = '👍';
+      const swalRes = await fireInboxSwal({
+        title: 'Kirim Reaksi Emoji',
+        input: 'select',
+        inputOptions: {
+          '👍': '👍 Jempol',
+          '❤️': '❤️ Hati',
+          '🙏': '🙏 Terima kasih',
+          '😂': '😂 Tertawa',
+          '😢': '😢 Sedih',
+          '': 'Hapus Reaksi',
+        },
+        inputValue: '👍',
+      });
+      if (swalRes) {
+        if (!swalRes.isConfirmed) return;
+        emoji = String(swalRes.value ?? '');
+      }
+      try {
+        await apiFetch('/api/messages/react', {
+          method: 'POST',
+          body: JSON.stringify({ session_id: conv.session_id, waMessageId, emoji }),
+        });
+        showToast(emoji ? `Reaksi ${emoji} dikirim` : 'Reaksi dihapus', 'success');
+        await refreshActiveInboxTail(conv.session_id, conv.peer);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const editBtn = e.target.closest('button[data-edit-msg]');
+    if (editBtn && state.inboxActiveConv) {
+      const waMessageId = editBtn.dataset.editMsg;
+      const prevText = editBtn.dataset.editText || '';
+      const conv = state.inboxActiveConv;
+      let nextContent = null;
+      const swalRes = await fireInboxSwal({
+        title: 'Ubah Teks Pesan Terkirim',
+        input: 'textarea',
+        inputValue: prevText,
+        inputLabel: 'Catatan: WhatsApp hanya mengizinkan edit dalam jendela waktu singkat.',
+        confirmButtonText: 'Simpan Perubahan',
+      });
+      if (swalRes) {
+        if (!swalRes.isConfirmed) return;
+        nextContent = String(swalRes.value ?? '').trim();
+      } else {
+        const prompted = window.prompt('Isi teks baru:', prevText);
+        if (prompted === null) return;
+        nextContent = prompted.trim();
+      }
+      if (!nextContent) return showToast('Teks pesan baru tidak boleh kosong', 'warn');
+      try {
+        await apiFetch('/api/messages/edit', {
+          method: 'POST',
+          body: JSON.stringify({ session_id: conv.session_id, waMessageId, content: nextContent }),
+        });
+        showToast('Pesan berhasil diubah', 'success');
+        await refreshActiveInboxTail(conv.session_id, conv.peer);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const forwardBtn = e.target.closest('button[data-forward-msg]');
+    if (forwardBtn && state.inboxActiveConv) {
+      const waMessageId = forwardBtn.dataset.forwardMsg;
+      const conv = state.inboxActiveConv;
+      let targetTo = '';
+      const swalRes = await fireInboxSwal({
+        title: 'Teruskan Pesan WhatsApp',
+        input: 'text',
+        inputLabel: 'Masukkan nomor WA (08.../628...) atau ID Grup (@g.us) tujuan:',
+        inputPlaceholder: '6281234567890',
+        confirmButtonText: 'Teruskan',
+      });
+      if (swalRes) {
+        if (!swalRes.isConfirmed) return;
+        targetTo = String(swalRes.value ?? '').trim();
+      } else {
+        const prompted = window.prompt('Nomor / ID Grup tujuan:');
+        if (prompted === null) return;
+        targetTo = prompted.trim();
+      }
+      if (!targetTo) return showToast('Tujuan penerusan wajib diisi', 'warn');
+      try {
+        await apiFetch('/api/messages/forward', {
+          method: 'POST',
+          body: JSON.stringify({ session_id: conv.session_id, waMessageId, to: targetTo }),
+        });
+        showToast('Pesan diteruskan ke tujuan', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const revokeBtn = e.target.closest('button[data-revoke-msg]');
+    if (revokeBtn && state.inboxActiveConv) {
+      const waMessageId = revokeBtn.dataset.revokeMsg;
+      const conv = state.inboxActiveConv;
+      if (window.Swal && typeof window.Swal.fire === 'function') {
+        const res = await fireInboxSwal({
+          title: 'Tarik Pesan WhatsApp',
+          html: '<p class="mb-2">Pilih cakupan penghapusan pesan ini:</p><label class="min-h-[36px] inline-flex items-center gap-2 text-xs app-text-primary cursor-pointer"><input id="swalRevokeEveryone" type="checkbox" checked class="app-checkbox" /><span>Hapus untuk semua penerima (delete for everyone)</span></label>',
+          confirmButtonText: 'Hapus Pesan',
+          preConfirm: () => Boolean(document.getElementById('swalRevokeEveryone')?.checked),
+        });
+        if (!res || !res.isConfirmed) return;
+        try {
+          await apiFetch('/api/messages/revoke', {
+            method: 'POST',
+            body: JSON.stringify({ session_id: conv.session_id, waMessageId, everyone: Boolean(res.value) }),
+          });
+          showToast(res.value ? 'Pesan ditarik untuk semua penerima' : 'Pesan dihapus di sisi pengirim', 'success');
+          await refreshActiveInboxTail(conv.session_id, conv.peer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+        return;
+      }
+      openConfirmModal('Tarik Pesan WhatsApp', 'Pesan akan ditarik untuk semua penerima (delete for everyone).', async () => {
+        try {
+          await apiFetch('/api/messages/revoke', {
+            method: 'POST',
+            body: JSON.stringify({ session_id: conv.session_id, waMessageId, everyone: true }),
+          });
+          showToast('Pesan berhasil ditarik', 'success');
+          await refreshActiveInboxTail(conv.session_id, conv.peer);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      return;
+    }
+    const dlBtn = e.target.closest('button[data-download-media]');
+    if (dlBtn) {
+      const idx = dlBtn.dataset.mediaIndex || '0';
+      downloadAuthorizedFile(
+        `/api/messages/media/${encodeURIComponent(dlBtn.dataset.downloadMedia)}?index=${encodeURIComponent(idx)}`,
+        dlBtn.dataset.mediaFilename || 'lampiran'
+      );
+    }
+  });
+
+  byId('inboxThreadContainer')?.addEventListener('scroll', syncInboxScrollBottomBtn);
+
+  byId('btnInboxScrollBottom')?.addEventListener('click', () => {
+    const container = byId('inboxThreadContainer');
+    if (!container) return;
+    container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+    byId('btnInboxScrollBottom')?.classList.add('hidden');
+  });
+
+  byId('inboxTemplateSelect')?.addEventListener('change', (e) => {
+    const source = state.templateOptions.length > 0 ? state.templateOptions : state.templates;
+    const tpl = source.find((t) => String(t.id) === e.target.value);
+    if (tpl) {
+      const replyInput = byId('inboxReplyInput');
+      replyInput.value = tpl.body;
+      replyInput.focus();
+    }
+  });
+
+  byId('inboxReplyInput')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.isComposing) {
+      e.preventDefault();
+      byId('inboxReplyForm')?.requestSubmit();
+    }
+  });
+
+  byId('btnInboxAttachMedia')?.addEventListener('click', () => {
+    const inputEl = byId('inboxMediaFile');
+    if (inputEl && !inputEl.disabled) inputEl.click();
+  });
+
+  byId('inboxMediaFile')?.addEventListener('change', async (e) => {
+    const items = await readFilesIntoMediaSlot(e.target.files, 'inbox', { maxMb: 10, maxItems: 10 });
+    e.target.value = '';
+    if (!items || items.length === 0) {
+      clearInboxMediaAttachment();
+      return;
+    }
+    renderInboxMediaAttachmentUi();
+  });
+
+  byId('inboxMediaBadge')?.addEventListener('click', (e) => {
+    const rmBtn = e.target.closest('button[data-inbox-remove-media]');
+    if (!rmBtn) return;
+    const idx = Number(rmBtn.dataset.inboxRemoveMedia);
+    if (Array.isArray(state.uploadedMedia.inbox) && Number.isFinite(idx)) {
+      state.uploadedMedia.inbox.splice(idx, 1);
+      renderInboxMediaAttachmentUi();
+    }
+  });
+
+  byId('btnClearInboxMedia')?.addEventListener('click', clearInboxMediaAttachment);
+
+  byId('inboxReplyForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const conv = state.inboxActiveConv;
+    const replyInput = byId('inboxReplyInput');
+    const sendBtn = byId('btnInboxSend');
+    const tplSelect = byId('inboxTemplateSelect');
+    const msg = replyInput.value.trim();
+    const mediaList = Array.isArray(state.uploadedMedia.inbox) ? state.uploadedMedia.inbox : [];
+    if (!conv || (!msg && mediaList.length === 0)) return;
+
+    sendBtn.disabled = true;
+    try {
+      await apiFetch('/api/messages/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          session_id: conv.session_id,
+          to: conv.peer,
+          message: msg,
+          ...(tplSelect.value ? { template_id: Number(tplSelect.value) } : {}),
+          ...(state.inboxQuoteTarget?.waMessageId ? { quotedMessageId: state.inboxQuoteTarget.waMessageId } : {}),
+          compose: Boolean(msg),
+          ...(mediaList.length > 0
+            ? {
+                mediaBase64: mediaList[0].base64,
+                mimetype: mediaList[0].mimetype,
+                filename: mediaList[0].filename,
+                mediaItems: mediaList.map((f) => ({
+                  mediaBase64: f.base64,
+                  mimetype: f.mimetype,
+                  filename: f.filename,
+                })),
+                caption: msg,
+              }
+            : {}),
+        }),
+      });
+      replyInput.value = '';
+      tplSelect.value = '';
+      clearInboxQuoteTarget();
+      clearInboxMediaAttachment();
+      showToast('Balasan dimasukkan ke antrean', 'success');
+      await refreshActiveInboxTail(conv.session_id, conv.peer);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      sendBtn.disabled = false;
+    }
+  });
+}

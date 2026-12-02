@@ -369,6 +369,44 @@ function isWithinActiveWindow(startHHMM, endHHMM, now = new Date()) {
   return isWithinTimeRange(startHHMM, endHHMM, now, { equalMeansFullDay: true });
 }
 
+function isWithinActiveDays(activeDays, now = new Date()) {
+  if (!activeDays || (Array.isArray(activeDays) && activeDays.length === 0)) return true;
+  const rawList = Array.isArray(activeDays)
+    ? activeDays
+    : String(activeDays || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s !== '');
+  if (rawList.length === 0) return true;
+  const validDays = new Set(rawList.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6));
+  if (validDays.size === 0) return true;
+  const { dayIndex } = getJakartaParts(now);
+  return validDays.has(dayIndex);
+}
+
+function validateSafeRegexPattern(rawPattern) {
+  const pattern = String(rawPattern || '').trim();
+  if (!pattern) {
+    return { ok: false, error: 'Pola regex tidak boleh kosong' };
+  }
+  if (pattern.length > 256) {
+    return { ok: false, error: 'Pola regex maksimal 256 karakter' };
+  }
+  // Guard against common nested-quantifier ReDoS patterns.
+  if (
+    /\((?:[^()\\]|\\.)*[+*{](?:[^()\\]|\\.)*\)\s*[+*{]/.test(pattern) ||
+    /\\[1-9]/.test(pattern)
+  ) {
+    return { ok: false, error: 'Pola regex terlalu kompleks atau berisiko nested quantifier (ReDoS)' };
+  }
+  try {
+    const compiled = new RegExp(pattern, 'i');
+    return { ok: true, regex: compiled };
+  } catch (err) {
+    return { ok: false, error: `Pola regex tidak valid: ${err.message}` };
+  }
+}
+
 function getQuietHoursResumeDelayMs(startHHMM = '21:00', endHHMM = '07:00', now = new Date()) {
   if (!isWithinQuietHours(startHHMM, endHHMM, now)) return 0;
   const [eh, em] = String(endHHMM || '07:00').split(':').map((n) => Number(n));
@@ -396,5 +434,7 @@ module.exports = {
   computeNextRecurrence,
   isWithinQuietHours,
   isWithinActiveWindow,
+  isWithinActiveDays,
+  validateSafeRegexPattern,
   getQuietHoursResumeDelayMs,
 };

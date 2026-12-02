@@ -153,11 +153,16 @@ async function sendMessage(req, res) {
       sendAudioAsVoice,
       sendMediaAsDocument,
       sendMediaAsSticker,
+      sendMediaAsHd,
+      isViewOnce,
+      sendVideoAsGif,
+      groupMentions,
       respectQuietHours,
       bypassQuietHours,
       location,
       poll,
       contact,
+      event,
       idempotency_key,
     } = req.body || {};
 
@@ -215,6 +220,12 @@ async function sendMessage(req, res) {
       contact &&
       typeof contact === 'object' &&
       (String(contact.vcard || '').trim() || (String(contact.name || '').trim() && String(contact.phone || '').trim()));
+    const hasValidEvent =
+      event &&
+      typeof event === 'object' &&
+      String(event.name || '').trim() &&
+      event.startTime &&
+      !Number.isNaN(new Date(event.startTime).getTime());
 
     const mediaResolution = await mediaStore.resolveOutboundMediaItems(req.body, {
       validateUrlFn: (u) => WebhookService.validateResolvedUrl(u),
@@ -232,7 +243,7 @@ async function sendMessage(req, res) {
     const primaryMedia = mediaResolution.primary;
     const hasMedia = mediaItems.length > 0;
 
-    if (!contentText && !hasMedia && !templateRow && !hasValidLocation && !hasValidPoll && !hasValidContact) {
+    if (!contentText && !hasMedia && !templateRow && !hasValidLocation && !hasValidPoll && !hasValidContact && !hasValidEvent) {
       mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
       return res.status(400).json({
         success: false,
@@ -243,11 +254,18 @@ async function sendMessage(req, res) {
     const digits = !recipient.includes('@') ? normalizePhoneDigits(recipient) : recipient;
     const contactRow =
       digits && !digits.includes('@') ? db.getSessionContactByPhone(sessionId, digits) : null;
-    if (contactRow?.is_opted_out && db.parseStrictBoolean(req.body?.ignoreOptOut, false) !== true) {
+    const isBlockedOrOptedOut =
+      digits && !digits.includes('@') && typeof db.isNumberOptedOutOrBlocked === 'function'
+        ? db.isNumberOptedOutOrBlocked(sessionId, digits)
+        : Boolean(contactRow?.is_opted_out);
+    if ((contactRow?.is_opted_out || isBlockedOrOptedOut) && db.parseStrictBoolean(req.body?.ignoreOptOut, false) !== true) {
       mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
       return res.status(409).json({
         success: false,
-        error: 'Kontak tujuan sedang dalam status Opt-Out (Berhenti Berlangganan)',
+        error:
+          isBlockedOrOptedOut && !contactRow?.is_opted_out
+            ? 'Kontak tujuan masuk Global Blocklist / Opt-Out lintas sesi'
+            : 'Kontak tujuan sedang dalam status Opt-Out (Berhenti Berlangganan)',
       });
     }
 
@@ -289,7 +307,9 @@ async function sendMessage(req, res) {
           ? 'poll'
           : hasValidContact
             ? 'vcard'
-            : 'text';
+            : hasValidEvent
+              ? 'event'
+              : 'text';
     const mediaLabel =
       mediaItems.length > 1
         ? `[${mediaItems.length} Media: ${primaryMedia?.filename || primaryMedia?.url || 'lampiran'}]`
@@ -302,7 +322,9 @@ async function sendMessage(req, res) {
           ? `[Polling: ${poll.title}]`
           : hasValidContact
             ? `[Kontak: ${contact.name || contact.phone || 'vCard'}]`
-            : contentText;
+            : hasValidEvent
+              ? `[Acara: ${String(event.name).trim()}]`
+              : contentText;
 
     const quotaReserve = reserveQuotaOrError(session, [
       {
@@ -338,12 +360,17 @@ async function sendMessage(req, res) {
       ...(hasValidLocation ? { location } : {}),
       ...(hasValidPoll ? { poll } : {}),
       ...(hasValidContact ? { contact } : {}),
+      ...(hasValidEvent ? { event } : {}),
       ...(quotedMessageId ? { quotedMessageId } : {}),
       ...(Array.isArray(mentions) ? { mentions } : {}),
+      ...(Array.isArray(groupMentions) ? { groupMentions } : {}),
       ...(typeof sendSeen === 'boolean' ? { sendSeen } : {}),
       ...(sendAudioAsVoice === true ? { sendAudioAsVoice: true } : {}),
       ...(sendMediaAsDocument === true ? { sendMediaAsDocument: true } : {}),
       ...(sendMediaAsSticker === true ? { sendMediaAsSticker: true } : {}),
+      ...(sendMediaAsHd === true ? { sendMediaAsHd: true } : {}),
+      ...(isViewOnce === true ? { isViewOnce: true } : {}),
+      ...(sendVideoAsGif === true ? { sendVideoAsGif: true } : {}),
       simulateTyping,
       delayMs: delayParsed.value,
       respectQuietHours: db.parseStrictBoolean(respectQuietHours, false),
@@ -402,6 +429,15 @@ async function sendBulkMessages(req, res) {
       simulateTyping,
       respectQuietHours,
       bypassQuietHours,
+      sendAudioAsVoice,
+      sendMediaAsDocument,
+      sendMediaAsSticker,
+      sendMediaAsHd,
+      isViewOnce,
+      sendVideoAsGif,
+      location,
+      poll,
+      event,
     } = req.body || {};
 
     const delayParsed = parseOptionalDelayMs(delayMs);
@@ -497,6 +533,25 @@ async function sendBulkMessages(req, res) {
     const primaryMedia = mediaResolution.primary;
     const hasMedia = mediaItems.length > 0;
 
+    const bulkValidLocation =
+      location &&
+      typeof location === 'object' &&
+      Number.isFinite(Number(location.latitude)) &&
+      Number.isFinite(Number(location.longitude));
+    const bulkValidPoll =
+      poll &&
+      typeof poll === 'object' &&
+      String(poll.title || '').trim() &&
+      Array.isArray(poll.options) &&
+      poll.options.length >= 2;
+    const bulkValidEvent =
+      event &&
+      typeof event === 'object' &&
+      String(event.name || '').trim() &&
+      event.startTime &&
+      !Number.isNaN(new Date(event.startTime).getTime());
+    const hasRichObject = Boolean(bulkValidLocation || bulkValidPoll || bulkValidEvent);
+
     const candidatePhones = [];
     for (const item of resolvedList) {
       const rawTarget = typeof item === 'string' ? item.trim() : String(item?.to || '').trim();
@@ -506,6 +561,10 @@ async function sendBulkMessages(req, res) {
       }
     }
     const contactsByPhone = db.getSessionContactsMapByPhones(sessionId, candidatePhones);
+    const blockedPhonesSet =
+      typeof db.getBlockedPhonesSet === 'function'
+        ? db.getBlockedPhonesSet(sessionId, candidatePhones)
+        : new Set();
     const groupsByJid = new Map(db.listSessionGroups(sessionId).map((g) => [g.id, g]));
 
     const shouldCompose = compose !== false;
@@ -519,7 +578,7 @@ async function sendBulkMessages(req, res) {
 
       const normalizedDigits = !rawTarget.includes('@') ? normalizePhoneDigits(rawTarget) : rawTarget;
       const storedContact = !normalizedDigits.includes('@') ? contactsByPhone.get(normalizedDigits) : null;
-      if (storedContact?.is_opted_out) {
+      if (storedContact?.is_opted_out || (!normalizedDigits.includes('@') && blockedPhonesSet.has(normalizedDigits))) {
         skippedOptOut += 1;
         continue;
       }
@@ -529,7 +588,7 @@ async function sendBulkMessages(req, res) {
           ? baseBody
           : String(item?.message ?? baseBody).trim();
 
-      if (!rawTemplate && !hasMedia) continue;
+      if (!rawTemplate && !hasMedia && !hasRichObject) continue;
 
       const groupMeta = rawTarget.endsWith('@g.us') ? groupsByJid.get(rawTarget) : null;
       const rowVars =
@@ -591,16 +650,35 @@ async function sendBulkMessages(req, res) {
       mediaItems.length > 1
         ? `[${mediaItems.length} Media: ${primaryMedia?.filename || primaryMedia?.url || 'lampiran'}]`
         : `[Media: ${primaryMedia?.filename || primaryMedia?.url}]`;
+    const bulkRichPreview = hasMedia
+      ? null
+      : bulkValidLocation
+        ? `[Lokasi: ${location.name || `${location.latitude},${location.longitude}`}]`
+        : bulkValidPoll
+          ? `[Polling: ${poll.title}]`
+          : bulkValidEvent
+            ? `[Acara: ${String(event.name).trim()}]`
+            : null;
+    const bulkMsgType = hasMedia
+      ? 'media'
+      : bulkValidLocation
+        ? 'location'
+        : bulkValidPoll
+          ? 'poll'
+          : bulkValidEvent
+            ? 'event'
+            : 'text';
     const logEntries = pendingItems.map((it) => ({
       session_id: sessionId,
       direction: 'outbound',
       target_number: it.rawTarget,
-      message_type: hasMedia ? 'media' : 'text',
-      content: hasMedia ? it.effectiveCaption || mediaBulkLabel : it.bodyText,
+      message_type: bulkMsgType,
+      content: hasMedia ? it.effectiveCaption || mediaBulkLabel : bulkRichPreview || it.bodyText,
       media_url: primaryMedia?.url || null,
       media_mime: hasMedia ? primaryMedia?.mimetype || null : null,
       media_filename: hasMedia ? primaryMedia?.filename || null : null,
       media_items: mediaItems,
+      ...(bulkValidPoll ? { poll_options: poll.options } : {}),
       status: 'queued',
       triggered_by: req.auth.actor || null,
     }));
@@ -618,6 +696,15 @@ async function sendBulkMessages(req, res) {
       to: pendingItems[i].rawTarget,
       message: pendingItems[i].bodyText,
       ...buildQueueMediaFields(mediaItems, pendingItems[i].effectiveCaption),
+      ...(bulkValidLocation ? { location } : {}),
+      ...(bulkValidPoll ? { poll } : {}),
+      ...(bulkValidEvent ? { event } : {}),
+      ...(sendAudioAsVoice === true ? { sendAudioAsVoice: true } : {}),
+      ...(sendMediaAsDocument === true ? { sendMediaAsDocument: true } : {}),
+      ...(sendMediaAsSticker === true ? { sendMediaAsSticker: true } : {}),
+      ...(sendMediaAsHd === true ? { sendMediaAsHd: true } : {}),
+      ...(isViewOnce === true ? { isViewOnce: true } : {}),
+      ...(sendVideoAsGif === true ? { sendVideoAsGif: true } : {}),
       simulateTyping,
       respectQuietHours: Boolean(respectQuietHours),
       bypassQuietHours: Boolean(bypassQuietHours),
@@ -1119,6 +1206,10 @@ async function getConversations(req, res) {
       limit: req.query.limit ? Number(req.query.limit) : 50,
       actorKey: getActorKey(req.auth),
       unreadOnly: req.query.unreadOnly ?? req.query.unread ?? false,
+      assignedFilter: req.query.assigned || req.query.assignedFilter || 'all',
+      currentUserId: req.auth?.userId || null,
+      ticketStatus: req.query.ticketStatus ? String(req.query.ticketStatus).trim() : '',
+      archived: req.query.archived ? String(req.query.archived).trim() : 'exclude',
     });
     return res.json({
       success: true,
@@ -1193,9 +1284,11 @@ async function getConversationThread(req, res) {
       limit: req.query.limit ? Number(req.query.limit) : 60,
       beforeId: req.query.beforeId ? Number(req.query.beforeId) : null,
     });
+    const meta = db.getConversationMeta(sessionId, peer);
     return res.json({
       success: true,
       data: result.rows,
+      meta,
       pagination: {
         limit: result.limit,
         hasMore: result.hasMore,
@@ -1443,6 +1536,289 @@ async function checkNumbersRegistered(req, res) {
   }
 }
 
+async function getInboxAgents(req, res) {
+  try {
+    const sessionId = resolveSessionId(req);
+    if (!sessionId) {
+      return res.status(400).json({ success: false, error: 'session_id wajib dipilih' });
+    }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const agents = db.getAssignableUsersForSession(sessionId);
+    return res.json({ success: true, data: agents });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function getConversationMeta(req, res) {
+  try {
+    const sessionId = resolveSessionId(req);
+    const peer = String(req.params.peer || '').trim();
+    if (!sessionId || !peer) {
+      return res.status(400).json({ success: false, error: 'session_id dan peer wajib diisi' });
+    }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const meta = db.getConversationMeta(sessionId, peer);
+    const notes = db.listInternalNotes(sessionId, peer);
+    return res.json({ success: true, data: { meta, notes } });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function updateConversationMeta(req, res) {
+  try {
+    const sessionId = resolveSessionId(req);
+    const peer = String(req.params.peer || '').trim();
+    if (!sessionId || !peer) {
+      return res.status(400).json({ success: false, error: 'session_id dan peer wajib diisi' });
+    }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+
+    const patch = {};
+    if ('assigned_user_id' in (req.body || {})) {
+      const rawUid = req.body.assigned_user_id;
+      if (rawUid === null || rawUid === '' || rawUid === 0) {
+        patch.assigned_user_id = null;
+      } else {
+        const uid = Number(rawUid);
+        if (!Number.isInteger(uid) || uid <= 0) {
+          return res.status(400).json({ success: false, error: 'assigned_user_id tidak valid' });
+        }
+        const targetUser = db.getUserById(uid);
+        if (!targetUser || !targetUser.is_active) {
+          return res.status(404).json({ success: false, error: 'Operator tujuan tidak ditemukan atau nonaktif' });
+        }
+        patch.assigned_user_id = uid;
+      }
+    }
+
+    if (req.body?.claim === true) {
+      if (!req.auth?.userId) {
+        return res.status(400).json({ success: false, error: 'Klaim percakapan memerlukan akun operator login' });
+      }
+      patch.assigned_user_id = Number(req.auth.userId);
+    }
+
+    if (req.body?.ticket_status !== undefined) {
+      const st = String(req.body.ticket_status || '').trim().toLowerCase();
+      if (!['open', 'pending', 'resolved'].includes(st)) {
+        return res.status(400).json({ success: false, error: 'ticket_status harus open, pending, atau resolved' });
+      }
+      patch.ticket_status = st;
+    }
+
+    if (req.body?.is_archived !== undefined) {
+      patch.is_archived = db.parseStrictBoolean(req.body.is_archived, false) === true;
+    }
+    if (req.body?.is_muted !== undefined) {
+      patch.is_muted = db.parseStrictBoolean(req.body.is_muted, false) === true;
+    }
+
+    const meta = db.upsertConversationMeta(sessionId, peer, patch);
+    SessionManager._emit('inbox:meta_updated', meta);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'inbox.meta_update',
+      target: `${sessionId}:${meta.peer_key}`,
+      detail: `status=${meta.ticket_status}, assigned=${meta.assigned_user_id ?? 'none'}`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: meta });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function getConversationNotes(req, res) {
+  try {
+    const sessionId = resolveSessionId(req);
+    const peer = String(req.params.peer || '').trim();
+    if (!sessionId || !peer) {
+      return res.status(400).json({ success: false, error: 'session_id dan peer wajib diisi' });
+    }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const notes = db.listInternalNotes(sessionId, peer);
+    return res.json({ success: true, data: notes });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function addConversationNote(req, res) {
+  try {
+    const sessionId = resolveSessionId(req);
+    const peer = String(req.params.peer || '').trim();
+    const content = String(req.body?.content || req.body?.note || '').trim();
+    if (!sessionId || !peer || !content) {
+      return res.status(400).json({ success: false, error: 'session_id, peer, dan isi catatan wajib diisi' });
+    }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    if (content.length > 2000) {
+      return res.status(400).json({ success: false, error: 'Catatan internal maksimal 2000 karakter' });
+    }
+    const authorName =
+      req.auth?.fullName || req.auth?.username || req.auth?.actor || 'Operator';
+    const note = db.addInternalNote({
+      session_id: sessionId,
+      peer,
+      author_user_id: req.auth?.userId || null,
+      author_name: authorName,
+      content,
+    });
+    SessionManager._emit('inbox:note_added', note);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'inbox.note_add',
+      target: `${sessionId}:${note.peer_key}`,
+      detail: content.slice(0, 80),
+      ip_address: req.ip || null,
+    });
+    return res.status(201).json({ success: true, data: note });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteConversationNote(req, res) {
+  try {
+    const noteId = Number(req.params.noteId);
+    if (!Number.isInteger(noteId) || noteId <= 0) {
+      return res.status(400).json({ success: false, error: 'noteId tidak valid' });
+    }
+    const existing = db.getInternalNoteById(noteId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Catatan internal tidak ditemukan' });
+    }
+    const deny = assertLogSessionAccess(req.auth, existing.session_id);
+    if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
+
+    const deleted = db.deleteInternalNote(noteId, existing.session_id);
+    if (deleted) {
+      SessionManager._emit('inbox:note_deleted', {
+        id: noteId,
+        session_id: existing.session_id,
+        peer_key: existing.peer_key,
+      });
+    }
+    return res.json({ success: true, data: { deleted } });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function starMessage(req, res) {
+  try {
+    const explicitSessionId = resolveSessionId(req);
+    const logId = req.body?.logId ? Number(req.body.logId) : null;
+    const waMessageId = String(req.body?.waMessageId || req.body?.wa_message_id || '').trim() || null;
+    const starred =
+      req.body?.starred !== undefined
+        ? db.parseStrictBoolean(req.body.starred, true) === true
+        : true;
+
+    let targetLog = null;
+    if (logId && Number.isInteger(logId) && logId > 0) {
+      targetLog = db.getMessageLogById(logId);
+    } else if (waMessageId) {
+      targetLog = db.getMessageLogByWaId(waMessageId);
+    }
+    if (!targetLog) {
+      return res.status(404).json({ success: false, error: 'Log pesan tidak ditemukan' });
+    }
+    const sessionId = explicitSessionId || targetLog.session_id;
+    if (String(targetLog.session_id) !== String(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Pesan tidak ditemukan pada sesi ini' });
+    }
+    const deny = assertLogSessionAccess(req.auth, sessionId);
+    if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
+
+    const result = await SessionManager.starMessage(sessionId, {
+      logId: targetLog.id,
+      waMessageId: targetLog.wa_message_id || waMessageId,
+      starred,
+    });
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function archiveConversation(req, res) {
+  try {
+    const sessionId = resolveSessionId(req);
+    const peer = String(req.params.peer || '').trim();
+    if (!sessionId || !peer) {
+      return res.status(400).json({ success: false, error: 'session_id dan peer wajib diisi' });
+    }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const isArchived =
+      req.body?.archived !== undefined
+        ? db.parseStrictBoolean(req.body.archived, true) === true
+        : true;
+    const waResult = await SessionManager.setChatArchive(sessionId, peer, isArchived);
+    const meta = db.upsertConversationMeta(sessionId, peer, { is_archived: isArchived });
+    SessionManager._emit('inbox:meta_updated', meta);
+    return res.json({ success: true, data: { meta, waSynced: waResult.waSynced } });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function muteConversation(req, res) {
+  try {
+    const sessionId = resolveSessionId(req);
+    const peer = String(req.params.peer || '').trim();
+    if (!sessionId || !peer) {
+      return res.status(400).json({ success: false, error: 'session_id dan peer wajib diisi' });
+    }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const isMuted =
+      req.body?.muted !== undefined ? db.parseStrictBoolean(req.body.muted, true) === true : true;
+    const durationSeconds = req.body?.durationSeconds ? Number(req.body.durationSeconds) : 8 * 3600;
+    const waResult = await SessionManager.setChatMute(sessionId, peer, isMuted, durationSeconds);
+    const meta = db.upsertConversationMeta(sessionId, peer, { is_muted: isMuted });
+    SessionManager._emit('inbox:meta_updated', meta);
+    return res.json({ success: true, data: { meta, waSynced: waResult.waSynced } });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function getAnalytics(req, res) {
+  try {
+    let sessionId = req.query.session_id ? String(req.query.session_id).trim() : null;
+    let sessionIds = null;
+    if (req.auth.type === 'apikey' && req.auth.sessionId) {
+      sessionId = req.auth.sessionId;
+    } else if (sessionId) {
+      const deny = assertLogSessionAccess(req.auth, sessionId);
+      if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
+    } else if (req.auth.userId && !isAdminOrMaster(req.auth)) {
+      sessionIds = db.getUserSessionIds(req.auth.userId);
+    }
+    const days = req.query.days ? Number(req.query.days) : 7;
+    const data = db.getMessageAnalytics({ sessionId, sessionIds, days });
+    return res.json({ success: true, data });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 module.exports = {
   sendMessage,
   sendBulkMessages,
@@ -1466,4 +1842,14 @@ module.exports = {
   forwardMessage,
   getMessageMedia,
   checkNumbersRegistered,
+  getInboxAgents,
+  getConversationMeta,
+  updateConversationMeta,
+  getConversationNotes,
+  addConversationNote,
+  deleteConversationNote,
+  starMessage,
+  archiveConversation,
+  muteConversation,
+  getAnalytics,
 };

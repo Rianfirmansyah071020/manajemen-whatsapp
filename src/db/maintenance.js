@@ -2,7 +2,7 @@
 
 const core = require('./core');
 const fs = require('fs');
-const { pruneOldMediaFiles } = require('../utils/mediaStore');
+const { pruneOldMediaFiles, enforceMediaDiskLimit } = require('../utils/mediaStore');
 const { pruneOldLogFiles } = require('../utils/logger');
 
 const {
@@ -32,6 +32,7 @@ function createWebhookLog({
   success = false,
   attempt = 1,
   error_message = null,
+  status_reason = null,
   payload_json = null,
 }) {
   if (!core.state.dbInstance) return null;
@@ -45,10 +46,10 @@ function createWebhookLog({
   const info = core.state.dbInstance
     .prepare(
       `INSERT INTO webhook_logs (
-         session_id, event, target_url, http_status, response_snippet, success, attempt, error_message, payload_json
+         session_id, event, target_url, http_status, response_snippet, success, attempt, error_message, status_reason, payload_json
        )
        VALUES (
-         @session_id, @event, @target_url, @http_status, @response_snippet, @success, @attempt, @error_message, @payload_json
+         @session_id, @event, @target_url, @http_status, @response_snippet, @success, @attempt, @error_message, @status_reason, @payload_json
        )`
     )
     .run({
@@ -60,6 +61,7 @@ function createWebhookLog({
       success: success ? 1 : 0,
       attempt,
       error_message,
+      status_reason: status_reason || null,
       payload_json: storedPayload,
     });
   return core.state.dbInstance.prepare('SELECT * FROM webhook_logs WHERE id = ?').get(info.lastInsertRowid);
@@ -415,10 +417,16 @@ function pruneOldLogs(days = 90) {
   const mediaFilesDeleted = pruneOldMediaFiles(safeDays, protectedRefs, {
     orphanGraceMs: 24 * 60 * 60 * 1000,
   });
+  const maxMediaDiskMb = Number(getGatewaySetting('max_media_disk_mb', '0')) || 0;
+  const quotaRes =
+    maxMediaDiskMb > 0
+      ? enforceMediaDiskLimit(maxMediaDiskMb, protectedRefs)
+      : { removed: 0, freedBytes: 0, remainingBytes: 0 };
   const logFilesDeleted = pruneOldLogFiles(safeDays);
   return {
     ...result,
-    mediaFilesDeleted,
+    mediaFilesDeleted: mediaFilesDeleted + quotaRes.removed,
+    mediaQuotaFilesDeleted: quotaRes.removed,
     logFilesDeleted,
   };
 }

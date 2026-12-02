@@ -16,6 +16,7 @@ import { bindAuthEvents, bootstrapAuthAndLoad, registerPostAuthCallback, resetAu
 import {
   addLiveLog,
   bindSessionEvents,
+  loadDashboardAnalytics,
   loadDbLogs,
   loadHealthMetrics,
   loadSessions,
@@ -54,6 +55,9 @@ import {
 import {
   bindHistoryEvents,
   clearActiveInboxSession,
+  handleInboxMetaUpdatedEvent,
+  handleInboxNoteEvent,
+  handleInboxPresenceEvent,
   handleLiveMessageForInbox,
   handlePollVoteEvent,
   loadHistoryTable,
@@ -125,6 +129,10 @@ function wireModuleBridges() {
   });
 
   registerPolicyUiRenderer(renderRegistrationPolicyUi);
+
+  registerViewLoader('dasbor', () => {
+    loadDashboardAnalytics();
+  });
 
   registerViewLoader('kirim', () => {
     syncBulkTargetModeUi();
@@ -205,6 +213,9 @@ function wireModuleBridges() {
     scheduleHistoryRefresh,
     handleLiveMessageForInbox,
     handlePollVoteEvent,
+    handleInboxPresenceEvent,
+    handleInboxMetaUpdatedEvent,
+    handleInboxNoteEvent,
     clearActiveInboxSession,
     loadInboxUnreadSummary,
     onAuthExpired: (msg) => onResetAuth(msg, '/login'),

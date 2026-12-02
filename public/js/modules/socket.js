@@ -190,5 +190,25 @@ export function connectSocket() {
     handlers.handlePollVoteEvent?.(payload);
   });
 
+  socket.on('inbox:presence', (payload) => {
+    if (!payload) return;
+    handlers.handleInboxPresenceEvent?.(payload);
+  });
+
+  socket.on('inbox:meta_updated', (payload) => {
+    if (!payload) return;
+    handlers.handleInboxMetaUpdatedEvent?.(payload);
+  });
+
+  socket.on('inbox:note_added', (payload) => {
+    if (!payload) return;
+    handlers.handleInboxNoteEvent?.('added', payload);
+  });
+
+  socket.on('inbox:note_deleted', (payload) => {
+    if (!payload) return;
+    handlers.handleInboxNoteEvent?.('deleted', payload);
+  });
+
   state.socket = socket;
 }

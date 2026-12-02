@@ -174,6 +174,63 @@ function createApp(options = {}) {
       queueMode: QueueService.getMode(),
       timestamp: new Date().toISOString(),
     });
+
+    const canAccessSocketSession = (sid) => {
+      if (!sid) return false;
+      if (canJoinMasterRoom) return true;
+      if (auth?.sessionId) return String(auth.sessionId) === String(sid);
+      if (auth?.userId) return Boolean(db.getUserSessionPermission(auth.userId, sid));
+      return false;
+    };
+
+    const emitPresenceState = (sid, peer, state, typing = false) => {
+      if (!sid || !peer) return;
+      const actorKey = auth?.userId ? `user:${auth.userId}` : auth?.actor || socket.id;
+      io.to('master')
+        .to(`session:${sid}`)
+        .emit('inbox:presence', {
+          session_id: String(sid),
+          peer: String(peer),
+          userId: auth?.userId ? Number(auth.userId) : null,
+          actorKey,
+          username: auth?.username || null,
+          fullName: auth?.fullName || auth?.username || 'Operator',
+          state,
+          typing: Boolean(typing),
+          ts: Date.now(),
+        });
+    };
+
+    socket.on('inbox:viewing', (payload = {}) => {
+      const nextSid = String(payload?.session_id || '').trim();
+      const nextPeer = String(payload?.peer || '').trim();
+      const active = payload?.active !== false;
+      const prev = socket.data.viewingInbox;
+      if (prev && (prev.session_id !== nextSid || prev.peer !== nextPeer || !active)) {
+        emitPresenceState(prev.session_id, prev.peer, 'left', false);
+        socket.data.viewingInbox = null;
+      }
+      if (active && nextSid && nextPeer && canAccessSocketSession(nextSid)) {
+        socket.data.viewingInbox = { session_id: nextSid, peer: nextPeer };
+        emitPresenceState(nextSid, nextPeer, 'viewing', Boolean(payload?.typing));
+      }
+    });
+
+    socket.on('inbox:typing', (payload = {}) => {
+      const sid = String(payload?.session_id || '').trim();
+      const peer = String(payload?.peer || '').trim();
+      if (!sid || !peer || !canAccessSocketSession(sid)) return;
+      socket.data.viewingInbox = { session_id: sid, peer };
+      emitPresenceState(sid, peer, payload?.typing ? 'typing' : 'viewing', Boolean(payload?.typing));
+    });
+
+    socket.on('disconnect', () => {
+      const prev = socket.data.viewingInbox;
+      if (prev) {
+        emitPresenceState(prev.session_id, prev.peer, 'left', false);
+        socket.data.viewingInbox = null;
+      }
+    });
   });
 
   const sanitizeSocketPayload = (payload) => {
@@ -430,6 +487,7 @@ function createApp(options = {}) {
   });
 
   app.get('/api/docs/openapi.json', systemController.getOpenApiSpec);
+  app.get('/api/docs/postman.json', systemController.getPostmanCollection);
 
   app.use('/api/auth', authRoutes);
   app.use('/api/users', userRoutes);

@@ -103,7 +103,25 @@ function isAllowedMediaMime(rawMime) {
   return false;
 }
 
-function verifyMagicBytes(buf, mime) {
+function resolveStrictMagicEnabled(strictOverride = null) {
+  if (strictOverride !== null && strictOverride !== undefined) {
+    return Boolean(strictOverride);
+  }
+  const rawEnv = String(process.env.STRICT_MEDIA_MAGIC || '').trim().toLowerCase();
+  if (rawEnv === 'true') return true;
+  if (rawEnv === 'false') return false;
+  try {
+    const core = require('../db/core');
+    if (core && typeof core.isDbOpen === 'function' && core.isDbOpen()) {
+      return core.getGatewaySetting('strict_media_magic', 'false') === 'true';
+    }
+  } catch {
+    // Ignore during standalone utility unit usage
+  }
+  return process.env.NODE_ENV === 'production';
+}
+
+function verifyMagicBytes(buf, mime, strictOverride = null) {
   if (!Buffer.isBuffer(buf) || buf.length === 0) return false;
   // Always reject executable binaries (Windows PE, ELF, Mach-O) masquerading under any allowed MIME.
   if (
@@ -127,7 +145,7 @@ function verifyMagicBytes(buf, mime) {
       return false;
     }
   }
-  if (String(process.env.STRICT_MEDIA_MAGIC || '').toLowerCase() !== 'true') {
+  if (!resolveStrictMagicEnabled(strictOverride)) {
     return true;
   }
   if (mime === 'image/png') {
@@ -209,7 +227,7 @@ function decodeValidatedBase64(base64, safeMime, options = {}) {
   if (!isAllowedMediaMime(safeMime)) {
     return { ok: false, error: `Tipe MIME "${safeMime}" tidak diizinkan untuk keamanan` };
   }
-  if (options.skipMagicCheck !== true && !verifyMagicBytes(buf, safeMime)) {
+  if (options.skipMagicCheck !== true && !verifyMagicBytes(buf, safeMime, options.strictMagic)) {
     return { ok: false, error: `Konten biner file tidak sesuai dengan tipe "${safeMime}"` };
   }
   return { ok: true, buf };
@@ -589,6 +607,124 @@ async function resolveOutboundMediaItems(body = {}, options = {}) {
   };
 }
 
+function getDirectoryDiskUsage(dirPath) {
+  const result = { totalBytes: 0, fileCount: 0 };
+  if (!dirPath) return result;
+  const resolved = path.resolve(dirPath);
+  if (!fs.existsSync(resolved)) return result;
+  const stack = [resolved];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(cur, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      } else if (entry.isFile()) {
+        try {
+          const stat = fs.statSync(fullPath);
+          result.totalBytes += stat.size || 0;
+          result.fileCount += 1;
+        } catch {
+          // Ignore deleted/inaccessible file
+        }
+      }
+    }
+  }
+  return result;
+}
+
+function getGatewayDiskMetrics() {
+  const mediaStat = getDirectoryDiskUsage(getMediaBaseDir());
+  const authDir = process.env.WWEBJS_AUTH_PATH || path.join(process.cwd(), '.wwebjs_auth');
+  const cacheDir = process.env.WWEBJS_CACHE_PATH || path.join(process.cwd(), '.wwebjs_cache');
+  const logDir = process.env.FILE_LOG_DIR || path.join(process.cwd(), 'logs');
+  const authStat = getDirectoryDiskUsage(authDir);
+  const cacheStat = getDirectoryDiskUsage(cacheDir);
+  const logStat = getDirectoryDiskUsage(logDir);
+  return {
+    mediaBytes: mediaStat.totalBytes,
+    mediaFileCount: mediaStat.fileCount,
+    authBytes: authStat.totalBytes,
+    cacheBytes: cacheStat.totalBytes,
+    logBytes: logStat.totalBytes,
+    totalNonDbBytes:
+      mediaStat.totalBytes + authStat.totalBytes + cacheStat.totalBytes + logStat.totalBytes,
+  };
+}
+
+function enforceMediaDiskLimit(maxMb = 0, protectedRefs = new Set(), options = {}) {
+  const safeMaxMb = Number(maxMb) || 0;
+  const baseDir = getMediaBaseDir();
+  if (safeMaxMb <= 0 || !fs.existsSync(baseDir)) {
+    return { removed: 0, freedBytes: 0, remainingBytes: 0 };
+  }
+  const limitBytes = Math.floor(safeMaxMb * 1024 * 1024);
+  const protectedSet = protectedRefs instanceof Set ? protectedRefs : new Set(protectedRefs || []);
+  const orphanGraceMs = Number.isFinite(Number(options.orphanGraceMs))
+    ? Math.max(1000, Number(options.orphanGraceMs))
+    : 5 * 60 * 1000;
+  const now = Date.now();
+  const candidates = [];
+  let totalBytes = 0;
+
+  for (const sub of ['outbound', 'inbound']) {
+    const dir = path.join(baseDir, sub);
+    if (!fs.existsSync(dir)) continue;
+    for (const name of fs.readdirSync(dir)) {
+      const fullPath = path.join(dir, name);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (!stat.isFile()) continue;
+        totalBytes += stat.size;
+        candidates.push({
+          fullPath,
+          mediaRef: `local://${sub}/${name}`,
+          size: stat.size,
+          mtimeMs: stat.mtimeMs,
+          isProtected: protectedSet.has(`local://${sub}/${name}`),
+        });
+      } catch {
+        // Ignore race condition
+      }
+    }
+  }
+
+  if (totalBytes <= limitBytes) {
+    return { removed: 0, freedBytes: 0, remainingBytes: totalBytes };
+  }
+
+  // Delete unreferenced oldest files first, then fall back to oldest referenced files past grace window.
+  candidates.sort((a, b) => {
+    if (a.isProtected !== b.isProtected) return a.isProtected ? 1 : -1;
+    return a.mtimeMs - b.mtimeMs;
+  });
+
+  let removed = 0;
+  let freedBytes = 0;
+  for (const item of candidates) {
+    if (totalBytes <= limitBytes) break;
+    if (item.isProtected && now - item.mtimeMs < orphanGraceMs && !options.allowDeleteProtected) {
+      continue;
+    }
+    try {
+      fs.unlinkSync(item.fullPath);
+      totalBytes = Math.max(0, totalBytes - item.size);
+      removed += 1;
+      freedBytes += item.size;
+    } catch {
+      // Ignore unlink race
+    }
+  }
+
+  return { removed, freedBytes, remainingBytes: totalBytes };
+}
+
 module.exports = {
   getMediaBaseDir,
   sanitizeMimeType,
@@ -604,4 +740,7 @@ module.exports = {
   deleteLocalMediaFiles,
   pruneOldMediaFiles,
   resolveOutboundMediaItems,
+  getDirectoryDiskUsage,
+  getGatewayDiskMetrics,
+  enforceMediaDiskLimit,
 };

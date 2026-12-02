@@ -226,15 +226,33 @@ export function renderTokenChipBars() {
   renderSingleTokenChipBar('campTokensChipBar', 'data-insert-camp-token', byId('campSessionSelect')?.value || '');
 }
 
-export async function loadMessageTokenOptions() {
+let inflightTokenOptionsPromise = null;
+
+export async function loadMessageTokenOptions({ force = false } = {}) {
+  if (!force && inflightTokenOptionsPromise) {
+    return inflightTokenOptionsPromise;
+  }
+  const run = (async () => {
+    try {
+      const res = await apiFetch('/api/message-tokens?page=1&limit=200', {
+        cacheTtlMs: 2500,
+        skipCache: Boolean(force),
+      });
+      state.messageTokenOptions = res.data || [];
+      renderTokenChipBars();
+      if (byId('singleMessageBody')?.value?.trim()) {
+        byId('singleMessageBody').dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    } catch {}
+  })();
+  inflightTokenOptionsPromise = run;
   try {
-    const res = await apiFetch('/api/message-tokens?page=1&limit=200', { cacheTtlMs: 2500 });
-    state.messageTokenOptions = res.data || [];
-    renderTokenChipBars();
-    if (byId('singleMessageBody')?.value?.trim()) {
-      byId('singleMessageBody').dispatchEvent(new Event('input', { bubbles: true }));
+    return await run;
+  } finally {
+    if (inflightTokenOptionsPromise === run) {
+      inflightTokenOptionsPromise = null;
     }
-  } catch {}
+  }
 }
 
 function canEditMessageToken(token) {
@@ -527,7 +545,14 @@ export function resetAutoReplyForm() {
   byId('arActiveStartInput').value = '';
   byId('arActiveEndInput').value = '';
   byId('arCooldownInput').value = '60';
+  if (byId('arPriorityInput')) byId('arPriorityInput').value = '100';
+  document.querySelectorAll('input[name="arActiveDay"]').forEach((cb) => {
+    cb.checked = false;
+  });
   if (byId('arIsActiveCheck')) byId('arIsActiveCheck').checked = true;
+  if (byId('arReplyQuoteCheck')) byId('arReplyQuoteCheck').checked = true;
+  if (byId('arAllowGroupsCheck')) byId('arAllowGroupsCheck').checked = false;
+  if (byId('arIsFallbackCheck')) byId('arIsFallbackCheck').checked = false;
   byId('arSessionSelect').disabled = false;
 }
 
@@ -553,7 +578,15 @@ export function startEditAutoReply(ruleId) {
   byId('arActiveStartInput').value = rule.active_start || '';
   byId('arActiveEndInput').value = rule.active_end || '';
   byId('arCooldownInput').value = String(rule.cooldown_seconds ?? 0);
+  if (byId('arPriorityInput')) byId('arPriorityInput').value = String(rule.priority ?? 100);
+  const daysSet = new Set(Array.isArray(rule.active_days_list) ? rule.active_days_list.map(String) : []);
+  document.querySelectorAll('input[name="arActiveDay"]').forEach((cb) => {
+    cb.checked = daysSet.has(String(cb.value));
+  });
   if (byId('arIsActiveCheck')) byId('arIsActiveCheck').checked = Boolean(rule.is_active);
+  if (byId('arReplyQuoteCheck')) byId('arReplyQuoteCheck').checked = rule.reply_as_quote !== false;
+  if (byId('arAllowGroupsCheck')) byId('arAllowGroupsCheck').checked = Boolean(rule.allow_groups);
+  if (byId('arIsFallbackCheck')) byId('arIsFallbackCheck').checked = Boolean(rule.is_fallback);
   byId('autoReplyForm')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -575,8 +608,16 @@ export function renderAutoReplies() {
   container.innerHTML = state.autoReplies
     .map((r) => {
       const metaBadges = [];
+      metaBadges.push(`Prioritas ${Number(r.priority ?? 100)}`);
+      metaBadges.push(`Hit ${Number(r.hit_count || 0)}x`);
+      if (r.is_fallback) metaBadges.push('Fallback');
+      if (r.allow_groups) metaBadges.push('Izinkan Grup');
       if (r.active_start && r.active_end) {
         metaBadges.push(`Aktif ${escapeHtml(r.active_start)}-${escapeHtml(r.active_end)} WIB`);
+      }
+      if (Array.isArray(r.active_days_list) && r.active_days_list.length > 0) {
+        const dayNames = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+        metaBadges.push(`Hari: ${r.active_days_list.map((d) => dayNames[d] || d).join(',')}`);
       }
       if (Number(r.cooldown_seconds || 0) > 0) {
         metaBadges.push(`Cooldown ${Number(r.cooldown_seconds)} dtk`);
@@ -808,7 +849,7 @@ export function bindAutomationEvents() {
         showToast('Kata kunci ditambahkan', 'success');
       }
       resetTokenForm();
-      await Promise.all([loadMessageTokens(1), loadMessageTokenOptions()]);
+      await Promise.all([loadMessageTokens(1), loadMessageTokenOptions({ force: true })]);
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -828,7 +869,7 @@ export function bindAutomationEvents() {
             added > 0 ? `${added} kata kunci bawaan dipulihkan` : 'Seluruh kata kunci bawaan sudah tersedia',
             'success'
           );
-          await Promise.all([loadMessageTokens(1), loadMessageTokenOptions()]);
+          await Promise.all([loadMessageTokens(1), loadMessageTokenOptions({ force: true })]);
         } catch (err) {
           showToast(err.message, 'error');
         }
@@ -853,7 +894,7 @@ export function bindAutomationEvents() {
             if (byId('tokenFormId')?.value === String(tokenId)) resetTokenForm();
             await Promise.all([
               loadMessageTokens(state.tokensPagination.page),
-              loadMessageTokenOptions(),
+              loadMessageTokenOptions({ force: true }),
             ]);
           } catch (err) {
             showToast(err.message, 'error');
@@ -1053,6 +1094,11 @@ function resetTemplateFormFields() {
       active_start: byId('arActiveStartInput').value.trim() || null,
       active_end: byId('arActiveEndInput').value.trim() || null,
       cooldown_seconds: Number(byId('arCooldownInput').value || 0),
+      priority: Number(byId('arPriorityInput')?.value || 100),
+      active_days: Array.from(document.querySelectorAll('input[name="arActiveDay"]:checked')).map((cb) => Number(cb.value)),
+      reply_as_quote: byId('arReplyQuoteCheck') ? Boolean(byId('arReplyQuoteCheck').checked) : true,
+      allow_groups: byId('arAllowGroupsCheck') ? Boolean(byId('arAllowGroupsCheck').checked) : false,
+      is_fallback: byId('arIsFallbackCheck') ? Boolean(byId('arIsFallbackCheck').checked) : false,
       is_active: byId('arIsActiveCheck') ? Boolean(byId('arIsActiveCheck').checked) : true,
     };
     const btn = byId('btnAutoReplySubmit');

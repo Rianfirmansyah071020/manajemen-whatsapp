@@ -5,12 +5,14 @@ const core = require('./core');
 const {
   getDb,
   isDbOpen,
+  isFts5Available,
   invalidateGatewaySummaryStatsCache,
   invalidateMessageTokenCache,
   parseStrictBoolean,
   normalizeSqliteDateStr,
   buildPaginationMeta,
   escapeLikePattern,
+  buildFts5MatchExpr,
   parseJsonSafe,
   getWibTodayUtcBounds,
   canonicalPeerKey,
@@ -324,10 +326,17 @@ function listSessionContacts(sessionId, { q, tagId, optedOut, page = 1, limit = 
     params.opted_out = optedOut === true || optedOut === 'true' || optedOut === '1' ? 1 : 0;
   }
   if (q && String(q).trim()) {
-    clauses.push(
-      "(c.phone_number LIKE @q ESCAPE '\\' OR c.name LIKE @q ESCAPE '\\' OR c.notes LIKE @q ESCAPE '\\' OR c.custom_fields_json LIKE @q ESCAPE '\\')"
-    );
-    params.q = `%${escapeLikePattern(String(q).trim())}%`;
+    const cleanQ = String(q).trim();
+    const ftsExpr = isFts5Available() ? buildFts5MatchExpr(cleanQ) : null;
+    if (ftsExpr) {
+      clauses.push('c.id IN (SELECT rowid FROM session_contacts_fts WHERE session_contacts_fts MATCH @qFts)');
+      params.qFts = ftsExpr;
+    } else {
+      clauses.push(
+        "(c.phone_number LIKE @q ESCAPE '\\' OR c.name LIKE @q ESCAPE '\\' OR c.notes LIKE @q ESCAPE '\\' OR c.custom_fields_json LIKE @q ESCAPE '\\')"
+      );
+      params.q = `%${escapeLikePattern(cleanQ)}%`;
+    }
   }
 
   const whereSql = `WHERE ${clauses.join(' AND ')}`;
@@ -544,6 +553,15 @@ function getActiveContactsForCampaign(sessionId, { tagId = null, contactIds = []
       .prepare('SELECT * FROM session_contacts WHERE session_id = ? AND is_opted_out = 0 ORDER BY id ASC')
       .all(sessionId);
   }
+  if (rows.length > 0) {
+    const blocked = getBlockedPhonesSet(
+      sessionId,
+      rows.map((r) => r.phone_number)
+    );
+    if (blocked.size > 0) {
+      rows = rows.filter((r) => !blocked.has(normalizeBlocklistPhone(r.phone_number)));
+    }
+  }
   return rows.map((r) => hydrateContact(r, []));
 }
 
@@ -635,10 +653,17 @@ function buildContactsExportFilter(sessionId, { q, tagId, optedOut } = {}) {
     params.opted_out = optedOut === true || optedOut === 'true' || optedOut === '1' ? 1 : 0;
   }
   if (q && String(q).trim()) {
-    clauses.push(
-      "(c.phone_number LIKE @q ESCAPE '\\' OR c.name LIKE @q ESCAPE '\\' OR c.notes LIKE @q ESCAPE '\\' OR c.custom_fields_json LIKE @q ESCAPE '\\')"
-    );
-    params.q = `%${escapeLikePattern(String(q).trim())}%`;
+    const cleanQ = String(q).trim();
+    const ftsExpr = isFts5Available() ? buildFts5MatchExpr(cleanQ) : null;
+    if (ftsExpr) {
+      clauses.push('c.id IN (SELECT rowid FROM session_contacts_fts WHERE session_contacts_fts MATCH @qFts)');
+      params.qFts = ftsExpr;
+    } else {
+      clauses.push(
+        "(c.phone_number LIKE @q ESCAPE '\\' OR c.name LIKE @q ESCAPE '\\' OR c.notes LIKE @q ESCAPE '\\' OR c.custom_fields_json LIKE @q ESCAPE '\\')"
+      );
+      params.q = `%${escapeLikePattern(cleanQ)}%`;
+    }
   }
   return { joinSql, whereSql: `WHERE ${clauses.join(' AND ')}`, params };
 }
@@ -709,6 +734,306 @@ function prepareContactsCsvExport(sessionId, { q, tagId, optedOut, maxRows = 500
 }
 
 
+function normalizeBlocklistPhone(rawPhone) {
+  const key = canonicalPeerKey(rawPhone);
+  return key && !key.endsWith('@g.us') ? key : '';
+}
+
+
+function isGlobalBlocklisted(rawPhone) {
+  const clean = normalizeBlocklistPhone(rawPhone);
+  if (!clean || !isDbOpen()) return false;
+  const db = getDb();
+  return Boolean(db.prepare('SELECT 1 FROM global_blocklist WHERE phone_number = ?').get(clean));
+}
+
+
+function getGlobalBlocklistedSet(phoneNumbers = []) {
+  const set = new Set();
+  if (!Array.isArray(phoneNumbers) || phoneNumbers.length === 0 || !isDbOpen()) return set;
+  const normalized = Array.from(new Set(phoneNumbers.map(normalizeBlocklistPhone).filter(Boolean)));
+  if (normalized.length === 0) return set;
+  const db = getDb();
+  for (let i = 0; i < normalized.length; i += 400) {
+    const chunk = normalized.slice(i, i + 400);
+    const ph = chunk.map(() => '?').join(', ');
+    const rows = db
+      .prepare(`SELECT phone_number FROM global_blocklist WHERE phone_number IN (${ph})`)
+      .all(...chunk);
+    for (const r of rows) {
+      set.add(r.phone_number);
+    }
+  }
+  return set;
+}
+
+
+function getBlockedPhonesSet(sessionId, phoneNumbers = []) {
+  const blocked = new Set();
+  if (!Array.isArray(phoneNumbers) || phoneNumbers.length === 0 || !isDbOpen()) return blocked;
+  const normalized = Array.from(new Set(phoneNumbers.map(normalizeBlocklistPhone).filter(Boolean)));
+  if (normalized.length === 0) return blocked;
+  const db = getDb();
+  const globalOptOutEnabled = getGatewaySetting('global_optout_enabled', 'false') === 'true';
+
+  for (let i = 0; i < normalized.length; i += 400) {
+    const chunk = normalized.slice(i, i + 400);
+    const ph = chunk.map(() => '?').join(', ');
+
+    const gbRows = db
+      .prepare(`SELECT phone_number FROM global_blocklist WHERE phone_number IN (${ph})`)
+      .all(...chunk);
+    for (const r of gbRows) blocked.add(r.phone_number);
+
+    if (globalOptOutEnabled) {
+      const optRows = db
+        .prepare(`SELECT DISTINCT phone_number FROM session_contacts WHERE is_opted_out = 1 AND phone_number IN (${ph})`)
+        .all(...chunk);
+      for (const r of optRows) blocked.add(r.phone_number);
+    } else if (sessionId) {
+      const optRows = db
+        .prepare(
+          `SELECT phone_number FROM session_contacts WHERE session_id = ? AND is_opted_out = 1 AND phone_number IN (${ph})`
+        )
+        .all(sessionId, ...chunk);
+      for (const r of optRows) blocked.add(r.phone_number);
+    }
+  }
+  return blocked;
+}
+
+
+function isNumberOptedOutOrBlocked(sessionId, phoneNumber) {
+  const clean = normalizeBlocklistPhone(phoneNumber);
+  if (!clean || !isDbOpen()) return false;
+  return getBlockedPhonesSet(sessionId, [clean]).has(clean);
+}
+
+
+function addGlobalBlocklist({ phone_number, reason = null, source = 'manual', created_by_user_id = null } = {}) {
+  const clean = normalizeBlocklistPhone(phone_number);
+  if (!clean) return null;
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO global_blocklist (phone_number, reason, source, created_by_user_id)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(phone_number) DO UPDATE SET
+       reason = COALESCE(excluded.reason, global_blocklist.reason),
+       source = excluded.source`
+  ).run(
+    clean,
+    reason ? String(reason).trim().slice(0, 250) : null,
+    String(source || 'manual').trim().slice(0, 40),
+    created_by_user_id ? Number(created_by_user_id) : null
+  );
+  return db.prepare('SELECT * FROM global_blocklist WHERE phone_number = ?').get(clean) || null;
+}
+
+
+function removeGlobalBlocklist(phoneOrId) {
+  const db = getDb();
+  const str = String(phoneOrId || '').trim();
+  if (!str) return false;
+  if (/^\d+$/.test(str) && Number(str) < 1_000_000) {
+    const byId = db.prepare('DELETE FROM global_blocklist WHERE id = ?').run(Number(str));
+    if (byId.changes > 0) return true;
+  }
+  const clean = normalizeBlocklistPhone(str);
+  if (!clean) return false;
+  return db.prepare('DELETE FROM global_blocklist WHERE phone_number = ?').run(clean).changes > 0;
+}
+
+
+function listGlobalBlocklist({ q = '', page = 1, limit = 50 } = {}) {
+  const db = getDb();
+  const cleanQ = String(q || '').trim();
+  const params = {};
+  let whereSql = '';
+  if (cleanQ) {
+    whereSql = "WHERE (phone_number LIKE @q ESCAPE '\\' OR COALESCE(reason, '') LIKE @q ESCAPE '\\')";
+    params.q = `%${escapeLikePattern(cleanQ)}%`;
+  }
+  const total = db.prepare(`SELECT COUNT(*) AS cnt FROM global_blocklist ${whereSql}`).get(params).cnt;
+  const pg = buildPaginationMeta(total, page, limit, 200);
+  const rows = db
+    .prepare(
+      `SELECT gb.*, u.username AS created_by_username
+       FROM global_blocklist gb
+       LEFT JOIN users u ON u.id = gb.created_by_user_id
+       ${whereSql}
+       ORDER BY gb.id DESC LIMIT @limit OFFSET @offset`
+    )
+    .all({ ...params, limit: pg.limit, offset: pg.offset });
+  return { rows, total: pg.total, page: pg.page, limit: pg.limit, totalPages: pg.totalPages };
+}
+
+
+function findDuplicateContacts(sessionId) {
+  const db = getDb();
+  const rawRows = db
+    .prepare('SELECT * FROM session_contacts WHERE session_id = ? ORDER BY id ASC')
+    .all(sessionId);
+  const tagMap = getTagsMapForContactIds(rawRows.map((r) => r.id));
+  const contacts = rawRows.map((r) => hydrateContact(r, tagMap.get(r.id) || []));
+
+  const byCanonicalPhone = new Map();
+  const byName = new Map();
+
+  for (const c of contacts) {
+    const cPhone = canonicalPeerKey(c.phone_number);
+    if (cPhone) {
+      if (!byCanonicalPhone.has(cPhone)) byCanonicalPhone.set(cPhone, []);
+      byCanonicalPhone.get(cPhone).push(c);
+    }
+    const normName = String(c.name || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+    if (normName && normName.length >= 2) {
+      if (!byName.has(normName)) byName.set(normName, []);
+      byName.get(normName).push(c);
+    }
+  }
+
+  const groups = [];
+  const seenKeySet = new Set();
+
+  for (const [phoneKey, items] of byCanonicalPhone.entries()) {
+    if (items.length > 1) {
+      const signature = items
+        .map((x) => x.id)
+        .sort((a, b) => a - b)
+        .join(',');
+      seenKeySet.add(signature);
+      groups.push({
+        matchType: 'phone',
+        matchKey: phoneKey,
+        contacts: items,
+      });
+    }
+  }
+
+  for (const [nameKey, items] of byName.entries()) {
+    if (items.length > 1) {
+      const signature = items
+        .map((x) => x.id)
+        .sort((a, b) => a - b)
+        .join(',');
+      if (!seenKeySet.has(signature)) {
+        seenKeySet.add(signature);
+        groups.push({
+          matchType: 'name',
+          matchKey: items[0].name,
+          contacts: items,
+        });
+      }
+    }
+  }
+
+  return groups;
+}
+
+
+function mergeContacts(sessionId, { primaryId, duplicateIds = [] } = {}) {
+  const db = getDb();
+  const primaryNum = Number(primaryId);
+  if (!Number.isInteger(primaryNum) || primaryNum <= 0) {
+    throw new Error('primaryId tidak valid');
+  }
+  const cleanDupIds = Array.from(
+    new Set(
+      (Array.isArray(duplicateIds) ? duplicateIds : [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isInteger(id) && id > 0 && id !== primaryNum)
+    )
+  );
+  if (cleanDupIds.length === 0) {
+    throw new Error('Pilih minimal 1 kontak duplikat untuk digabung');
+  }
+
+  const tx = db.transaction(() => {
+    const primary = getSessionContactById(primaryNum);
+    if (!primary || primary.session_id !== sessionId) {
+      throw new Error('Kontak utama tidak ditemukan di sesi ini');
+    }
+
+    const dups = cleanDupIds
+      .map((id) => getSessionContactById(id))
+      .filter((c) => c && c.session_id === sessionId);
+    if (dups.length === 0) {
+      throw new Error('Kontak duplikat tidak ditemukan di sesi ini');
+    }
+
+    let mergedName = String(primary.name || '').trim();
+    const noteParts = [];
+    if (primary.notes && String(primary.notes).trim()) {
+      noteParts.push(String(primary.notes).trim());
+    }
+    const mergedCf = { ...(primary.custom_fields || {}) };
+    let optedOut = Boolean(primary.is_opted_out);
+    let latestMsgAt = primary.last_messaged_at || null;
+    const tagIdSet = new Set((primary.tags || []).map((t) => Number(t.id)));
+
+    for (const dup of dups) {
+      if (!mergedName && dup.name && String(dup.name).trim()) {
+        mergedName = String(dup.name).trim();
+      }
+      if (dup.notes && String(dup.notes).trim()) {
+        const trimmed = String(dup.notes).trim();
+        if (!noteParts.includes(trimmed)) noteParts.push(trimmed);
+      }
+      if (dup.custom_fields && typeof dup.custom_fields === 'object') {
+        for (const [k, v] of Object.entries(dup.custom_fields)) {
+          if (mergedCf[k] === undefined || mergedCf[k] === null || mergedCf[k] === '') {
+            mergedCf[k] = v;
+          }
+        }
+      }
+      if (dup.is_opted_out) optedOut = true;
+      if (dup.last_messaged_at && (!latestMsgAt || dup.last_messaged_at > latestMsgAt)) {
+        latestMsgAt = dup.last_messaged_at;
+      }
+      for (const t of dup.tags || []) {
+        tagIdSet.add(Number(t.id));
+      }
+    }
+
+    db.prepare(
+      `UPDATE session_contacts
+       SET name = ?, notes = ?, custom_fields_json = ?, is_opted_out = ?, last_messaged_at = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(
+      mergedName,
+      noteParts.length > 0 ? noteParts.join('\n') : null,
+      JSON.stringify(mergedCf),
+      optedOut ? 1 : 0,
+      latestMsgAt,
+      primary.id
+    );
+
+    const insertTagStmt = db.prepare(
+      'INSERT OR IGNORE INTO session_contact_tag_map (contact_id, tag_id) VALUES (?, ?)'
+    );
+    for (const tid of tagIdSet) {
+      insertTagStmt.run(primary.id, tid);
+    }
+
+    const delPh = dups.map(() => '?').join(', ');
+    db.prepare(`DELETE FROM session_contacts WHERE session_id = ? AND id IN (${delPh})`).run(
+      sessionId,
+      ...dups.map((d) => d.id)
+    );
+
+    return {
+      contact: getSessionContactById(primary.id),
+      mergedCount: dups.length,
+    };
+  });
+
+  return tx();
+}
+
+
 module.exports = {
   getTagsMapForContactIds,
   createContactTag,
@@ -732,4 +1057,14 @@ module.exports = {
   bulkActionSessionContacts,
   listAllContactsForExport,
   prepareContactsCsvExport,
+  normalizeBlocklistPhone,
+  isGlobalBlocklisted,
+  getGlobalBlocklistedSet,
+  getBlockedPhonesSet,
+  isNumberOptedOutOrBlocked,
+  addGlobalBlocklist,
+  removeGlobalBlocklist,
+  listGlobalBlocklist,
+  findDuplicateContacts,
+  mergeContacts,
 };

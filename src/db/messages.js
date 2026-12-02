@@ -5,12 +5,14 @@ const core = require('./core');
 const {
   getDb,
   isDbOpen,
+  isFts5Available,
   invalidateGatewaySummaryStatsCache,
   invalidateMessageTokenCache,
   parseStrictBoolean,
   normalizeSqliteDateStr,
   buildPaginationMeta,
   escapeLikePattern,
+  buildFts5MatchExpr,
   parseJsonSafe,
   getWibTodayUtcBounds,
   canonicalPeerKey,
@@ -20,20 +22,35 @@ const {
   getGatewaySetting,
 } = core;
 
+function normalizePollOptionsList(rawOptions = []) {
+  if (!Array.isArray(rawOptions)) return [];
+  return rawOptions
+    .map((opt) => {
+      if (typeof opt === 'string') return opt.trim();
+      if (opt && typeof opt === 'object') {
+        return String(opt.name ?? opt.title ?? opt.text ?? '').trim();
+      }
+      return String(opt ?? '').trim();
+    })
+    .filter(Boolean);
+}
+
+
 function hydrateMessageLog(row) {
   if (!row) return null;
   const media_items = hydrateMediaItems(row, 'media_url', 'media_mime', 'media_filename');
   const reactions = parseJsonSafe(row.reactions_json || '[]', []);
   const media_ids = parseJsonSafe(row.media_ids_json || '[]', []);
-  const poll_options = parseJsonSafe(row.poll_options_json || '[]', []);
+  const poll_options = normalizePollOptionsList(parseJsonSafe(row.poll_options_json || '[]', []));
   return {
     ...row,
     media_items,
     media_count: media_items.length,
     reactions: Array.isArray(reactions) ? reactions : [],
     media_ids: Array.isArray(media_ids) ? media_ids : [],
-    poll_options: Array.isArray(poll_options) ? poll_options : [],
+    poll_options,
     is_revoked: Boolean(row.is_revoked),
+    is_starred: Boolean(row.is_starred),
   };
 }
 
@@ -61,7 +78,7 @@ function createMessageLog({
   const db = getDb();
   const peer_key = canonicalPeerKey(target_number);
   const cleanItems = Array.isArray(media_items) ? media_items : [];
-  const cleanPollOptions = Array.isArray(poll_options) ? poll_options : [];
+  const cleanPollOptions = normalizePollOptionsList(poll_options);
   const stmt = db.prepare(`
     INSERT INTO message_logs (
       session_id, direction, target_number, peer_key, sender_jid,
@@ -127,7 +144,7 @@ function createMessageLogsBulk(entries = []) {
     for (const e of entries) {
       const targetNum = String(e.target_number || '');
       const cleanItems = Array.isArray(e.media_items) ? e.media_items : [];
-      const cleanPollOptions = Array.isArray(e.poll_options) ? e.poll_options : [];
+      const cleanPollOptions = normalizePollOptionsList(e.poll_options);
       const rowData = {
         session_id: e.session_id,
         direction: e.direction || 'outbound',
@@ -512,10 +529,17 @@ function buildMessageLogFilterClause({
     params.direction = direction;
   }
   if (q && String(q).trim()) {
-    clauses.push(
-      "(target_number LIKE @q ESCAPE '\\' OR peer_key LIKE @q ESCAPE '\\' OR content LIKE @q ESCAPE '\\' OR session_id LIKE @q ESCAPE '\\')"
-    );
-    params.q = `%${escapeLikePattern(String(q).trim())}%`;
+    const cleanQ = String(q).trim();
+    const ftsExpr = isFts5Available() ? buildFts5MatchExpr(cleanQ) : null;
+    if (ftsExpr) {
+      clauses.push('id IN (SELECT rowid FROM message_logs_fts WHERE message_logs_fts MATCH @qFts)');
+      params.qFts = ftsExpr;
+    } else {
+      clauses.push(
+        "(target_number LIKE @q ESCAPE '\\' OR peer_key LIKE @q ESCAPE '\\' OR content LIKE @q ESCAPE '\\' OR session_id LIKE @q ESCAPE '\\')"
+      );
+      params.q = `%${escapeLikePattern(cleanQ)}%`;
+    }
   }
   if (dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(String(dateFrom).trim())) {
     const startMs = Date.parse(`${String(dateFrom).trim()}T00:00:00.000+07:00`);
@@ -751,12 +775,25 @@ function reserveDailyQuotaAndInsertLogs({ sessionId, dailyLimit = 0, requestedCo
 
 function querySessionConversations(
   sessionId,
-  { q = '', page = 1, limit = 50, actorKey = null, unreadOnly = false } = {}
+  {
+    q = '',
+    page = 1,
+    limit = 50,
+    actorKey = null,
+    unreadOnly = false,
+    assignedFilter = 'all',
+    currentUserId = null,
+    ticketStatus = '',
+    archived = 'exclude',
+  } = {}
 ) {
   const db = getDb();
   const cleanQ = String(q || '').trim().toLowerCase();
   const cleanActor = actorKey ? String(actorKey).trim() : '';
   const onlyUnread = parseStrictBoolean(unreadOnly, false) === true;
+  const cleanAssigned = String(assignedFilter || 'all').trim().toLowerCase();
+  const cleanTicketStatus = String(ticketStatus || '').trim().toLowerCase();
+  const cleanArchived = String(archived || 'exclude').trim().toLowerCase();
   const params = {
     session_id: sessionId,
     q: cleanQ,
@@ -791,13 +828,23 @@ function querySessionConversations(
           CASE WHEN agg.peer_key LIKE '%@g.us' THEN g.name ELSE c.name END,
           ''
         ) AS name,
-        COALESCE(c.is_opted_out, 0) AS isOptedOut
+        COALESCE(c.is_opted_out, 0) AS isOptedOut,
+        cm.assigned_user_id AS assignedUserId,
+        COALESCE(au.username, '') AS assignedUsername,
+        COALESCE(au.full_name, '') AS assignedFullName,
+        COALESCE(cm.ticket_status, 'open') AS ticketStatus,
+        COALESCE(cm.is_archived, 0) AS isArchived,
+        COALESCE(cm.is_muted, 0) AS isMuted
       FROM conv_agg agg
       JOIN message_logs m ON m.id = agg.max_id
       LEFT JOIN session_contacts c
         ON c.session_id = @session_id AND c.phone_number = agg.peer_key AND agg.peer_key NOT LIKE '%@g.us'
       LEFT JOIN session_groups g
         ON g.session_id = @session_id AND g.group_jid = agg.peer_key AND agg.peer_key LIKE '%@g.us'
+      LEFT JOIN inbox_conversations_meta cm
+        ON cm.session_id = @session_id AND cm.peer_key = agg.peer_key
+      LEFT JOIN users au
+        ON au.id = cm.assigned_user_id
       ${unreadFilterJoin}
       ${onlyUnread && cleanActor ? `WHERE EXISTS (
         SELECT 1 FROM message_logs um
@@ -808,9 +855,37 @@ function querySessionConversations(
       )` : ''}
     )
   `;
-  const searchWhere = cleanQ
-    ? "WHERE (LOWER(peer) LIKE @qLike ESCAPE '\\' OR LOWER(name) LIKE @qLike ESCAPE '\\' OR LOWER(lastMessage) LIKE @qLike ESCAPE '\\')"
-    : '';
+
+  const outerClauses = [];
+  if (cleanQ) {
+    outerClauses.push(
+      "(LOWER(peer) LIKE @qLike ESCAPE '\\' OR LOWER(name) LIKE @qLike ESCAPE '\\' OR LOWER(lastMessage) LIKE @qLike ESCAPE '\\')"
+    );
+  }
+  if (cleanArchived === 'only') {
+    outerClauses.push('isArchived = 1');
+  } else if (cleanArchived !== 'all') {
+    outerClauses.push('isArchived = 0');
+  }
+  if (['open', 'pending', 'resolved'].includes(cleanTicketStatus)) {
+    outerClauses.push('ticketStatus = @ticketStatus');
+    params.ticketStatus = cleanTicketStatus;
+  }
+  if (cleanAssigned === 'me') {
+    if (currentUserId && Number.isInteger(Number(currentUserId))) {
+      outerClauses.push('assignedUserId = @currentUserId');
+      params.currentUserId = Number(currentUserId);
+    } else {
+      outerClauses.push('1 = 0');
+    }
+  } else if (cleanAssigned === 'unassigned') {
+    outerClauses.push('assignedUserId IS NULL');
+  } else if (/^\d+$/.test(cleanAssigned)) {
+    outerClauses.push('assignedUserId = @assignedUserIdFilter');
+    params.assignedUserIdFilter = Number(cleanAssigned);
+  }
+
+  const searchWhere = outerClauses.length > 0 ? `WHERE ${outerClauses.join(' AND ')}` : '';
 
   const total = db
     .prepare(`${baseCte} SELECT COUNT(*) AS cnt FROM conv_enriched ${searchWhere}`)
@@ -834,13 +909,15 @@ function querySessionConversations(
     .prepare(
       `${baseCte},
        paged_conv AS (
-         SELECT peer, isGroup, name, isOptedOut, lastMessage, lastDirection, lastStatus, lastAt, messageCount, max_id
+         SELECT peer, isGroup, name, isOptedOut, lastMessage, lastDirection, lastStatus, lastAt, messageCount, max_id,
+                assignedUserId, assignedUsername, assignedFullName, ticketStatus, isArchived, isMuted
          FROM conv_enriched
          ${searchWhere}
          ORDER BY max_id DESC
          LIMIT @limit OFFSET @offset
        )
        SELECT p.peer, p.isGroup, p.name, p.isOptedOut, p.lastMessage, p.lastDirection, p.lastStatus, p.lastAt, p.messageCount, p.max_id,
+              p.assignedUserId, p.assignedUsername, p.assignedFullName, p.ticketStatus, p.isArchived, p.isMuted,
               ${unreadSelectCols}
        FROM paged_conv p
        ${unreadJoinPostLimit}
@@ -860,6 +937,12 @@ function querySessionConversations(
       maxId: Number(r.max_id || 0),
       unreadCount: Number(r.unreadCount || 0),
       lastReadLogId: Number(r.lastReadLogId || 0),
+      assignedUserId: r.assignedUserId ? Number(r.assignedUserId) : null,
+      assignedUsername: r.assignedUsername || null,
+      assignedFullName: r.assignedFullName || null,
+      ticketStatus: r.ticketStatus || 'open',
+      isArchived: Boolean(r.isArchived),
+      isMuted: Boolean(r.isMuted),
     }));
 
   return { rows, total: pg.total, page: pg.page, limit: pg.limit, totalPages: pg.totalPages };
@@ -955,6 +1038,168 @@ function listSessionConversations(sessionId, { q = '', limit = 50 } = {}) {
 }
 
 
+function upsertPollVote({
+  session_id,
+  parent_wa_message_id,
+  voter_jid,
+  selected_options = [],
+  interacted_at_ts = null,
+} = {}) {
+  if (!session_id || !parent_wa_message_id || !voter_jid || !isDbOpen()) return null;
+  const db = getDb();
+  const cleanOptions = Array.isArray(selected_options)
+    ? selected_options
+        .map((opt) => {
+          if (opt && typeof opt === 'object') {
+            const name = opt.name !== undefined && opt.name !== null ? String(opt.name).trim() : '';
+            const localId = opt.localId !== undefined ? Number(opt.localId) : undefined;
+            return Number.isFinite(localId) ? { name, localId } : { name };
+          }
+          return { name: String(opt ?? '').trim() };
+        })
+        .filter((opt) => opt.name !== '' || opt.localId !== undefined)
+    : [];
+  const tsNum =
+    interacted_at_ts !== null && interacted_at_ts !== undefined && Number.isFinite(Number(interacted_at_ts))
+      ? Math.floor(Number(interacted_at_ts))
+      : null;
+
+  const existing = db
+    .prepare(
+      'SELECT id, interacted_at_ts FROM poll_votes WHERE session_id = ? AND parent_wa_message_id = ? AND voter_jid = ?'
+    )
+    .get(String(session_id), String(parent_wa_message_id), String(voter_jid));
+  if (
+    existing &&
+    tsNum !== null &&
+    existing.interacted_at_ts !== null &&
+    Number(existing.interacted_at_ts) > tsNum
+  ) {
+    return existing;
+  }
+
+  db.prepare(
+    `INSERT INTO poll_votes (
+       session_id, parent_wa_message_id, voter_jid, selected_options_json, interacted_at_ts, updated_at
+     )
+     VALUES (?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(session_id, parent_wa_message_id, voter_jid) DO UPDATE SET
+       selected_options_json = excluded.selected_options_json,
+       interacted_at_ts = COALESCE(excluded.interacted_at_ts, poll_votes.interacted_at_ts),
+       updated_at = datetime('now')`
+  ).run(
+    String(session_id),
+    String(parent_wa_message_id),
+    String(voter_jid),
+    JSON.stringify(cleanOptions),
+    tsNum
+  );
+  return db
+    .prepare(
+      'SELECT * FROM poll_votes WHERE session_id = ? AND parent_wa_message_id = ? AND voter_jid = ?'
+    )
+    .get(String(session_id), String(parent_wa_message_id), String(voter_jid));
+}
+
+
+function getPollVotesMapForMessages(sessionId, pollRows = []) {
+  const out = new Map();
+  if (!sessionId || !Array.isArray(pollRows) || pollRows.length === 0 || !isDbOpen()) return out;
+  const waIds = Array.from(
+    new Set(pollRows.map((r) => String(r?.wa_message_id || '').trim()).filter(Boolean))
+  );
+  if (waIds.length === 0) return out;
+
+  const db = getDb();
+  const optionsByWaId = new Map();
+  for (const r of pollRows) {
+    if (r?.wa_message_id) {
+      optionsByWaId.set(String(r.wa_message_id), Array.isArray(r.poll_options) ? r.poll_options : []);
+    }
+  }
+
+  const votesByWaId = new Map();
+  for (let i = 0; i < waIds.length; i += 200) {
+    const chunk = waIds.slice(i, i + 200);
+    const ph = chunk.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT parent_wa_message_id, voter_jid, selected_options_json, interacted_at_ts, updated_at
+         FROM poll_votes
+         WHERE session_id = ? AND parent_wa_message_id IN (${ph})
+         ORDER BY id ASC`
+      )
+      .all(String(sessionId), ...chunk);
+    for (const row of rows) {
+      const pid = String(row.parent_wa_message_id);
+      if (!votesByWaId.has(pid)) votesByWaId.set(pid, []);
+      votesByWaId.get(pid).push(row);
+    }
+  }
+
+  for (const waId of waIds) {
+    const pollOptions = optionsByWaId.get(waId) || [];
+    const voteRows = votesByWaId.get(waId) || [];
+    const countsByOption = {};
+    for (const optName of pollOptions) {
+      countsByOption[optName] = 0;
+    }
+
+    let totalVoters = 0;
+    let totalVotes = 0;
+    const voters = [];
+
+    for (const vr of voteRows) {
+      const selected = parseJsonSafe(vr.selected_options_json || '[]', []);
+      const cleanSelectedNames = [];
+      if (Array.isArray(selected)) {
+        for (const item of selected) {
+          let label = '';
+          if (typeof item === 'string') {
+            label = item.trim();
+          } else if (item && typeof item === 'object') {
+            label = String(item.name || '').trim();
+            if (!label && item.localId !== undefined && pollOptions[Number(item.localId)]) {
+              label = pollOptions[Number(item.localId)];
+            }
+          }
+          if (label) {
+            cleanSelectedNames.push(label);
+            countsByOption[label] = (countsByOption[label] || 0) + 1;
+            totalVotes += 1;
+          }
+        }
+      }
+      if (cleanSelectedNames.length > 0) {
+        totalVoters += 1;
+      }
+      voters.push({
+        voter_jid: vr.voter_jid,
+        selected_options: cleanSelectedNames,
+        interacted_at_ts: vr.interacted_at_ts ?? null,
+        updated_at: vr.updated_at,
+      });
+    }
+
+    const optionTotals = Array.from(
+      new Set([...pollOptions, ...Object.keys(countsByOption)])
+    ).map((name) => ({
+      name,
+      count: countsByOption[name] || 0,
+    }));
+
+    out.set(waId, {
+      totalVoters,
+      totalVotes,
+      countsByOption,
+      options: optionTotals,
+      voters,
+    });
+  }
+  return out;
+}
+
+
 function queryConversationMessages(sessionId, rawPeer, { limit = 60, beforeId = null } = {}) {
   const db = getDb();
   const targetPeer = canonicalPeerKey(rawPeer);
@@ -993,6 +1238,21 @@ function queryConversationMessages(sessionId, rawPeer, { limit = 60, beforeId = 
   const hasMore = rawRows.length > safeLimit;
   const sliced = hasMore ? rawRows.slice(0, safeLimit) : rawRows;
   const rows = sliced.reverse().map(hydrateMessageLog);
+  const pollCandidates = rows.filter(
+    (m) =>
+      m.wa_message_id &&
+      (m.message_type === 'poll' ||
+        m.message_type === 'poll_creation' ||
+        (Array.isArray(m.poll_options) && m.poll_options.length > 0))
+  );
+  if (pollCandidates.length > 0) {
+    const votesMap = getPollVotesMapForMessages(sessionId, pollCandidates);
+    for (const m of rows) {
+      if (m.wa_message_id && votesMap.has(m.wa_message_id)) {
+        m.poll_summary = votesMap.get(m.wa_message_id);
+      }
+    }
+  }
   return {
     rows,
     hasMore,
@@ -1043,6 +1303,344 @@ function getDailyMessageMetrics(days = 7, sessionIds = null) {
 }
 
 
+function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } = {}) {
+  const db = getDb();
+  const safeDays = Math.min(Math.max(Math.floor(Number(days) || 7), 1), 90);
+  const { startMs, startUtc: todayStartUtc } = getWibTodayUtcBounds();
+  const rangeStartUtc = new Date(startMs - (safeDays - 1) * 86400_000)
+    .toISOString()
+    .slice(0, 19)
+    .replace('T', ' ');
+  const hourAgoUtc = new Date(Date.now() - 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+
+  const params = { startUtc: rangeStartUtc, todayStartUtc, hourAgoUtc };
+  let msgScopeSql = '';
+  let arScopeSql = '';
+  let sessScopeSql = '';
+
+  if (sessionId) {
+    params.session_id = sessionId;
+    msgScopeSql = 'AND session_id = @session_id';
+    arScopeSql = 'AND ar.session_id = @session_id';
+    sessScopeSql = 'WHERE s.session_id = @session_id';
+  } else if (Array.isArray(sessionIds)) {
+    if (sessionIds.length === 0) {
+      return {
+        days: safeDays,
+        funnel: { totalOutbound: 0, queued: 0, sent: 0, delivered: 0, read: 0, played: 0, failed: 0, totalInbound: 0, autoRepliesTriggered: 0 },
+        hourlyWib: Array.from({ length: 24 }, (_, h) => ({ hour: String(h).padStart(2, '0'), outbound: 0, inbound: 0, total: 0 })),
+        topAutoReplies: [],
+        sessionQuotas: [],
+      };
+    }
+    const ph = sessionIds.map((_, idx) => `@sid_${idx}`);
+    sessionIds.forEach((sid, idx) => {
+      params[`sid_${idx}`] = sid;
+    });
+    const inSql = ph.join(', ');
+    msgScopeSql = `AND session_id IN (${inSql})`;
+    arScopeSql = `AND ar.session_id IN (${inSql})`;
+    sessScopeSql = `WHERE s.session_id IN (${inSql})`;
+  }
+
+  const funnelRow = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END), 0) AS totalOutbound,
+         COALESCE(SUM(CASE WHEN direction = 'outbound' AND status IN ('queued', 'processing') THEN 1 ELSE 0 END), 0) AS queued,
+         COALESCE(SUM(CASE WHEN direction = 'outbound' AND status IN ('sent', 'delivered', 'read', 'played') THEN 1 ELSE 0 END), 0) AS sent,
+         COALESCE(SUM(CASE WHEN direction = 'outbound' AND status IN ('delivered', 'read', 'played') THEN 1 ELSE 0 END), 0) AS delivered,
+         COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'read' THEN 1 ELSE 0 END), 0) AS read_count,
+         COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'played' THEN 1 ELSE 0 END), 0) AS played,
+         COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
+         COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0) AS totalInbound,
+         COALESCE(SUM(CASE WHEN direction = 'outbound' AND triggered_by = 'auto_reply' THEN 1 ELSE 0 END), 0) AS autoRepliesTriggered
+       FROM message_logs
+       WHERE created_at >= @startUtc ${msgScopeSql}`
+    )
+    .get(params);
+
+  const hourlyRows = db
+    .prepare(
+      `SELECT
+         CAST(strftime('%H', datetime(created_at, '+7 hours')) AS INTEGER) AS hour_wib,
+         COALESCE(SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END), 0) AS outbound,
+         COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0) AS inbound
+       FROM message_logs
+       WHERE created_at >= @startUtc ${msgScopeSql}
+       GROUP BY hour_wib
+       ORDER BY hour_wib ASC`
+    )
+    .all(params);
+  const hourMap = new Map(hourlyRows.map((r) => [Number(r.hour_wib), r]));
+  const hourlyWib = Array.from({ length: 24 }, (_, h) => {
+    const item = hourMap.get(h);
+    const out = Number(item?.outbound || 0);
+    const inb = Number(item?.inbound || 0);
+    return {
+      hour: String(h).padStart(2, '0'),
+      outbound: out,
+      inbound: inb,
+      total: out + inb,
+    };
+  });
+
+  const topAutoReplies = db
+    .prepare(
+      `SELECT ar.id, ar.session_id, ar.keyword, ar.match_type, ar.hit_count, ar.is_fallback, ar.is_active
+       FROM auto_replies ar
+       WHERE 1 = 1 ${arScopeSql}
+       ORDER BY ar.hit_count DESC, ar.id DESC
+       LIMIT 10`
+    )
+    .all(params)
+    .map((r) => ({
+      ...r,
+      hit_count: Number(r.hit_count || 0),
+      is_fallback: Boolean(r.is_fallback),
+      is_active: Boolean(r.is_active),
+    }));
+
+  const { computeSessionWarmupLimit, getSessionEffectiveDailyLimit } = require('./sessions');
+  const sessionRows = db
+    .prepare(`SELECT * FROM sessions s ${sessScopeSql} ORDER BY s.session_id ASC`)
+    .all(params);
+  const sentTodayMap = new Map(
+    db
+      .prepare(
+        `SELECT session_id, COUNT(*) AS cnt
+         FROM message_logs
+         WHERE direction = 'outbound' AND status IN ('queued', 'processing', 'sent', 'delivered', 'read', 'played')
+           AND created_at >= @todayStartUtc ${msgScopeSql}
+         GROUP BY session_id`
+      )
+      .all(params)
+      .map((r) => [r.session_id, Number(r.cnt || 0)])
+  );
+  const sentHourMap = new Map(
+    db
+      .prepare(
+        `SELECT session_id, COUNT(*) AS cnt
+         FROM message_logs
+         WHERE direction = 'outbound' AND status IN ('queued', 'processing', 'sent', 'delivered', 'read', 'played')
+           AND created_at >= @hourAgoUtc ${msgScopeSql}
+         GROUP BY session_id`
+      )
+      .all(params)
+      .map((r) => [r.session_id, Number(r.cnt || 0)])
+  );
+
+  const sessionQuotas = sessionRows.map((s) => {
+    const effectiveDailyLimit = getSessionEffectiveDailyLimit(s);
+    const warmupCurrentLimit = s.warmup_enabled ? computeSessionWarmupLimit(s) : 0;
+    return {
+      session_id: s.session_id,
+      account_name: s.account_name,
+      status: s.status,
+      sentToday: sentTodayMap.get(s.session_id) || 0,
+      effectiveDailyLimit,
+      warmupEnabled: Boolean(s.warmup_enabled),
+      warmupCurrentLimit,
+      sentThisHour: sentHourMap.get(s.session_id) || 0,
+      hourlyLimit: Number(s.hourly_limit || 0),
+    };
+  });
+
+  return {
+    days: safeDays,
+    funnel: {
+      totalOutbound: Number(funnelRow?.totalOutbound || 0),
+      queued: Number(funnelRow?.queued || 0),
+      sent: Number(funnelRow?.sent || 0),
+      delivered: Number(funnelRow?.delivered || 0),
+      read: Number(funnelRow?.read_count || 0),
+      played: Number(funnelRow?.played || 0),
+      readOrPlayed: Number(funnelRow?.read_count || 0) + Number(funnelRow?.played || 0),
+      failed: Number(funnelRow?.failed || 0),
+      totalInbound: Number(funnelRow?.totalInbound || 0),
+      autoRepliesTriggered: Number(funnelRow?.autoRepliesTriggered || 0),
+    },
+    hourlyWib,
+    topAutoReplies,
+    sessionQuotas,
+  };
+}
+
+
+function setMessageStarred({ sessionId = null, id = null, waMessageId = null, isStarred = true } = {}) {
+  const db = getDb();
+  const starVal = isStarred ? 1 : 0;
+  let row = null;
+  if (id && Number.isInteger(Number(id))) {
+    row = sessionId
+      ? db.prepare('SELECT * FROM message_logs WHERE id = ? AND session_id = ?').get(Number(id), sessionId)
+      : db.prepare('SELECT * FROM message_logs WHERE id = ?').get(Number(id));
+  } else if (waMessageId) {
+    const cleanWaId = String(waMessageId).trim();
+    row = sessionId
+      ? db
+          .prepare('SELECT * FROM message_logs WHERE session_id = ? AND wa_message_id = ? ORDER BY id DESC LIMIT 1')
+          .get(sessionId, cleanWaId)
+      : db
+          .prepare('SELECT * FROM message_logs WHERE wa_message_id = ? ORDER BY id DESC LIMIT 1')
+          .get(cleanWaId);
+  }
+  if (!row) return null;
+  db.prepare('UPDATE message_logs SET is_starred = ? WHERE id = ?').run(starVal, row.id);
+  const updated = db.prepare('SELECT * FROM message_logs WHERE id = ?').get(row.id);
+  return hydrateMessageLog(updated);
+}
+
+
+function getConversationMeta(sessionId, rawPeer) {
+  const db = getDb();
+  const targetPeer = canonicalPeerKey(rawPeer);
+  if (!sessionId || !targetPeer) return null;
+  const row = db
+    .prepare(
+      `SELECT cm.*, au.username AS assigned_username, au.full_name AS assigned_full_name
+       FROM inbox_conversations_meta cm
+       LEFT JOIN users au ON au.id = cm.assigned_user_id
+       WHERE cm.session_id = ? AND cm.peer_key = ?`
+    )
+    .get(sessionId, targetPeer);
+  if (!row) {
+    return {
+      session_id: sessionId,
+      peer_key: targetPeer,
+      assigned_user_id: null,
+      assigned_username: null,
+      assigned_full_name: null,
+      ticket_status: 'open',
+      is_archived: false,
+      is_muted: false,
+      updated_at: null,
+    };
+  }
+  return {
+    id: row.id,
+    session_id: row.session_id,
+    peer_key: row.peer_key,
+    assigned_user_id: row.assigned_user_id ? Number(row.assigned_user_id) : null,
+    assigned_username: row.assigned_username || null,
+    assigned_full_name: row.assigned_full_name || null,
+    ticket_status: row.ticket_status || 'open',
+    is_archived: Boolean(row.is_archived),
+    is_muted: Boolean(row.is_muted),
+    updated_at: row.updated_at || null,
+  };
+}
+
+
+function upsertConversationMeta(sessionId, rawPeer, fields = {}) {
+  const db = getDb();
+  const targetPeer = canonicalPeerKey(rawPeer);
+  if (!sessionId || !targetPeer) return null;
+  const current = getConversationMeta(sessionId, targetPeer);
+
+  const nextAssigned =
+    fields.assigned_user_id !== undefined
+      ? fields.assigned_user_id
+        ? Number(fields.assigned_user_id)
+        : null
+      : current.assigned_user_id;
+  const rawStatus =
+    fields.ticket_status !== undefined ? String(fields.ticket_status).trim().toLowerCase() : current.ticket_status;
+  const nextStatus = ['open', 'pending', 'resolved'].includes(rawStatus) ? rawStatus : current.ticket_status;
+  const nextArchived =
+    fields.is_archived !== undefined ? (fields.is_archived ? 1 : 0) : current.is_archived ? 1 : 0;
+  const nextMuted = fields.is_muted !== undefined ? (fields.is_muted ? 1 : 0) : current.is_muted ? 1 : 0;
+
+  db.prepare(
+    `INSERT INTO inbox_conversations_meta (
+       session_id, peer_key, assigned_user_id, ticket_status, is_archived, is_muted, updated_at
+     )
+     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(session_id, peer_key) DO UPDATE SET
+       assigned_user_id = excluded.assigned_user_id,
+       ticket_status = excluded.ticket_status,
+       is_archived = excluded.is_archived,
+       is_muted = excluded.is_muted,
+       updated_at = datetime('now')`
+  ).run(sessionId, targetPeer, nextAssigned, nextStatus, nextArchived, nextMuted);
+
+  return getConversationMeta(sessionId, targetPeer);
+}
+
+
+function listInternalNotes(sessionId, rawPeer, { limit = 200 } = {}) {
+  const db = getDb();
+  const targetPeer = canonicalPeerKey(rawPeer);
+  if (!sessionId || !targetPeer) return [];
+  const safeLimit = Math.min(Math.max(Math.floor(Number(limit) || 200), 1), 500);
+  const rows = db
+    .prepare(
+      `SELECT n.*, u.username AS author_username, u.full_name AS author_full_name
+       FROM inbox_internal_notes n
+       LEFT JOIN users u ON u.id = n.author_user_id
+       WHERE n.session_id = ? AND n.peer_key = ?
+       ORDER BY n.id DESC LIMIT ?`
+    )
+    .all(sessionId, targetPeer, safeLimit);
+  return rows.reverse();
+}
+
+
+function addInternalNote({
+  session_id,
+  peer,
+  author_user_id = null,
+  author_name = 'System',
+  content = '',
+} = {}) {
+  const db = getDb();
+  const targetPeer = canonicalPeerKey(peer);
+  const cleanContent = String(content || '').trim();
+  if (!session_id || !targetPeer || !cleanContent) return null;
+  const info = db
+    .prepare(
+      `INSERT INTO inbox_internal_notes (session_id, peer_key, author_user_id, author_name, content)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(
+      session_id,
+      targetPeer,
+      author_user_id ? Number(author_user_id) : null,
+      String(author_name || 'System').trim().slice(0, 120),
+      cleanContent
+    );
+  return (
+    db
+      .prepare(
+        `SELECT n.*, u.username AS author_username, u.full_name AS author_full_name
+         FROM inbox_internal_notes n
+         LEFT JOIN users u ON u.id = n.author_user_id
+         WHERE n.id = ?`
+      )
+      .get(info.lastInsertRowid) || null
+  );
+}
+
+
+function getInternalNoteById(noteId) {
+  const db = getDb();
+  const idNum = Number(noteId);
+  if (!Number.isInteger(idNum) || idNum <= 0) return null;
+  return db.prepare('SELECT * FROM inbox_internal_notes WHERE id = ?').get(idNum) || null;
+}
+
+
+function deleteInternalNote(noteId, sessionId = null) {
+  const db = getDb();
+  const idNum = Number(noteId);
+  if (!Number.isInteger(idNum) || idNum <= 0) return false;
+  const res = sessionId
+    ? db.prepare('DELETE FROM inbox_internal_notes WHERE id = ? AND session_id = ?').run(idNum, sessionId)
+    : db.prepare('DELETE FROM inbox_internal_notes WHERE id = ?').run(idNum);
+  return res.changes > 0;
+}
+
+
 module.exports = {
   createMessageLog,
   createMessageLogsBulk,
@@ -1077,4 +1675,14 @@ module.exports = {
   queryConversationMessages,
   getConversationMessages,
   getDailyMessageMetrics,
+  getMessageAnalytics,
+  upsertPollVote,
+  getPollVotesMapForMessages,
+  setMessageStarred,
+  getConversationMeta,
+  upsertConversationMeta,
+  listInternalNotes,
+  getInternalNoteById,
+  addInternalNote,
+  deleteInternalNote,
 };

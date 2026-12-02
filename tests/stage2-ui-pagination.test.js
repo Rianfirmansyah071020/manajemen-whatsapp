@@ -167,7 +167,17 @@ test('Stage 2: UI structural integrity, ESM graph, WCAG contrast, pagination def
   const stateJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'modules', 'state.js'), 'utf8');
   const uiJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'modules', 'ui.js'), 'utf8');
   const pickerJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'target-picker.js'), 'utf8');
+  const authJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'modules', 'auth.js'), 'utf8');
+  const sessionsJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'modules', 'sessions.js'), 'utf8');
+  const automationJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'modules', 'automation.js'), 'utf8');
+  const clientAppJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'app.js'), 'utf8');
   assert.ok(stateJs.includes('createDefaultPagination(25)'), 'Default pagination limit is 25');
+  assert.ok(stateJs.includes('isBootstrappingRoute: false'), 'State tracks route bootstrap flag');
+  assert.ok(authJs.includes('state.isBootstrappingRoute = true'), 'Bootstrap defers view analytics until target view resolves');
+  assert.ok(clientAppJs.includes("registerViewLoader('dasbor'"), 'Dasbor view loader fetches analytics cleanly');
+  assert.ok(sessionsJs.includes("state.activeView === 'dasbor' && !state.isBootstrappingRoute"), 'loadSessions skips analytics outside active dasbor view or during bootstrap');
+  assert.ok(sessionsJs.includes('if (err?.isAborted) return;'), 'Analytics ignores view-switch abort errors');
+  assert.ok(automationJs.includes('inflightTokenOptionsPromise'), 'Message token options deduplicate concurrent fetches');
   assert.ok(uiJs.includes('PAGINATION_LIMITS = [10, 25, 50, 100]'), 'Limit selector provides 10/25/50/100');
   assert.ok(uiJs.includes('data-pg-limit data-no-live-search="true"'), 'Pagination limit select skips LiveSelect portal');
   assert.ok(pickerJs.includes('PAGE_LIMIT = 50'), 'Target picker paginates by 50 instead of preloading 2500');

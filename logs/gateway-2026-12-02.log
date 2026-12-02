@@ -158,3 +158,13 @@ Waktu ibuk input bpjs online yg manual  emang yg penting ju
 [2026-12-02T07:36:39.103Z] [ERROR] [HTTP 500] SQLITE_ERROR: near secret_column
 [2026-12-02T07:36:40.718Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
 [2026-12-02T07:37:45.624Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-02T07:52:39.013Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-02T08:03:03.656Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-02T08:31:53.223Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285263671527: bisa pelok an yg no 3 yan? double yg masuak
+[2026-12-02T08:42:47.060Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-02T08:47:54.438Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-02T08:48:47.328Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-02T08:49:08.861Z] [INFO] [system] Memulihkan 1 sesi secara bertahap (jeda 4000ms per sesi)
+[2026-12-02T08:49:08.862Z] [INFO] [nomor-hp-rian] Memulai instance WhatsApp client
+[2026-12-02T08:49:13.899Z] [INFO] [nomor-hp-rian] Autentikasi berhasil, sinkronisasi sesi dimulai
+[2026-12-02T08:49:13.993Z] [SUCCESS] [nomor-hp-rian] Terhubung sebagai 6285364060618

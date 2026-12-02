@@ -481,6 +481,7 @@ export function getStatusMeta(status) {
     auth_failed: { label: 'Autentikasi Gagal', icon: 'shield-alert', badgeClass: 'app-badge app-badge-danger' },
     error: { label: 'Gangguan Sesi', icon: 'alert-triangle', badgeClass: 'app-badge app-badge-danger' },
     logged_out: { label: 'Keluar', icon: 'log-out', badgeClass: 'app-badge app-badge-neutral' },
+    stopped: { label: 'Dihentikan', icon: 'pause-circle', badgeClass: 'app-badge app-badge-neutral' },
     disconnected: { label: 'Terputus', icon: 'wifi-off', badgeClass: 'app-badge app-badge-neutral' },
   };
   return map[status] || map.disconnected;

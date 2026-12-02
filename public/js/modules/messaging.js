@@ -552,6 +552,9 @@ export function renderSingleLivePreview() {
       const vName = byId('singleVcardName')?.value.trim() || 'Kontak vCard';
       const vPhone = byId('singleVcardPhone')?.value.trim();
       badgeText = `vCard: ${vName}${vPhone ? ` (${vPhone})` : ''}`;
+    } else if (mode === 'event') {
+      const evName = byId('singleEventName')?.value.trim() || 'Acara WhatsApp';
+      badgeText = `Acara: ${evName}`;
     }
     mediaBadgeEl.textContent = badgeText;
     mediaBadgeEl.classList.toggle('hidden', !badgeText);
@@ -1579,7 +1582,7 @@ export function bindMessagingEvents() {
   const syncSingleContentModeUi = () => {
     const mode = byId('singleMediaMode')?.value || 'text';
     const bodyEl = byId('singleMessageBody');
-    const nonTextMode = ['location', 'poll', 'contact'].includes(mode);
+    const nonTextMode = ['location', 'poll', 'contact', 'event'].includes(mode);
     if (bodyEl) {
       bodyEl.disabled = nonTextMode;
       bodyEl.classList.toggle('opacity-60', nonTextMode);
@@ -1588,6 +1591,7 @@ export function bindMessagingEvents() {
     byId('singleLocationBox')?.classList.toggle('hidden', mode !== 'location');
     byId('singlePollBox')?.classList.toggle('hidden', mode !== 'poll');
     byId('singleContactBox')?.classList.toggle('hidden', mode !== 'contact');
+    byId('singleEventBox')?.classList.toggle('hidden', mode !== 'event');
     renderSingleLivePreview();
   };
   byId('singleMediaMode')?.addEventListener('change', syncSingleContentModeUi);
@@ -1602,6 +1606,9 @@ export function bindMessagingEvents() {
     'singlePollOptions',
     'singleVcardName',
     'singleVcardPhone',
+    'singleEventName',
+    'singleEventStart',
+    'singleEventLocation',
     'singleCustomVarsInput',
   ].forEach((id) => {
     byId(id)?.addEventListener('input', renderSingleLivePreview);
@@ -1949,12 +1956,30 @@ export function bindMessagingEvents() {
         return showToast('Isi nama dan nomor telepon kartu kontak (vCard).', 'warn');
       }
       payload.contact = { name: vName, phone: vPhone };
+    } else if (mode === 'event') {
+      const evName = byId('singleEventName')?.value.trim() || '';
+      const evStart = byId('singleEventStart')?.value || '';
+      if (!evName || !evStart) {
+        return showToast('Isi nama acara dan waktu mulai acara terlebih dahulu.', 'warn');
+      }
+      const evEnd = byId('singleEventEnd')?.value || '';
+      payload.event = {
+        name: evName,
+        startTime: `${evStart}:00+07:00`,
+        ...(evEnd ? { endTime: `${evEnd}:00+07:00` } : {}),
+        ...(byId('singleEventLocation')?.value.trim() ? { location: byId('singleEventLocation').value.trim() } : {}),
+        ...(byId('singleEventDesc')?.value.trim() ? { description: byId('singleEventDesc').value.trim() } : {}),
+        callType: byId('singleEventCallType')?.value || 'none',
+      };
     } else {
       attachMediaToPayload(payload, mode, byId('singleMediaUrl').value.trim(), state.uploadedMedia.single, message);
       if (mode === 'url' || mode === 'file') {
         if (byId('singleMediaAsDocCheck')?.checked) payload.sendMediaAsDocument = true;
         if (byId('singleMediaAsStickerCheck')?.checked) payload.sendMediaAsSticker = true;
         if (byId('singleAudioAsVoiceCheck')?.checked) payload.sendAudioAsVoice = true;
+        if (byId('singleMediaAsHdCheck')?.checked) payload.sendMediaAsHd = true;
+        if (byId('singleViewOnceCheck')?.checked) payload.isViewOnce = true;
+        if (byId('singleVideoAsGifCheck')?.checked) payload.sendVideoAsGif = true;
       }
     }
 
@@ -1974,6 +1999,9 @@ export function bindMessagingEvents() {
       if (byId('singleMediaAsDocCheck')) byId('singleMediaAsDocCheck').checked = false;
       if (byId('singleMediaAsStickerCheck')) byId('singleMediaAsStickerCheck').checked = false;
       if (byId('singleAudioAsVoiceCheck')) byId('singleAudioAsVoiceCheck').checked = false;
+      if (byId('singleMediaAsHdCheck')) byId('singleMediaAsHdCheck').checked = false;
+      if (byId('singleViewOnceCheck')) byId('singleViewOnceCheck').checked = false;
+      if (byId('singleVideoAsGifCheck')) byId('singleVideoAsGifCheck').checked = false;
       byId('singleVarChips')?.classList.add('hidden');
       byId('singleVariationsPreview')?.classList.add('hidden');
       resetMediaUploadSlot(
@@ -2165,6 +2193,11 @@ export function bindMessagingEvents() {
       state.uploadedMedia.bulk,
       message
     );
+    if (byId('bulkMediaAsDocCheck')?.checked) payload.sendMediaAsDocument = true;
+    if (byId('bulkMediaAsStickerCheck')?.checked) payload.sendMediaAsSticker = true;
+    if (byId('bulkAudioAsVoiceCheck')?.checked) payload.sendAudioAsVoice = true;
+    if (byId('bulkMediaAsHdCheck')?.checked) payload.sendMediaAsHd = true;
+    if (byId('bulkViewOnceCheck')?.checked) payload.isViewOnce = true;
 
     if (mode === 'contacts') {
       const picker = state.targetPickers.bulk;

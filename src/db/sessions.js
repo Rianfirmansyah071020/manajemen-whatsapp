@@ -1,6 +1,7 @@
 'use strict';
 
 const core = require('./core');
+const { encryptSecret, decryptSecret, hmacSha256Hex } = require('../utils/cryptoStore');
 
 const {
   getDb,
@@ -50,20 +51,65 @@ function serializeWebhookEvents(events) {
 }
 
 
+function getWibTodayDateStr(now = new Date()) {
+  const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  return wib.toISOString().slice(0, 10);
+}
+
+
+function normalizeWarmupStartDate(raw, fallbackToday = true) {
+  const str = String(raw || '').trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  return fallbackToday ? getWibTodayDateStr() : null;
+}
+
+
+function computeSessionWarmupLimit(sessionRow, now = new Date()) {
+  if (!sessionRow || !sessionRow.warmup_enabled) return 0;
+  const startStr = normalizeWarmupStartDate(sessionRow.warmup_start_date, true);
+  const startMs = Date.parse(`${startStr}T00:00:00.000+07:00`);
+  const todayMs = Date.parse(`${getWibTodayDateStr(now)}T00:00:00.000+07:00`);
+  const daysElapsed =
+    Number.isFinite(startMs) && Number.isFinite(todayMs)
+      ? Math.max(0, Math.floor((todayMs - startMs) / 86400_000))
+      : 0;
+  const initial = Math.max(1, Math.floor(Number(sessionRow.warmup_initial_limit ?? 20) || 20));
+  const inc = Math.max(0, Math.floor(Number(sessionRow.warmup_daily_increment ?? 20) || 0));
+  const maxCap = Math.max(0, Math.floor(Number(sessionRow.warmup_max_limit ?? 500) || 0));
+  const rawLimit = initial + daysElapsed * inc;
+  return maxCap > 0 ? Math.min(maxCap, rawLimit) : rawLimit;
+}
+
+
 function hydrateSessionRow(row) {
   if (!row) return null;
   const parsedEvents = row.webhook_events ? parseJsonSafe(row.webhook_events, null) : null;
-  return {
+  const plainApiKey = row.api_key ? decryptSecret(row.api_key) : row.api_key;
+  const plainWebhookSecret = row.webhook_secret ? decryptSecret(row.webhook_secret) : null;
+  const hydrated = {
     ...row,
+    api_key: plainApiKey,
+    webhook_secret: plainWebhookSecret,
     daily_limit: Number(row.daily_limit || 0),
     hourly_limit: Number(row.hourly_limit || 0),
+    warmup_enabled: Boolean(row.warmup_enabled),
+    warmup_start_date: row.warmup_start_date || null,
+    warmup_initial_limit: Number(row.warmup_initial_limit ?? 20),
+    warmup_daily_increment: Number(row.warmup_daily_increment ?? 20),
+    warmup_max_limit: Number(row.warmup_max_limit ?? 500),
     queue_manual_paused: Boolean(row.queue_manual_paused),
+    auto_reject_calls: Boolean(row.auto_reject_calls),
+    call_reject_message: row.call_reject_message || null,
+    is_hibernated: Boolean(row.is_hibernated),
     webhook_events_list: Array.isArray(parsedEvents) ? parsedEvents : null,
     quiet_hours_respect_override:
       row.quiet_hours_respect_override === null || row.quiet_hours_respect_override === undefined
         ? null
         : Boolean(row.quiet_hours_respect_override),
   };
+  hydrated.warmup_current_limit = hydrated.warmup_enabled ? computeSessionWarmupLimit(hydrated) : 0;
+  hydrated.effective_daily_limit = isDbOpen() ? getSessionEffectiveDailyLimit(hydrated) : hydrated.warmup_current_limit || hydrated.daily_limit;
+  return hydrated;
 }
 
 
@@ -90,6 +136,13 @@ function createSession({
   queue_min_delay_ms = null,
   queue_max_delay_ms = null,
   quiet_hours_respect_override = null,
+  auto_reject_calls = false,
+  call_reject_message = null,
+  warmup_enabled = false,
+  warmup_start_date = null,
+  warmup_initial_limit = 20,
+  warmup_daily_increment = 20,
+  warmup_max_limit = 500,
   created_by_user_id = null,
 }) {
   const db = getDb();
@@ -109,17 +162,33 @@ function createSession({
       : parseStrictBoolean(quiet_hours_respect_override, true)
         ? 1
         : 0;
+  const autoRejectInt = parseStrictBoolean(auto_reject_calls, false) === true ? 1 : 0;
+  const cleanRejectMsg =
+    call_reject_message && String(call_reject_message).trim() ? String(call_reject_message).trim() : null;
+  const warmupInt = parseStrictBoolean(warmup_enabled, false) === true ? 1 : 0;
+  const warmupDate = warmupInt
+    ? normalizeWarmupStartDate(warmup_start_date, true)
+    : normalizeWarmupStartDate(warmup_start_date, false);
+  const warmupInit = Math.max(1, Math.floor(Number(warmup_initial_limit ?? 20) || 20));
+  const warmupInc = Math.max(0, Math.floor(Number(warmup_daily_increment ?? 20) || 0));
+  const warmupMax = Math.max(0, Math.floor(Number(warmup_max_limit ?? 500) || 0));
+  const cleanApiKey = api_key ? String(api_key).trim() : '';
+  const cleanWebhookSecret = webhook_secret ? String(webhook_secret).trim() : null;
   const stmt = db.prepare(`
     INSERT INTO sessions (
-      session_id, account_name, category, phone_number, status, api_key,
+      session_id, account_name, category, phone_number, status, api_key, api_key_hash,
       webhook_url, webhook_secret, webhook_events, daily_limit, hourly_limit,
       queue_min_delay_ms, queue_max_delay_ms, quiet_hours_respect_override,
+      auto_reject_calls, call_reject_message,
+      warmup_enabled, warmup_start_date, warmup_initial_limit, warmup_daily_increment, warmup_max_limit,
       created_by_user_id
     )
     VALUES (
-      @session_id, @account_name, @category, @phone_number, @status, @api_key,
+      @session_id, @account_name, @category, @phone_number, @status, @api_key, @api_key_hash,
       @webhook_url, @webhook_secret, @webhook_events, @daily_limit, @hourly_limit,
       @queue_min_delay_ms, @queue_max_delay_ms, @quiet_hours_respect_override,
+      @auto_reject_calls, @call_reject_message,
+      @warmup_enabled, @warmup_start_date, @warmup_initial_limit, @warmup_daily_increment, @warmup_max_limit,
       @created_by_user_id
     )
   `);
@@ -129,15 +198,23 @@ function createSession({
     category: category || 'general',
     phone_number,
     status,
-    api_key,
+    api_key: encryptSecret(cleanApiKey),
+    api_key_hash: hmacSha256Hex(cleanApiKey),
     webhook_url: webhook_url || null,
-    webhook_secret: webhook_secret ? String(webhook_secret).trim() : null,
+    webhook_secret: cleanWebhookSecret ? encryptSecret(cleanWebhookSecret) : null,
     webhook_events: serializeWebhookEvents(webhook_events),
     daily_limit: safeLimit,
     hourly_limit: safeHourlyLimit,
     queue_min_delay_ms: minDelay,
     queue_max_delay_ms: maxDelay,
     quiet_hours_respect_override: qhOverride,
+    auto_reject_calls: autoRejectInt,
+    call_reject_message: cleanRejectMsg,
+    warmup_enabled: warmupInt,
+    warmup_start_date: warmupDate,
+    warmup_initial_limit: warmupInit,
+    warmup_daily_increment: warmupInc,
+    warmup_max_limit: warmupMax,
     created_by_user_id: created_by_user_id || null,
   });
   invalidateGatewaySummaryStatsCache();
@@ -153,8 +230,14 @@ function getSessionById(sessionId) {
 
 function getSessionByApiKey(apiKey) {
   if (!apiKey) return null;
+  const cleanKey = String(apiKey).trim();
   const db = getDb();
-  return hydrateSessionRow(db.prepare('SELECT * FROM sessions WHERE api_key = ?').get(apiKey) || null);
+  const keyHash = hmacSha256Hex(cleanKey);
+  const byHash = keyHash
+    ? db.prepare('SELECT * FROM sessions WHERE api_key_hash = ?').get(keyHash)
+    : null;
+  if (byHash) return hydrateSessionRow(byHash);
+  return hydrateSessionRow(db.prepare('SELECT * FROM sessions WHERE api_key = ?').get(cleanKey) || null);
 }
 
 
@@ -300,6 +383,12 @@ function updateSessionStatus(sessionId, status, extra = {}) {
     sets.push('device_pushname = @device_pushname');
     params.device_pushname = extra.device_pushname;
   }
+  if (Object.prototype.hasOwnProperty.call(extra, 'is_hibernated')) {
+    sets.push('is_hibernated = @is_hibernated');
+    params.is_hibernated = extra.is_hibernated ? 1 : 0;
+  } else if (['connecting', 'qr_ready', 'authenticated', 'connected', 'logged_out'].includes(status)) {
+    sets.push('is_hibernated = 0');
+  }
   if (extra.touchLastActive) {
     sets.push("last_active = datetime('now')");
   }
@@ -324,6 +413,13 @@ function updateSessionMeta(sessionId, fields = {}) {
     'queue_min_delay_ms',
     'queue_max_delay_ms',
     'quiet_hours_respect_override',
+    'auto_reject_calls',
+    'call_reject_message',
+    'warmup_enabled',
+    'warmup_start_date',
+    'warmup_initial_limit',
+    'warmup_daily_increment',
+    'warmup_max_limit',
   ];
   const sets = [];
   const params = { session_id: sessionId };
@@ -331,8 +427,10 @@ function updateSessionMeta(sessionId, fields = {}) {
   for (const key of allowed) {
     if (Object.prototype.hasOwnProperty.call(fields, key) && fields[key] !== undefined) {
       sets.push(`${key} = @${key}`);
-      if (key === 'daily_limit' || key === 'hourly_limit') {
+      if (key === 'daily_limit' || key === 'hourly_limit' || key === 'warmup_daily_increment' || key === 'warmup_max_limit') {
         params[key] = Math.max(0, Math.floor(Number(fields[key]) || 0));
+      } else if (key === 'warmup_initial_limit') {
+        params[key] = Math.max(1, Math.floor(Number(fields[key]) || 20));
       } else if (key === 'queue_min_delay_ms' || key === 'queue_max_delay_ms') {
         params[key] =
           fields[key] === null || fields[key] === ''
@@ -344,13 +442,35 @@ function updateSessionMeta(sessionId, fields = {}) {
         } else {
           params[key] = parseStrictBoolean(fields[key], true) ? 1 : 0;
         }
+      } else if (key === 'auto_reject_calls' || key === 'warmup_enabled') {
+        params[key] = parseStrictBoolean(fields[key], false) === true ? 1 : 0;
+      } else if (key === 'warmup_start_date') {
+        params[key] = normalizeWarmupStartDate(fields[key], false);
       } else if (key === 'webhook_events') {
         params[key] = serializeWebhookEvents(fields[key]);
-      } else if (key === 'webhook_url' || key === 'webhook_secret') {
+      } else if (key === 'api_key') {
+        const plainApi = String(fields[key] || '').trim();
+        params[key] = encryptSecret(plainApi);
+        sets.push('api_key_hash = @api_key_hash');
+        params.api_key_hash = hmacSha256Hex(plainApi);
+      } else if (key === 'webhook_secret') {
+        const cleanWh = fields[key] && String(fields[key]).trim() ? String(fields[key]).trim() : null;
+        params[key] = cleanWh ? encryptSecret(cleanWh) : null;
+      } else if (key === 'webhook_url' || key === 'call_reject_message') {
         params[key] = fields[key] && String(fields[key]).trim() ? String(fields[key]).trim() : null;
       } else {
         params[key] = fields[key];
       }
+    }
+  }
+  if (
+    parseStrictBoolean(fields.warmup_enabled, false) === true &&
+    fields.warmup_start_date === undefined
+  ) {
+    const cur = db.prepare('SELECT warmup_start_date FROM sessions WHERE session_id = ?').get(sessionId);
+    if (!cur?.warmup_start_date) {
+      sets.push('warmup_start_date = @auto_warmup_start');
+      params.auto_warmup_start = getWibTodayDateStr();
     }
   }
 
@@ -390,10 +510,15 @@ function deleteSessionById(sessionId) {
 }
 
 
-function getSessionEffectiveDailyLimit(sessionRow) {
+function getSessionEffectiveDailyLimit(sessionRow, now = new Date()) {
+  const warmupLimit = computeSessionWarmupLimit(sessionRow, now);
   const perSession = Number(sessionRow?.daily_limit || 0);
-  if (perSession > 0) return perSession;
-  return Number(getGatewaySetting('default_daily_limit', '0')) || 0;
+  const fallbackDefault = Number(getGatewaySetting('default_daily_limit', '0')) || 0;
+  const baseLimit = perSession > 0 ? perSession : fallbackDefault;
+  if (warmupLimit > 0 && baseLimit > 0) {
+    return Math.min(warmupLimit, baseLimit);
+  }
+  return warmupLimit > 0 ? warmupLimit : baseLimit;
 }
 
 
@@ -562,6 +687,7 @@ module.exports = {
   incrementMessagesSent,
   touchSessionActivity,
   deleteSessionById,
+  computeSessionWarmupLimit,
   getSessionEffectiveDailyLimit,
   markSessionGroupsSynced,
   upsertSessionGroups,

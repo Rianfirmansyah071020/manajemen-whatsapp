@@ -243,6 +243,83 @@ function signToken(user, ttlSeconds = getDefaultTokenTtlSeconds()) {
   };
 }
 
+function signScopedJwt(payloadObj, ttlSeconds = 300) {
+  const safeTtl = Math.max(30, Math.floor(Number(ttlSeconds) || 300));
+  const now = Math.floor(Date.now() / 1000);
+  const header = toBase64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payload = toBase64Url(
+    JSON.stringify({
+      ...payloadObj,
+      iat: now,
+      exp: now + safeTtl,
+    })
+  );
+  const data = `${header}.${payload}`;
+  const sig = crypto
+    .createHmac('sha256', getTokenSecret())
+    .update(data)
+    .digest('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+  return `${data}.${sig}`;
+}
+
+function verifyScopedJwt(token, expectedScope) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerPart, payloadPart, sigPart] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', getTokenSecret())
+    .update(`${headerPart}.${payloadPart}`)
+    .digest('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+  if (!timingSafeEqualStr(sigPart, expectedSig)) return null;
+  try {
+    const payload = JSON.parse(fromBase64Url(payloadPart));
+    const now = Math.floor(Date.now() / 1000);
+    if (!payload.exp || now >= payload.exp) return null;
+    if (expectedScope && payload.scope !== expectedScope) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function signTemp2faToken(user) {
+  return signScopedJwt(
+    {
+      sub: user.id,
+      username: user.username,
+      tv: Number(user.token_version || 1),
+      scope: '2fa_pending',
+    },
+    300
+  );
+}
+
+function verifyTemp2faToken(token) {
+  return verifyScopedJwt(token, '2fa_pending');
+}
+
+function sign2faSetupToken(userId, secret) {
+  return signScopedJwt(
+    {
+      sub: userId,
+      secret,
+      scope: '2fa_setup',
+    },
+    600
+  );
+}
+
+function verify2faSetupToken(token) {
+  return verifyScopedJwt(token, '2fa_setup');
+}
+
 function verifyToken(token) {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
@@ -265,6 +342,9 @@ function verifyToken(token) {
     const payload = JSON.parse(fromBase64Url(payloadPart));
     const now = Math.floor(Date.now() / 1000);
     if (!payload.exp || now >= payload.exp) {
+      return null;
+    }
+    if (payload.scope && payload.scope !== 'auth') {
       return null;
     }
     return payload;
@@ -467,6 +547,10 @@ module.exports = {
   isDefaultAdminPasswordHash,
   signToken,
   verifyToken,
+  signTemp2faToken,
+  verifyTemp2faToken,
+  sign2faSetupToken,
+  verify2faSetupToken,
   parseCookies,
   ensureInitialAdmin,
   warnMissingAuthSecrets,

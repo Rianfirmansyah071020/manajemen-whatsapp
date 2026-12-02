@@ -88,6 +88,7 @@ export function renderWebhookLogs() {
           </td>
           <td class="font-mono break-all min-w-[160px] max-w-xs">
             <div class="app-text-secondary">${escapeHtml(w.target_url)}</div>
+            ${w.status_reason === 'circuit_open' ? '<span class="app-badge app-badge-amber text-[11px] mt-0.5">Circuit Breaker Terbuka</span>' : w.status_reason === 'webhook_queue_saturated' ? '<span class="app-badge app-badge-amber text-[11px] mt-0.5">Antrean Webhook Penuh</span>' : ''}
             ${w.error_message ? `<div class="text-[11px] text-[var(--danger-text)] mt-0.5">${escapeHtml(w.error_message)}</div>` : ''}
             ${w.response_snippet ? `<div class="text-[11px] app-text-muted mt-0.5 break-all">Respon: ${escapeHtml(String(w.response_snippet).slice(0, 140))}</div>` : ''}
           </td>
@@ -439,6 +440,98 @@ export function bindIntegrationEvents() {
 
   byId('btnOpenApiSpec')?.addEventListener('click', () => {
     downloadAuthorizedFile('/api/docs/openapi.json', 'wa-multi-gateway-openapi.json');
+  });
+
+  byId('btnPostmanCollection')?.addEventListener('click', () => {
+    downloadAuthorizedFile('/api/docs/postman.json', 'wa-multi-gateway-postman-v2.1.json');
+  });
+
+  const WEBHOOK_SAMPLE_PAYLOADS = {
+    'message.received': {
+      event: 'message.received',
+      session_id: 'cs-utama',
+      timestamp: '2026-12-02T08:30:00.000Z',
+      data: {
+        from: '6281234567890@c.us',
+        body: 'Halo admin, jadwal poli hari ini jam berapa?',
+        type: 'chat',
+        waMessageId: 'false_6281234567890@c.us_ABC123',
+      },
+    },
+    'message.status': {
+      event: 'message.status',
+      session_id: 'cs-utama',
+      timestamp: '2026-12-02T08:31:00.000Z',
+      data: {
+        waMessageId: 'true_6281234567890@c.us_OUT123',
+        status: 'read',
+        ack: 3,
+      },
+    },
+    'session.disconnected': {
+      event: 'session.disconnected',
+      session_id: 'cs-utama',
+      timestamp: '2026-12-02T08:32:00.000Z',
+      data: { reason: 'NAVIGATION' },
+    },
+    'contact.opted_out': {
+      event: 'contact.opted_out',
+      session_id: 'cs-utama',
+      timestamp: '2026-12-02T08:33:00.000Z',
+      data: { phone_number: '6281234567890', keyword: 'STOP' },
+    },
+  };
+
+  function populateSampleWebhookPayload() {
+    const sel = byId('hmacSampleEventSelect');
+    const area = byId('hmacVerifyPayload');
+    if (!area) return;
+    const key = sel?.value || 'message.received';
+    const sample = WEBHOOK_SAMPLE_PAYLOADS[key] || WEBHOOK_SAMPLE_PAYLOADS['message.received'];
+    area.value = JSON.stringify(sample, null, 2);
+  }
+  if (byId('hmacVerifyPayload') && !byId('hmacVerifyPayload').value.trim()) {
+    populateSampleWebhookPayload();
+  }
+  byId('hmacSampleEventSelect')?.addEventListener('change', populateSampleWebhookPayload);
+
+  byId('btnVerifyHmacNow')?.addEventListener('click', async () => {
+    const secret = byId('hmacVerifySecret')?.value || '';
+    const payloadStr = byId('hmacVerifyPayload')?.value || '';
+    const givenSig = byId('hmacVerifyInputSig')?.value.trim() || '';
+    const resBox = byId('hmacVerifyResultBox');
+    if (!resBox) return;
+    if (!secret) return showToast('Isi Webhook Secret terlebih dahulu', 'warn');
+    if (!window.crypto?.subtle) {
+      resBox.classList.remove('hidden');
+      resBox.textContent = 'Web Crypto SubtleCrypto hanya aktif pada konteks aman (HTTPS / localhost).';
+      return;
+    }
+    try {
+      const enc = new TextEncoder();
+      const cryptoKey = await window.crypto.subtle.importKey(
+        'raw',
+        enc.encode(secret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign']
+      );
+      const mac = await window.crypto.subtle.sign('HMAC', cryptoKey, enc.encode(payloadStr));
+      const hex = Array.from(new Uint8Array(mac))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      const formatted = `sha256=${hex}`;
+      let matchHtml = '';
+      if (givenSig) {
+        const cleanGiven = givenSig.toLowerCase();
+        const isMatch = cleanGiven === formatted || cleanGiven === hex;
+        matchHtml = `<div>Status Cocok: <span class="app-badge ${isMatch ? 'app-badge-emerald' : 'app-badge-danger'}">${isMatch ? 'VALID (Cocok)' : 'TIDAK COCOK'}</span></div>`;
+      }
+      resBox.innerHTML = `${matchHtml}<div>Expected Header: <strong>X-Webhook-Signature: ${escapeHtml(formatted)}</strong></div>`;
+      resBox.classList.remove('hidden');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
   });
 
   const debouncedExplorer = debounce(() => renderOpenApiExplorer(), 200);

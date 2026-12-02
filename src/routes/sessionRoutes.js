@@ -1,6 +1,7 @@
 const express = require('express');
 const sessionController = require('../controllers/sessionController');
 const contactController = require('../controllers/contactController');
+const groupRoutes = require('./groupRoutes');
 const {
   authenticate,
   requireAdmin,
@@ -32,6 +33,7 @@ router.patch(
   sessionController.updateSession
 );
 router.post('/:sessionId/start', canWriteSessions, authorizeSessionParam('sessionId'), sessionLifecycleLimiter, sessionController.startSession);
+router.post('/:sessionId/stop', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionLifecycleLimiter, sessionController.stopSession);
 router.post('/:sessionId/pairing-code', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionLifecycleLimiter, sessionController.requestSessionPairingCode);
 router.post('/:sessionId/sync-history', canWriteSessions, authorizeSessionParam('sessionId'), heavySyncLimiter, sessionController.syncSessionHistory);
 router.get('/:sessionId/device-info', canReadSessions, authorizeSessionParam('sessionId'), sessionController.getSessionDeviceInfo);
@@ -42,6 +44,12 @@ router.post('/:sessionId/groups/sync', canWriteSessions, authorizeSessionParam('
 router.delete('/:sessionId/groups', canWriteSessions, authorizeSessionParam('sessionId'), sessionController.bulkDeleteSessionGroups);
 router.post('/:sessionId/groups/bulk-delete', canWriteSessions, authorizeSessionParam('sessionId'), sessionController.bulkDeleteSessionGroups);
 router.delete('/:sessionId/groups/:groupId', canWriteSessions, authorizeSessionParam('sessionId'), sessionController.deleteSessionGroup);
+router.use('/:sessionId/groups', groupRoutes);
+
+router.get('/:sessionId/status', canReadSessions, authorizeSessionParam('sessionId'), sessionController.listSessionStatuses);
+router.post('/:sessionId/status', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionLifecycleLimiter, sessionController.postSessionStatus);
+router.delete('/:sessionId/status/:messageId', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionController.revokeSessionStatus);
+router.patch('/:sessionId/wa-profile', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionController.updateSessionWaProfile);
 router.post(
   '/:sessionId/webhook-test',
   canWriteSessions,
@@ -76,6 +84,10 @@ router.delete('/:sessionId/access/:userId', requireAdmin, canManageAccess, sessi
 
 // Per-session contact & tag isolation routes (RBAC operator/owner/admin/session-key enforced)
 router.get('/:sessionId/contacts', canReadContacts, authorizeSessionParam('sessionId'), contactController.listContacts);
+router.get('/:sessionId/contacts/profile', canReadContacts, authorizeSessionParam('sessionId'), contactController.getContactProfile);
+router.get('/:sessionId/contacts/duplicates', canReadContacts, authorizeSessionParam('sessionId'), contactController.getDuplicateContacts);
+router.post('/:sessionId/contacts/merge', canWriteContacts, authorizeSessionParam('sessionId'), contactController.mergeDuplicateContacts);
+router.post('/:sessionId/contacts/block', canWriteContacts, authorizeSessionParam('sessionId'), contactController.blockOrUnblockContact);
 router.get('/:sessionId/contacts/export', canReadContacts, authorizeSessionParam('sessionId'), exportLimiter, contactController.exportContactsCsv);
 router.post('/:sessionId/contacts', canWriteContacts, authorizeSessionParam('sessionId'), contactController.createOrUpdateContact);
 router.delete('/:sessionId/contacts', canWriteContacts, authorizeSessionParam('sessionId'), contactController.bulkDeleteContacts);

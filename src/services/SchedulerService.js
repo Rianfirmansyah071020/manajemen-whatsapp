@@ -3,6 +3,7 @@ const db = require('../config/db');
 const SessionManager = require('./SessionManager');
 const QueueService = require('./QueueService');
 const MessageComposer = require('./MessageComposerService');
+const WebhookService = require('./WebhookService');
 const { normalizePhoneDigits } = require('./SessionManager');
 const mediaStore = require('../utils/mediaStore');
 const { appendFileLog } = require('../utils/logger');
@@ -124,6 +125,10 @@ class SchedulerService {
         campaign.session_id,
         directPhoneCandidates
       );
+      const blockedDirectSet =
+        typeof db.getBlockedPhonesSet === 'function'
+          ? db.getBlockedPhonesSet(campaign.session_id, directPhoneCandidates)
+          : new Set();
 
       const groupMap = new Map(
         db.listSessionGroups(campaign.session_id).map((g) => [g.id, g])
@@ -141,7 +146,7 @@ class SchedulerService {
         if (seen.has(normalizedTarget)) continue;
 
         const existing = !isJid ? existingDirectMap.get(normalizedTarget) || null : null;
-        if (existing?.is_opted_out) continue;
+        if (existing?.is_opted_out || (!isJid && blockedDirectSet.has(normalizedTarget))) continue;
 
         seen.add(normalizedTarget);
         const syncedGroup = normalizedTarget.endsWith('@g.us') ? groupMap.get(normalizedTarget) : null;
@@ -181,6 +186,10 @@ class SchedulerService {
       }
     }
     const existingContactsMap = db.getSessionContactsMapByPhones(campaign.session_id, candidatePhones);
+    const blockedCsvSet =
+      typeof db.getBlockedPhonesSet === 'function'
+        ? db.getBlockedPhonesSet(campaign.session_id, candidatePhones)
+        : new Set();
 
     const targets = [];
     const seenCsv = new Set();
@@ -193,7 +202,7 @@ class SchedulerService {
       if (!digits || digits.length < 8 || seenCsv.has(digits)) continue;
 
       const existing = !digits.includes('@') ? existingContactsMap.get(digits) || null : null;
-      if (existing?.is_opted_out) continue;
+      if (existing?.is_opted_out || (!digits.includes('@') && blockedCsvSet.has(digits))) continue;
 
       seenCsv.add(digits);
       const rowVars = typeof rawItem === 'object' && rawItem ? { ...rawItem } : {};
@@ -250,6 +259,9 @@ class SchedulerService {
             status: 'failed',
             error_message: `Sesi perlu ditautkan ulang (status: ${status})`,
           });
+          continue;
+        }
+        if (SessionManager.isRestoring) {
           continue;
         }
 
@@ -432,12 +444,15 @@ class SchedulerService {
         }
 
         const insertedLogs = db.createMessageLogsBulk(logEntries);
+        const campaignSendOpts =
+          campaign.send_options && typeof campaign.send_options === 'object' ? campaign.send_options : {};
         const enqueuePayloads = insertedLogs.map((logRow, i) => ({
           logId: logRow.id,
           campaignId: campaign.id,
           to: composedList[i].target.phone_number,
           message: composedList[i].composed,
           respectQuietHours: Boolean(campaign.quiet_hours_respect),
+          ...campaignSendOpts,
           ...(hasMedia
             ? {
                 ...(primaryIsLocal
@@ -591,6 +606,9 @@ class SchedulerService {
               );
               continue;
             }
+            if (SessionManager.isRestoring) {
+              continue;
+            }
             const firstDue = item.first_due_at || nowSqliteUtc();
             if (!item.first_due_at) {
               db.touchScheduledMessageFirstDue(item.id, firstDue);
@@ -613,10 +631,19 @@ class SchedulerService {
           const rawPrefix = rawTarget.includes('@') ? rawTarget.split('@')[0] : rawTarget;
           const digits = !isGroup && !isLid ? normalizePhoneDigits(rawPrefix) : '';
           const contact = digits ? db.getSessionContactByPhone(item.session_id, digits) : null;
-          if (contact?.is_opted_out) {
-            db.updateScheduledMessageStatus(item.id, 'cancelled', 'Kontak berstatus Opt-Out', {
-              clearFirstDue: true,
-            });
+          const isGloballyBlocked =
+            digits && typeof db.isNumberOptedOutOrBlocked === 'function'
+              ? db.isNumberOptedOutOrBlocked(item.session_id, digits)
+              : false;
+          if (contact?.is_opted_out || isGloballyBlocked) {
+            db.updateScheduledMessageStatus(
+              item.id,
+              'cancelled',
+              isGloballyBlocked && !contact?.is_opted_out
+                ? 'Kontak masuk Global Opt-Out / Blocklist'
+                : 'Kontak berstatus Opt-Out',
+              { clearFirstDue: true }
+            );
             continue;
           }
 
@@ -673,6 +700,11 @@ class SchedulerService {
             });
             if (!resv.ok) {
               quotaExhaustedSessions.add(item.session_id);
+              db.updateScheduledMessage(item.id, {
+                scheduled_at: getNextWibResetUtcSql(),
+                error_message: `Menunggu kuota harian reset (${resv.usedToday}/${resv.limit})`,
+                clear_first_due: true,
+              });
               continue;
             }
             logEntry = resv.inserted[0];
@@ -681,17 +713,25 @@ class SchedulerService {
               const usedToday = db.countTodayOutboundMessages(item.session_id);
               if (usedToday >= dailyLimit) {
                 quotaExhaustedSessions.add(item.session_id);
+                db.updateScheduledMessage(item.id, {
+                  scheduled_at: getNextWibResetUtcSql(),
+                  error_message: `Menunggu kuota harian reset (${usedToday}/${dailyLimit})`,
+                  clear_first_due: true,
+                });
                 continue;
               }
             }
             logEntry = db.createMessageLog(schedLogEntry);
           }
 
+          const schedSendOpts =
+            item.send_options && typeof item.send_options === 'object' ? item.send_options : {};
           await QueueService.enqueue(item.session_id, {
             logId: logEntry.id,
             to: item.target_number,
             message: composed,
             respectQuietHours: true,
+            ...schedSendOpts,
             ...(schedMediaItems.length > 0
               ? {
                   ...(String(primarySchedUrl || '').startsWith('local://')
@@ -742,10 +782,43 @@ class SchedulerService {
   }
 
   _maybeAutoPrune() {
-    const enabled = db.getGatewaySetting('auto_prune_enabled', 'false') === 'true';
-    if (!enabled) return;
-
     const now = Date.now();
+    const maxMediaDiskMb = Number(db.getGatewaySetting('max_media_disk_mb', '0')) || 0;
+    const alertDiskMb = Number(db.getGatewaySetting('admin_alert_disk_mb', '0')) || 0;
+    const autoPruneEnabled = db.getGatewaySetting('auto_prune_enabled', 'false') === 'true';
+
+    if (!this.lastDiskCheckAt || now - this.lastDiskCheckAt >= 15 * 60 * 1000) {
+      this.lastDiskCheckAt = now;
+      try {
+        if (maxMediaDiskMb > 0) {
+          const protectedRefs = db.getProtectedLocalMediaRefs();
+          const quotaRes = mediaStore.enforceMediaDiskLimit(maxMediaDiskMb, protectedRefs);
+          if (quotaRes.removed > 0) {
+            appendFileLog(
+              'info',
+              `[DiskQuota] Menghapus ${quotaRes.removed} file media lama (${Math.round(quotaRes.freedBytes / 1024)} KB)`
+            );
+          }
+        }
+        if (alertDiskMb > 0) {
+          const disk = mediaStore.getGatewayDiskMetrics();
+          const dbMeta = db.getDbStatsMeta();
+          const totalMb = Number((((disk.totalNonDbBytes || 0) + (dbMeta.sizeBytes || 0)) / (1024 * 1024)).toFixed(2));
+          if (totalMb >= alertDiskMb) {
+            WebhookService.dispatchAdminAlert('admin.high_disk_usage', {
+              severity: 'warning',
+              session_id: 'system',
+              totalMB: totalMb,
+              thresholdMB: alertDiskMb,
+            }).catch(() => {});
+          }
+        }
+      } catch {
+        // Ignore background disk maintenance error
+      }
+    }
+
+    if (!autoPruneEnabled) return;
     if (now - this.lastPruneAt < 24 * 60 * 60 * 1000) return;
 
     const days = Number(db.getGatewaySetting('log_retention_days', '90')) || 90;

@@ -22,11 +22,12 @@ const {
 
 function sanitizeUser(row) {
   if (!row) return null;
-  const { password_hash, ...safe } = row;
+  const { password_hash, totp_secret_enc, totp_recovery_codes_json, ...safe } = row;
   return {
     ...safe,
     can_create_sessions: Boolean(safe.can_create_sessions),
     is_active: Boolean(safe.is_active),
+    totp_enabled: Boolean(safe.totp_enabled),
   };
 }
 
@@ -594,11 +595,83 @@ function getSessionUsersMap(sessionIds = []) {
 }
 
 
+function setUserTotpConfig(userId, { enabled, secretEnc, recoveryCodesJson } = {}) {
+  const db = getDb();
+  const sets = ["updated_at = datetime('now')"];
+  const params = { id: Number(userId) };
+  if (enabled !== undefined) {
+    sets.push('totp_enabled = @totp_enabled');
+    params.totp_enabled = enabled ? 1 : 0;
+  }
+  if (secretEnc !== undefined) {
+    sets.push('totp_secret_enc = @totp_secret_enc');
+    params.totp_secret_enc = secretEnc || null;
+  }
+  if (recoveryCodesJson !== undefined) {
+    sets.push('totp_recovery_codes_json = @totp_recovery_codes_json');
+    params.totp_recovery_codes_json =
+      recoveryCodesJson === null
+        ? null
+        : typeof recoveryCodesJson === 'string'
+          ? recoveryCodesJson
+          : JSON.stringify(recoveryCodesJson);
+  }
+  db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  return getUserById(userId);
+}
+
+
+function consumeUserRecoveryCode(userId, codeHash) {
+  if (!userId || !codeHash) return false;
+  const db = getDb();
+  const tx = db.transaction(() => {
+    const row = db
+      .prepare('SELECT totp_recovery_codes_json FROM users WHERE id = ?')
+      .get(Number(userId));
+    if (!row || !row.totp_recovery_codes_json) return false;
+    const list = parseJsonSafe(row.totp_recovery_codes_json, []);
+    if (!Array.isArray(list)) return false;
+    const idx = list.indexOf(codeHash);
+    if (idx === -1) return false;
+    const next = list.slice(0, idx).concat(list.slice(idx + 1));
+    db.prepare(
+      "UPDATE users SET totp_recovery_codes_json = ?, updated_at = datetime('now') WHERE id = ?"
+    ).run(JSON.stringify(next), Number(userId));
+    return true;
+  });
+  return tx();
+}
+
+
 function countOwnedSessions(userId) {
   const db = getDb();
   return db
     .prepare("SELECT COUNT(*) AS cnt FROM user_sessions WHERE user_id = ? AND permission = 'owner'")
     .get(Number(userId)).cnt;
+}
+
+
+function getAssignableUsersForSession(sessionId) {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.username, u.full_name, u.role, COALESCE(us.permission, CASE WHEN u.role = 'admin' THEN 'admin' ELSE 'operator' END) AS permission
+       FROM users u
+       LEFT JOIN user_sessions us ON us.user_id = u.id AND us.session_id = ?
+       LEFT JOIN sessions s ON s.session_id = ?
+       WHERE u.is_active = 1
+         AND (u.role = 'admin' OR us.user_id IS NOT NULL OR s.created_by_user_id = u.id)
+       GROUP BY u.id
+       ORDER BY CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END ASC, u.full_name ASC, u.username ASC`
+    )
+    .all(sessionId, sessionId);
+  return rows.map((r) => ({
+    id: Number(r.id),
+    username: r.username,
+    full_name: r.full_name || r.username,
+    role: r.role,
+    permission: r.permission,
+  }));
 }
 
 
@@ -639,4 +712,7 @@ module.exports = {
   getSessionUsers,
   getSessionUsersMap,
   countOwnedSessions,
+  getAssignableUsersForSession,
+  setUserTotpConfig,
+  consumeUserRecoveryCode,
 };

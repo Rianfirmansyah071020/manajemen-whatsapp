@@ -20,12 +20,16 @@ const registerIpLimiter = createApiRateLimiter({
 });
 
 router.post('/login', loginIpLimiter, authController.login);
+router.post('/2fa/verify-login', loginIpLimiter, authController.verify2faLogin);
 router.post('/register', registerIpLimiter, authController.register);
 router.post('/logout', authController.logout);
 router.post('/logout-all', authenticate, authController.logoutAll);
 router.get('/status', authController.status);
 router.get('/me', authenticate, authController.me);
 router.patch('/profile', authenticate, authController.updateProfile);
+router.post('/2fa/setup', authenticate, authController.setup2fa);
+router.post('/2fa/enable', authenticate, authController.enable2fa);
+router.post('/2fa/disable', authenticate, authController.disable2fa);
 router.get('/sessions', authenticate, authController.listAuthSessions);
 router.delete('/sessions/:jti', authenticate, authController.revokeAuthSessionById);
 router.get('/api-keys', authenticate, authController.listApiKeys);

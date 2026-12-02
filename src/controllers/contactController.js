@@ -281,6 +281,19 @@ async function createOrUpdateContact(req, res) {
       tagIds: validatedTagIds,
     });
 
+    if (
+      contact?.is_opted_out &&
+      db.getGatewaySetting('global_optout_enabled', 'false') === 'true' &&
+      typeof db.addGlobalBlocklist === 'function'
+    ) {
+      db.addGlobalBlocklist({
+        phone_number: digits,
+        reason: `Opt-out via kontak sesi ${sessionId}`,
+        source: 'session_optout',
+        created_by_user_id: req.auth?.userId || null,
+      });
+    }
+
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'contact.upsert',
@@ -323,6 +336,18 @@ async function updateContact(req, res) {
     }
 
     const updated = db.updateSessionContact(contactId, fields);
+    if (
+      fields.is_opted_out === true &&
+      db.getGatewaySetting('global_optout_enabled', 'false') === 'true' &&
+      typeof db.addGlobalBlocklist === 'function'
+    ) {
+      db.addGlobalBlocklist({
+        phone_number: updated?.phone_number || existing.phone_number,
+        reason: `Opt-out via kontak sesi ${sessionId}`,
+        source: 'session_optout',
+        created_by_user_id: req.auth?.userId || null,
+      });
+    }
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'contact.update',
@@ -701,6 +726,23 @@ async function bulkActionContacts(req, res) {
     }
 
     const result = db.bulkActionSessionContacts(sessionId, { contactIds, action, tagId });
+    if (
+      action === 'opt_out' &&
+      db.getGatewaySetting('global_optout_enabled', 'false') === 'true' &&
+      typeof db.addGlobalBlocklist === 'function'
+    ) {
+      for (const cid of contactIds) {
+        const c = db.getSessionContactById(cid);
+        if (c && c.session_id === sessionId && c.is_opted_out) {
+          db.addGlobalBlocklist({
+            phone_number: c.phone_number,
+            reason: `Bulk opt-out via sesi ${sessionId}`,
+            source: 'session_optout',
+            created_by_user_id: req.auth?.userId || null,
+          });
+        }
+      }
+    }
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: `contacts.${action}`,
@@ -711,6 +753,109 @@ async function bulkActionContacts(req, res) {
     return res.json({ success: true, data: result });
   } catch (err) {
     return sendServerError(res, err);
+  }
+}
+
+async function getContactProfile(req, res) {
+  try {
+    const { sessionId } = req.params;
+    if (!requireSessionOr404(sessionId, res)) return undefined;
+    const peer = String(req.query?.peer || '').trim();
+    if (!peer) {
+      return res.status(400).json({ success: false, error: 'Parameter peer wajib diisi' });
+    }
+    const profile = await SessionManager.getContactProfileInfo(sessionId, peer);
+    return res.json({ success: true, data: profile });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function blockOrUnblockContact(req, res) {
+  try {
+    const { sessionId } = req.params;
+    if (!requireSessionOr404(sessionId, res)) return undefined;
+    const peer = String(req.body?.peer || '').trim();
+    if (!peer) {
+      return res.status(400).json({ success: false, error: 'peer wajib diisi' });
+    }
+    const block =
+      req.body?.block !== undefined ? db.parseStrictBoolean(req.body.block, true) === true : true;
+    const addToGlobal = db.parseStrictBoolean(req.body?.addToGlobalBlocklist, false) === true;
+
+    let waResult = { peer, blocked: block, waSynced: false };
+    try {
+      const r = await SessionManager.blockOrUnblockContact(sessionId, peer, block);
+      waResult = { ...r, waSynced: true };
+    } catch (waErr) {
+      if (!addToGlobal) {
+        return res.status(409).json({ success: false, error: waErr.message });
+      }
+    }
+
+    if (addToGlobal) {
+      if (block) {
+        db.addGlobalBlocklist({
+          phone_number: peer,
+          reason: `Diblokir dari Inbox sesi ${sessionId}`,
+          source: 'inbox_block',
+          created_by_user_id: req.auth?.userId || null,
+        });
+      } else {
+        db.removeGlobalBlocklist(peer);
+      }
+    }
+
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: block ? 'contact.wa_block' : 'contact.wa_unblock',
+      target: sessionId,
+      detail: `${peer} (global=${addToGlobal})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({
+      success: true,
+      data: { ...waResult, isGloballyBlocked: db.isGlobalBlocklisted(peer) },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function getDuplicateContacts(req, res) {
+  try {
+    const { sessionId } = req.params;
+    if (!requireSessionOr404(sessionId, res)) return undefined;
+    const groups = db.findDuplicateContacts(sessionId);
+    return res.json({ success: true, data: groups });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function mergeDuplicateContacts(req, res) {
+  try {
+    const { sessionId } = req.params;
+    if (!requireSessionOr404(sessionId, res)) return undefined;
+    const primaryId = Number(req.body?.primaryId);
+    const duplicateIds = Array.isArray(req.body?.duplicateIds) ? req.body.duplicateIds : [];
+    if (!Number.isInteger(primaryId) || primaryId <= 0 || duplicateIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'primaryId dan minimal 1 duplicateIds wajib diisi',
+      });
+    }
+    const result = db.mergeContacts(sessionId, { primaryId, duplicateIds });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'contacts.merge',
+      target: sessionId,
+      detail: `Primary #${primaryId} menggabungkan ${result.mergedCount} duplikat`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
   }
 }
 
@@ -731,4 +876,8 @@ module.exports = {
   createTag,
   updateTag,
   deleteTag,
+  getContactProfile,
+  blockOrUnblockContact,
+  getDuplicateContacts,
+  mergeDuplicateContacts,
 };

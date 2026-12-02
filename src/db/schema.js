@@ -3,6 +3,7 @@
 const Database = require('better-sqlite3');
 const core = require('./core');
 const { seedDefaultMessageTokensInDb } = require('./tokens');
+const { encryptSecret, decryptSecret, hmacSha256Hex, isEncryptedSecret } = require('../utils/cryptoStore');
 
 const {
   closeDb,
@@ -149,7 +150,7 @@ function initDb(customPath) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       session_id TEXT NOT NULL,
       keyword TEXT NOT NULL,
-      match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('exact', 'contains')),
+      match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('exact', 'contains', 'regex')),
       reply_text TEXT NOT NULL,
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -360,6 +361,62 @@ function initDb(customPath) {
       FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS poll_votes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL,
+      parent_wa_message_id TEXT NOT NULL,
+      voter_jid TEXT NOT NULL,
+      selected_options_json TEXT NOT NULL DEFAULT '[]',
+      interacted_at_ts INTEGER,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(session_id, parent_wa_message_id, voter_jid),
+      FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_poll_votes_parent ON poll_votes(session_id, parent_wa_message_id);
+
+    CREATE TABLE IF NOT EXISTS inbox_conversations_meta (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL,
+      peer_key TEXT NOT NULL,
+      assigned_user_id INTEGER,
+      ticket_status TEXT NOT NULL DEFAULT 'open' CHECK (ticket_status IN ('open', 'pending', 'resolved')),
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      is_muted INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(session_id, peer_key),
+      FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE,
+      FOREIGN KEY (assigned_user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_inbox_meta_assign ON inbox_conversations_meta(session_id, assigned_user_id, ticket_status);
+
+    CREATE TABLE IF NOT EXISTS inbox_internal_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL,
+      peer_key TEXT NOT NULL,
+      author_user_id INTEGER,
+      author_name TEXT NOT NULL DEFAULT 'System',
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE,
+      FOREIGN KEY (author_user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_inbox_notes_peer ON inbox_internal_notes(session_id, peer_key, id);
+
+    CREATE TABLE IF NOT EXISTS global_blocklist (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      phone_number TEXT NOT NULL UNIQUE,
+      reason TEXT,
+      source TEXT NOT NULL DEFAULT 'manual',
+      created_by_user_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_global_blocklist_phone ON global_blocklist(phone_number);
+
     CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
     CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username));
     CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
@@ -371,8 +428,6 @@ function initDb(customPath) {
     CREATE INDEX IF NOT EXISTS idx_logs_dir_id_desc ON message_logs(direction, id DESC);
     CREATE INDEX IF NOT EXISTS idx_logs_session_dir_status_created ON message_logs(session_id, direction, status, created_at);
     CREATE INDEX IF NOT EXISTS idx_logs_session_dir_created_status ON message_logs(session_id, direction, created_at DESC, status);
-    CREATE INDEX IF NOT EXISTS idx_logs_session_peer_dir_id ON message_logs(session_id, peer_key, direction, id DESC);
-    CREATE INDEX IF NOT EXISTS idx_logs_inbox_unread ON message_logs(session_id, direction, peer_key, id);
     CREATE INDEX IF NOT EXISTS idx_logs_session_status_id ON message_logs(session_id, status, id DESC);
     CREATE INDEX IF NOT EXISTS idx_logs_job_id ON message_logs(job_id);
     CREATE INDEX IF NOT EXISTS idx_logs_target ON message_logs(session_id, target_number, id DESC);
@@ -412,6 +467,10 @@ function initDb(customPath) {
   ensureColumn(db, 'users', 'failed_login_count', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'users', 'locked_until', 'TEXT');
   ensureColumn(db, 'users', 'updated_at', 'TEXT');
+  ensureColumn(db, 'users', 'totp_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'totp_secret_enc', 'TEXT');
+  ensureColumn(db, 'users', 'totp_recovery_codes_json', 'TEXT');
+  ensureColumn(db, 'sessions', 'api_key_hash', 'TEXT');
   ensureColumn(db, 'sessions', 'created_by_user_id', 'INTEGER');
   ensureColumn(db, 'sessions', 'daily_limit', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'sessions', 'groups_synced_at', 'TEXT');
@@ -424,6 +483,14 @@ function initDb(customPath) {
   ensureColumn(db, 'sessions', 'device_pushname', 'TEXT');
   ensureColumn(db, 'sessions', 'queue_manual_paused', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'sessions', 'hourly_limit', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'sessions', 'warmup_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'sessions', 'warmup_start_date', 'TEXT');
+  ensureColumn(db, 'sessions', 'warmup_initial_limit', 'INTEGER NOT NULL DEFAULT 20');
+  ensureColumn(db, 'sessions', 'warmup_daily_increment', 'INTEGER NOT NULL DEFAULT 20');
+  ensureColumn(db, 'sessions', 'warmup_max_limit', 'INTEGER NOT NULL DEFAULT 500');
+  ensureColumn(db, 'sessions', 'auto_reject_calls', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'sessions', 'call_reject_message', 'TEXT');
+  ensureColumn(db, 'sessions', 'is_hibernated', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'sessions', 'updated_at', 'TEXT');
   ensureColumn(db, 'message_logs', 'triggered_by', 'TEXT');
   ensureColumn(db, 'message_logs', 'peer_key', 'TEXT');
@@ -441,7 +508,9 @@ function initDb(customPath) {
   ensureColumn(db, 'message_logs', 'poll_options_json', "TEXT DEFAULT '[]'");
   ensureColumn(db, 'scheduled_messages', 'first_due_at', 'TEXT');
   ensureColumn(db, 'scheduled_messages', 'media_items_json', "TEXT DEFAULT '[]'");
+  ensureColumn(db, 'scheduled_messages', 'send_options_json', "TEXT DEFAULT '{}'");
   ensureColumn(db, 'scheduled_campaigns', 'media_items_json', "TEXT DEFAULT '[]'");
+  ensureColumn(db, 'scheduled_campaigns', 'send_options_json', "TEXT DEFAULT '{}'");
   ensureColumn(db, 'scheduled_campaigns', 'recurrence_anchor_at', 'TEXT');
   ensureColumn(db, 'scheduled_campaigns', 'active_batch_id', 'TEXT');
   ensureColumn(db, 'scheduled_campaign_runs', 'batch_id', 'TEXT');
@@ -451,8 +520,75 @@ function initDb(customPath) {
   ensureColumn(db, 'auto_replies', 'active_start', 'TEXT');
   ensureColumn(db, 'auto_replies', 'active_end', 'TEXT');
   ensureColumn(db, 'auto_replies', 'cooldown_seconds', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'auto_replies', 'priority', 'INTEGER NOT NULL DEFAULT 100');
+  ensureColumn(db, 'auto_replies', 'active_days', 'TEXT');
+  ensureColumn(db, 'auto_replies', 'reply_as_quote', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'auto_replies', 'allow_groups', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'auto_replies', 'is_fallback', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'auto_replies', 'hit_count', 'INTEGER NOT NULL DEFAULT 0');
+
+  const arSchemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'auto_replies'")
+    .get();
+  if (arSchemaRow?.sql && !arSchemaRow.sql.includes("'regex'")) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE auto_replies_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          session_id TEXT NOT NULL,
+          keyword TEXT NOT NULL,
+          match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('exact', 'contains', 'regex')),
+          reply_text TEXT NOT NULL,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          media_url TEXT,
+          active_start TEXT,
+          active_end TEXT,
+          cooldown_seconds INTEGER NOT NULL DEFAULT 0,
+          priority INTEGER NOT NULL DEFAULT 100,
+          active_days TEXT,
+          reply_as_quote INTEGER NOT NULL DEFAULT 1,
+          allow_groups INTEGER NOT NULL DEFAULT 0,
+          is_fallback INTEGER NOT NULL DEFAULT 0,
+          hit_count INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+        );
+        INSERT INTO auto_replies_new (
+          id, session_id, keyword, match_type, reply_text, is_active,
+          media_url, active_start, active_end, cooldown_seconds,
+          priority, active_days, reply_as_quote, allow_groups, is_fallback, hit_count,
+          created_at, updated_at
+        )
+        SELECT
+          id, session_id, keyword, match_type, reply_text, is_active,
+          media_url, active_start, active_end, cooldown_seconds,
+          priority, active_days, reply_as_quote, allow_groups, is_fallback, hit_count,
+          created_at, updated_at
+        FROM auto_replies;
+        DROP TABLE auto_replies;
+        ALTER TABLE auto_replies_new RENAME TO auto_replies;
+        CREATE INDEX IF NOT EXISTS idx_autoreply_session ON auto_replies(session_id, is_active);
+        COMMIT;
+      `);
+    } catch (migErr) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw migErr;
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
   ensureColumn(db, 'webhook_logs', 'payload_json', 'TEXT');
+  ensureColumn(db, 'webhook_logs', 'status_reason', 'TEXT');
+  ensureColumn(db, 'message_logs', 'is_starred', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'inbox_conversations_meta', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'inbox_conversations_meta', 'is_muted', 'INTEGER NOT NULL DEFAULT 0');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_api_key_hash ON sessions(api_key_hash)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_logs_session_peer ON message_logs(session_id, peer_key, id DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_logs_session_peer_dir_id ON message_logs(session_id, peer_key, direction, id DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_logs_inbox_unread ON message_logs(session_id, direction, peer_key, id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_logs_session_waid ON message_logs(session_id, wa_message_id)');
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_logs_idempotency ON message_logs(session_id, idempotency_key)'
@@ -484,8 +620,18 @@ function initDb(customPath) {
   seedSetting.run('batch_cooldown_every', '0');
   seedSetting.run('batch_cooldown_ms', '30000');
   seedSetting.run('auto_optout_enabled', 'true');
+  seedSetting.run('global_optout_enabled', 'false');
   seedSetting.run('auto_optout_keywords', 'STOP,BERHENTI,UNSUB,UNSUBSCRIBE');
   seedSetting.run('default_daily_limit', '0');
+  seedSetting.run('max_media_disk_mb', '0');
+  seedSetting.run('admin_alert_webhook_url', '');
+  seedSetting.run('admin_alert_disk_mb', '0');
+  seedSetting.run(
+    'strict_media_magic',
+    String(process.env.STRICT_MEDIA_MAGIC ?? (process.env.NODE_ENV === 'production' ? 'true' : 'false')).toLowerCase() === 'true'
+      ? 'true'
+      : 'false'
+  );
   seedSetting.run('allow_public_registration', String(process.env.ALLOW_PUBLIC_REGISTRATION ?? 'true'));
   seedSetting.run(
     'registration_default_can_create',
@@ -495,6 +641,101 @@ function initDb(customPath) {
     'registration_default_max_sessions',
     String(process.env.REGISTRATION_DEFAULT_MAX_SESSIONS ?? process.env.DEFAULT_USER_MAX_SESSIONS ?? '3')
   );
+
+  // Idempotent encryption-at-rest migration for legacy plaintext session secrets.
+  const sessionSecretRows = db
+    .prepare('SELECT session_id, api_key, api_key_hash, webhook_secret FROM sessions')
+    .all();
+  const pendingMigrations = sessionSecretRows.filter(
+    (r) =>
+      !isEncryptedSecret(r.api_key) ||
+      !r.api_key_hash ||
+      (r.webhook_secret && !isEncryptedSecret(r.webhook_secret))
+  );
+  if (pendingMigrations.length > 0) {
+    const updSecret = db.prepare(
+      'UPDATE sessions SET api_key = ?, api_key_hash = ?, webhook_secret = ? WHERE session_id = ?'
+    );
+    const migTx = db.transaction((rows) => {
+      for (const r of rows) {
+        const plainApi = decryptSecret(r.api_key) || String(r.api_key || '');
+        const keyHash = plainApi ? hmacSha256Hex(plainApi) : r.api_key_hash;
+        const encApi = plainApi ? encryptSecret(plainApi) : r.api_key;
+        const plainWh = r.webhook_secret ? decryptSecret(r.webhook_secret) || r.webhook_secret : null;
+        const encWh = plainWh ? encryptSecret(plainWh) : null;
+        updSecret.run(encApi, keyHash, encWh, r.session_id);
+      }
+    });
+    migTx(pendingMigrations);
+  }
+
+  // Optional FTS5 full-text indexes (trigram tokenizer for fast substring search on logs & contacts).
+  let ftsReady = false;
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS message_logs_fts USING fts5(
+        session_id,
+        target_number,
+        peer_key,
+        content,
+        content='message_logs',
+        content_rowid='id',
+        tokenize='trigram'
+      );
+      CREATE TRIGGER IF NOT EXISTS trg_msg_logs_fts_ai AFTER INSERT ON message_logs BEGIN
+        INSERT INTO message_logs_fts(rowid, session_id, target_number, peer_key, content)
+        VALUES (new.id, COALESCE(new.session_id,''), COALESCE(new.target_number,''), COALESCE(new.peer_key,''), COALESCE(new.content,''));
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_msg_logs_fts_ad AFTER DELETE ON message_logs BEGIN
+        INSERT INTO message_logs_fts(message_logs_fts, rowid, session_id, target_number, peer_key, content)
+        VALUES ('delete', old.id, COALESCE(old.session_id,''), COALESCE(old.target_number,''), COALESCE(old.peer_key,''), COALESCE(old.content,''));
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_msg_logs_fts_au AFTER UPDATE OF session_id, target_number, peer_key, content ON message_logs BEGIN
+        INSERT INTO message_logs_fts(message_logs_fts, rowid, session_id, target_number, peer_key, content)
+        VALUES ('delete', old.id, COALESCE(old.session_id,''), COALESCE(old.target_number,''), COALESCE(old.peer_key,''), COALESCE(old.content,''));
+        INSERT INTO message_logs_fts(rowid, session_id, target_number, peer_key, content)
+        VALUES (new.id, COALESCE(new.session_id,''), COALESCE(new.target_number,''), COALESCE(new.peer_key,''), COALESCE(new.content,''));
+      END;
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS session_contacts_fts USING fts5(
+        session_id UNINDEXED,
+        phone_number,
+        name,
+        notes,
+        custom_fields_json,
+        content='session_contacts',
+        content_rowid='id',
+        tokenize='trigram'
+      );
+      CREATE TRIGGER IF NOT EXISTS trg_contacts_fts_ai AFTER INSERT ON session_contacts BEGIN
+        INSERT INTO session_contacts_fts(rowid, session_id, phone_number, name, notes, custom_fields_json)
+        VALUES (new.id, new.session_id, COALESCE(new.phone_number,''), COALESCE(new.name,''), COALESCE(new.notes,''), COALESCE(new.custom_fields_json,''));
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_contacts_fts_ad AFTER DELETE ON session_contacts BEGIN
+        INSERT INTO session_contacts_fts(session_contacts_fts, rowid, session_id, phone_number, name, notes, custom_fields_json)
+        VALUES ('delete', old.id, old.session_id, COALESCE(old.phone_number,''), COALESCE(old.name,''), COALESCE(old.notes,''), COALESCE(old.custom_fields_json,''));
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_contacts_fts_au AFTER UPDATE OF session_id, phone_number, name, notes, custom_fields_json ON session_contacts BEGIN
+        INSERT INTO session_contacts_fts(session_contacts_fts, rowid, session_id, phone_number, name, notes, custom_fields_json)
+        VALUES ('delete', old.id, old.session_id, COALESCE(old.phone_number,''), COALESCE(old.name,''), COALESCE(old.notes,''), COALESCE(old.custom_fields_json,''));
+        INSERT INTO session_contacts_fts(rowid, session_id, phone_number, name, notes, custom_fields_json)
+        VALUES (new.id, new.session_id, COALESCE(new.phone_number,''), COALESCE(new.name,''), COALESCE(new.notes,''), COALESCE(new.custom_fields_json,''));
+      END;
+    `);
+    const ftsBackfilled = db
+      .prepare("SELECT value FROM gateway_settings WHERE key = 'fts5_backfilled_v1'")
+      .get();
+    if (!ftsBackfilled) {
+      db.exec("INSERT INTO message_logs_fts(message_logs_fts) VALUES('rebuild');");
+      db.exec("INSERT INTO session_contacts_fts(session_contacts_fts) VALUES('rebuild');");
+      seedSetting.run('fts5_backfilled_v1', '1');
+    }
+    ftsReady = true;
+  } catch (ftsErr) {
+    console.warn(`[DB] FTS5 tidak aktif (fallback ke LIKE): ${ftsErr.message}`);
+    ftsReady = false;
+  }
+  core.setDbState({ fts5Available: ftsReady });
 
   const tokensSeededV1 = db
     .prepare("SELECT value FROM gateway_settings WHERE key = 'message_tokens_seeded_v1'")

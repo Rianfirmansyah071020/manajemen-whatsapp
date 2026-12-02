@@ -297,6 +297,34 @@ export async function loadAuditLogs(page = 1) {
   }
 }
 
+export async function loadGlobalBlocklist() {
+  const container = byId('globalBlocklistList');
+  if (!container) return;
+  try {
+    const res = await apiFetch('/api/system/blocklist?limit=50');
+    const rows = Array.isArray(res.data) ? res.data : [];
+    if (rows.length === 0) {
+      container.innerHTML = '<p class="text-[11px] app-text-muted">Belum ada nomor dalam Global Blocklist.</p>';
+      return;
+    }
+    container.innerHTML = rows
+      .map(
+        (r) => `
+        <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+          <div class="min-w-0">
+            <span class="font-mono font-bold app-text-primary">${escapeHtml(r.phone_number)}</span>
+            <span class="app-badge app-badge-neutral text-[11px] ml-1.5">${escapeHtml(r.source || 'manual')}</span>
+            ${r.reason ? `<span class="text-[11px] app-text-muted ml-1.5">${escapeHtml(r.reason)}</span>` : ''}
+          </div>
+          <button type="button" data-remove-blocklist="${escapeHtml(r.phone_number)}" class="app-btn app-btn-xs app-btn-secondary shrink-0">Hapus</button>
+        </div>`
+      )
+      .join('');
+  } catch (err) {
+    container.innerHTML = `<p class="text-[11px] text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
+}
+
 export async function loadSystemAdminData() {
   try {
     const [settingsRes, metricsRes] = await Promise.all([
@@ -310,6 +338,10 @@ export async function loadSystemAdminData() {
     byId('setMaxDelay').value = cfg.queue_max_delay_ms ?? '5500';
     byId('setRetentionDays').value = cfg.log_retention_days ?? '90';
     byId('setAutoPrune').checked = cfg.auto_prune_enabled === 'true';
+    byId('setMaxMediaDiskMb').value = cfg.max_media_disk_mb ?? '0';
+    byId('setAdminAlertDiskMb').value = cfg.admin_alert_disk_mb ?? '0';
+    byId('setAdminAlertWebhookUrl').value = cfg.admin_alert_webhook_url ?? '';
+    byId('setStrictMediaMagic').checked = cfg.strict_media_magic === 'true';
     byId('setBatchEvery').value = cfg.batch_cooldown_every ?? '0';
     byId('setBatchCooldownMs').value = cfg.batch_cooldown_ms ?? '30000';
     byId('setQuietHoursEnabled').checked = cfg.quiet_hours_enabled === 'true';
@@ -317,7 +349,9 @@ export async function loadSystemAdminData() {
     byId('setQuietEnd').value = cfg.quiet_hours_end ?? '07:00';
     byId('setTypingSim').checked = cfg.typing_simulation_enabled !== 'false';
     byId('setAutoOptOutEnabled').checked = cfg.auto_optout_enabled !== 'false';
+    byId('setGlobalOptOutEnabled').checked = cfg.global_optout_enabled === 'true';
     byId('setAutoOptOutKeywords').value = cfg.auto_optout_keywords ?? 'STOP,BERHENTI,UNSUB,UNSUBSCRIBE';
+    loadGlobalBlocklist();
     byId('setDefaultDailyLimit').value = cfg.default_daily_limit ?? '0';
     byId('setAllowRegistration').checked = cfg.allow_public_registration !== 'false';
     byId('setRegCanCreate').checked = cfg.registration_default_can_create !== 'false';
@@ -365,6 +399,10 @@ export async function loadSystemAdminData() {
         <div>
           <dt class="app-text-muted">Browser &amp; SQLite</dt>
           <dd class="font-mono font-semibold app-text-primary">${m.activeBrowsers ?? 0} aktif | ${m.database?.sizeMB ?? 0} MB</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Disk Media &amp; Auth</dt>
+          <dd class="font-mono font-semibold app-text-primary">Media ${m.disk?.mediaMB ?? 0} MB (${m.disk?.mediaFileCount ?? 0} file) | Auth/Cache ${(Number(m.disk?.authMB || 0) + Number(m.disk?.cacheMB || 0)).toFixed(2)} MB | Total ${m.disk?.totalMB ?? 0} MB</dd>
         </div>
         <div>
           <dt class="app-text-muted">Mesin Antrean</dt>
@@ -540,6 +578,10 @@ export function bindSystemEvents() {
           queue_max_delay_ms: Number(byId('setMaxDelay').value),
           log_retention_days: Number(byId('setRetentionDays').value),
           auto_prune_enabled: byId('setAutoPrune').checked,
+          max_media_disk_mb: Math.max(0, Number(byId('setMaxMediaDiskMb').value || 0)),
+          admin_alert_disk_mb: Math.max(0, Number(byId('setAdminAlertDiskMb').value || 0)),
+          admin_alert_webhook_url: byId('setAdminAlertWebhookUrl').value.trim(),
+          strict_media_magic: byId('setStrictMediaMagic').checked,
           batch_cooldown_every: Number(byId('setBatchEvery').value || 0),
           batch_cooldown_ms: Number(byId('setBatchCooldownMs').value || 0),
           quiet_hours_enabled: byId('setQuietHoursEnabled').checked,
@@ -547,6 +589,7 @@ export function bindSystemEvents() {
           quiet_hours_end: byId('setQuietEnd').value || '07:00',
           typing_simulation_enabled: byId('setTypingSim').checked,
           auto_optout_enabled: byId('setAutoOptOutEnabled').checked,
+          global_optout_enabled: byId('setGlobalOptOutEnabled').checked,
           auto_optout_keywords: byId('setAutoOptOutKeywords').value.trim() || 'STOP,BERHENTI',
           default_daily_limit: Math.max(0, Number(byId('setDefaultDailyLimit').value || 0)),
           allow_public_registration: allowReg,
@@ -606,5 +649,39 @@ export function bindSystemEvents() {
     if (dfVal) params.set('dateFrom', dfVal);
     if (dtVal) params.set('dateTo', dtVal);
     downloadAuthorizedFile(`/api/system/audit-logs/export?${params.toString()}`, 'audit-logs.csv');
+  });
+
+  byId('globalBlocklistForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const phone = byId('globalBlocklistPhone')?.value.trim() || '';
+    const reason = byId('globalBlocklistReason')?.value.trim() || '';
+    if (!phone) return showToast('Masukkan nomor telepon yang ingin diblokir', 'warn');
+    try {
+      await apiFetch('/api/system/blocklist', {
+        method: 'POST',
+        body: JSON.stringify({ phone_number: phone, reason }),
+      });
+      if (byId('globalBlocklistPhone')) byId('globalBlocklistPhone').value = '';
+      if (byId('globalBlocklistReason')) byId('globalBlocklistReason').value = '';
+      showToast('Nomor ditambahkan ke Global Blocklist', 'success');
+      await loadGlobalBlocklist();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  byId('globalBlocklistList')?.addEventListener('click', async (e) => {
+    const rmBtn = e.target.closest('button[data-remove-blocklist]');
+    if (!rmBtn) return;
+    const phone = rmBtn.dataset.removeBlocklist;
+    rmBtn.disabled = true;
+    try {
+      await apiFetch(`/api/system/blocklist/${encodeURIComponent(phone)}`, { method: 'DELETE' });
+      showToast(`${phone} dihapus dari Global Blocklist`, 'info');
+      await loadGlobalBlocklist();
+    } catch (err) {
+      showToast(err.message, 'error');
+      rmBtn.disabled = false;
+    }
   });
 }

@@ -176,6 +176,47 @@ function deleteTemplate(id) {
 }
 
 
+function normalizeActiveDays(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const list = Array.isArray(raw)
+    ? raw
+    : String(raw)
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s !== '');
+  const nums = Array.from(
+    new Set(list.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))
+  ).sort((a, b) => a - b);
+  return nums.length > 0 ? nums.join(',') : null;
+}
+
+
+function normalizeAutoReplyMatchType(raw) {
+  if (raw === 'exact' || raw === 'regex') return raw;
+  return 'contains';
+}
+
+
+function hydrateAutoReply(row) {
+  if (!row) return null;
+  const activeDaysStr = row.active_days ? String(row.active_days).trim() : null;
+  return {
+    ...row,
+    match_type: normalizeAutoReplyMatchType(row.match_type),
+    is_active: Boolean(row.is_active),
+    priority: Number(row.priority ?? 100),
+    active_days: activeDaysStr || null,
+    active_days_list: activeDaysStr
+      ? activeDaysStr.split(',').map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)
+      : [],
+    reply_as_quote: row.reply_as_quote === undefined || row.reply_as_quote === null ? true : Boolean(row.reply_as_quote),
+    allow_groups: Boolean(row.allow_groups),
+    is_fallback: Boolean(row.is_fallback),
+    hit_count: Number(row.hit_count || 0),
+  };
+}
+
+
 function createAutoReply({
   session_id,
   keyword,
@@ -186,29 +227,42 @@ function createAutoReply({
   active_start = null,
   active_end = null,
   cooldown_seconds = 0,
+  priority = 100,
+  active_days = null,
+  reply_as_quote = true,
+  allow_groups = false,
+  is_fallback = false,
 }) {
   const db = getDb();
+  const isFallbackInt = parseStrictBoolean(is_fallback, false) === true ? 1 : 0;
   const info = db
     .prepare(
       `INSERT INTO auto_replies (
          session_id, keyword, match_type, reply_text, is_active,
-         media_url, active_start, active_end, cooldown_seconds
+         media_url, active_start, active_end, cooldown_seconds,
+         priority, active_days, reply_as_quote, allow_groups, is_fallback
        )
        VALUES (
          @session_id, @keyword, @match_type, @reply_text, @is_active,
-         @media_url, @active_start, @active_end, @cooldown_seconds
+         @media_url, @active_start, @active_end, @cooldown_seconds,
+         @priority, @active_days, @reply_as_quote, @allow_groups, @is_fallback
        )`
     )
     .run({
       session_id,
-      keyword,
-      match_type: match_type === 'exact' ? 'exact' : 'contains',
+      keyword: isFallbackInt && !keyword ? '*' : keyword,
+      match_type: normalizeAutoReplyMatchType(match_type),
       reply_text,
       is_active: is_active ? 1 : 0,
       media_url: media_url || null,
       active_start: active_start || null,
       active_end: active_end || null,
       cooldown_seconds: Math.max(0, Math.floor(Number(cooldown_seconds) || 0)),
+      priority: Number.isFinite(Number(priority)) ? Math.floor(Number(priority)) : 100,
+      active_days: normalizeActiveDays(active_days),
+      reply_as_quote: parseStrictBoolean(reply_as_quote, true) === false ? 0 : 1,
+      allow_groups: parseStrictBoolean(allow_groups, false) === true ? 1 : 0,
+      is_fallback: isFallbackInt,
     });
   return getAutoReplyById(info.lastInsertRowid);
 }
@@ -217,7 +271,7 @@ function createAutoReply({
 function getAutoReplyById(id) {
   const db = getDb();
   const row = db.prepare('SELECT * FROM auto_replies WHERE id = ?').get(Number(id));
-  return row ? { ...row, is_active: Boolean(row.is_active) } : null;
+  return hydrateAutoReply(row);
 }
 
 
@@ -241,9 +295,9 @@ function listAutoReplies({ session_id, session_ids } = {}) {
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   return db
-    .prepare(`SELECT * FROM auto_replies ${whereSql} ORDER BY id DESC`)
+    .prepare(`SELECT * FROM auto_replies ${whereSql} ORDER BY is_fallback ASC, priority ASC, id DESC`)
     .all(params)
-    .map((r) => ({ ...r, is_active: Boolean(r.is_active) }));
+    .map(hydrateAutoReply);
 }
 
 
@@ -282,9 +336,9 @@ function queryAutoReplies({ session_id, session_ids, q = '', isActive, page = 1,
   const total = db.prepare(`SELECT COUNT(*) AS cnt FROM auto_replies ${whereSql}`).get(params).cnt;
   const pg = buildPaginationMeta(total, page, limit, 200);
   const rows = db
-    .prepare(`SELECT * FROM auto_replies ${whereSql} ORDER BY id DESC LIMIT @limit OFFSET @offset`)
+    .prepare(`SELECT * FROM auto_replies ${whereSql} ORDER BY is_fallback ASC, priority ASC, id DESC LIMIT @limit OFFSET @offset`)
     .all({ ...params, limit: pg.limit, offset: pg.offset })
-    .map((r) => ({ ...r, is_active: Boolean(r.is_active) }));
+    .map(hydrateAutoReply);
 
   return { rows, total: pg.total, page: pg.page, limit: pg.limit, totalPages: pg.totalPages };
 }
@@ -293,8 +347,21 @@ function queryAutoReplies({ session_id, session_ids, q = '', isActive, page = 1,
 function getActiveAutoReplies(sessionId) {
   if (!core.state.dbInstance) return [];
   return core.state.dbInstance
-    .prepare('SELECT * FROM auto_replies WHERE session_id = ? AND is_active = 1 ORDER BY id ASC')
-    .all(sessionId);
+    .prepare(
+      'SELECT * FROM auto_replies WHERE session_id = ? AND is_active = 1 ORDER BY is_fallback ASC, priority ASC, id ASC'
+    )
+    .all(sessionId)
+    .map(hydrateAutoReply);
+}
+
+
+function incrementAutoReplyHitCount(id) {
+  if (!core.state.dbInstance || !id) return;
+  try {
+    core.state.dbInstance
+      .prepare('UPDATE auto_replies SET hit_count = hit_count + 1 WHERE id = ?')
+      .run(Number(id));
+  } catch {}
 }
 
 
@@ -308,7 +375,7 @@ function updateAutoReply(id, fields = {}) {
   }
   if (fields.match_type !== undefined) {
     sets.push('match_type = @match_type');
-    params.match_type = fields.match_type === 'exact' ? 'exact' : 'contains';
+    params.match_type = normalizeAutoReplyMatchType(fields.match_type);
   }
   if (fields.reply_text !== undefined) {
     sets.push('reply_text = @reply_text');
@@ -334,6 +401,26 @@ function updateAutoReply(id, fields = {}) {
     sets.push('cooldown_seconds = @cooldown_seconds');
     params.cooldown_seconds = Math.max(0, Math.floor(Number(fields.cooldown_seconds) || 0));
   }
+  if (fields.priority !== undefined) {
+    sets.push('priority = @priority');
+    params.priority = Number.isFinite(Number(fields.priority)) ? Math.floor(Number(fields.priority)) : 100;
+  }
+  if (fields.active_days !== undefined) {
+    sets.push('active_days = @active_days');
+    params.active_days = normalizeActiveDays(fields.active_days);
+  }
+  if (fields.reply_as_quote !== undefined) {
+    sets.push('reply_as_quote = @reply_as_quote');
+    params.reply_as_quote = parseStrictBoolean(fields.reply_as_quote, true) === false ? 0 : 1;
+  }
+  if (fields.allow_groups !== undefined) {
+    sets.push('allow_groups = @allow_groups');
+    params.allow_groups = parseStrictBoolean(fields.allow_groups, false) === true ? 1 : 0;
+  }
+  if (fields.is_fallback !== undefined) {
+    sets.push('is_fallback = @is_fallback');
+    params.is_fallback = parseStrictBoolean(fields.is_fallback, false) === true ? 1 : 0;
+  }
   db.prepare(`UPDATE auto_replies SET ${sets.join(', ')} WHERE id = @id`).run(params);
   return getAutoReplyById(id);
 }
@@ -342,6 +429,12 @@ function updateAutoReply(id, fields = {}) {
 function deleteAutoReply(id) {
   const db = getDb();
   return db.prepare('DELETE FROM auto_replies WHERE id = ?').run(Number(id)).changes > 0;
+}
+
+
+function hydrateSendOptions(rawJson) {
+  const parsed = parseJsonSafe(rawJson || '{}', {});
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
 }
 
 
@@ -357,6 +450,7 @@ function hydrateScheduledMessage(row) {
   return {
     ...row,
     media_items,
+    send_options: hydrateSendOptions(row.send_options_json),
   };
 }
 
@@ -368,19 +462,21 @@ function createScheduledMessage({
   content,
   media_url = null,
   media_items = [],
+  send_options = {},
   scheduled_at,
   created_by = null,
 }) {
   const db = getDb();
   const normalizedScheduledAt = normalizeSqliteDateStr(scheduled_at);
   const cleanItems = Array.isArray(media_items) ? media_items : [];
+  const cleanSendOpts = send_options && typeof send_options === 'object' && !Array.isArray(send_options) ? send_options : {};
   const info = db
     .prepare(
       `INSERT INTO scheduled_messages (
-         session_id, target_number, message_type, content, media_url, media_items_json, scheduled_at, created_by
+         session_id, target_number, message_type, content, media_url, media_items_json, send_options_json, scheduled_at, created_by
        )
        VALUES (
-         @session_id, @target_number, @message_type, @content, @media_url, @media_items_json, @scheduled_at, @created_by
+         @session_id, @target_number, @message_type, @content, @media_url, @media_items_json, @send_options_json, @scheduled_at, @created_by
        )`
     )
     .run({
@@ -390,6 +486,7 @@ function createScheduledMessage({
       content,
       media_url: media_url || cleanItems[0]?.url || null,
       media_items_json: JSON.stringify(cleanItems),
+      send_options_json: JSON.stringify(cleanSendOpts),
       scheduled_at: normalizedScheduledAt,
       created_by,
     });
@@ -501,6 +598,12 @@ function updateScheduledMessage(id, fields = {}) {
     sets.push('media_items_json = @media_items_json');
     params.media_items_json = JSON.stringify(Array.isArray(fields.media_items) ? fields.media_items : []);
   }
+  if (fields.send_options !== undefined) {
+    sets.push('send_options_json = @send_options_json');
+    params.send_options_json = JSON.stringify(
+      fields.send_options && typeof fields.send_options === 'object' ? fields.send_options : {}
+    );
+  }
   if (fields.clear_first_due) {
     sets.push('first_due_at = NULL');
   }
@@ -555,6 +658,7 @@ function hydrateCampaign(row) {
     variants: Array.isArray(variants) ? variants : [],
     static_targets: Array.isArray(staticTargets) ? staticTargets : [],
     media_items,
+    send_options: hydrateSendOptions(row.send_options_json),
     quiet_hours_respect: Boolean(row.quiet_hours_respect),
     has_media: Boolean(row.media_url || (row.media_base64 && row.mimetype) || media_items.length > 0),
   };
@@ -571,6 +675,7 @@ function hydrateCampaignSummary(row) {
     variants: Array.isArray(variants) ? variants : [],
     static_targets: Array.isArray(staticTargets) ? staticTargets : [],
     media_items,
+    send_options: hydrateSendOptions(row.send_options_json),
     quiet_hours_respect: Boolean(row.quiet_hours_respect),
     has_media: Boolean(row.media_url || row.has_media_blob || media_items.length > 0),
   };
@@ -588,6 +693,7 @@ function createScheduledCampaign({
   mimetype = null,
   filename = null,
   media_items = [],
+  send_options = {},
   target_mode = 'csv',
   tag_id = null,
   static_targets = [],
@@ -600,16 +706,17 @@ function createScheduledCampaign({
   const db = getDb();
   const normalizedScheduledAt = normalizeSqliteDateStr(scheduled_at);
   const cleanMediaItems = Array.isArray(media_items) ? media_items : [];
+  const cleanSendOpts = send_options && typeof send_options === 'object' && !Array.isArray(send_options) ? send_options : {};
   const info = db
     .prepare(
       `INSERT INTO scheduled_campaigns (
          session_id, title, template_id, message_body, variants_json,
-         media_url, media_base64, mimetype, filename, media_items_json,
+         media_url, media_base64, mimetype, filename, media_items_json, send_options_json,
          target_mode, tag_id, static_targets_json, recurrence,
          scheduled_at, next_run_at, recurrence_anchor_at, quiet_hours_respect, total_targets, created_by
        ) VALUES (
          @session_id, @title, @template_id, @message_body, @variants_json,
-         @media_url, @media_base64, @mimetype, @filename, @media_items_json,
+         @media_url, @media_base64, @mimetype, @filename, @media_items_json, @send_options_json,
          @target_mode, @tag_id, @static_targets_json, @recurrence,
          @scheduled_at, @next_run_at, @recurrence_anchor_at, @quiet_hours_respect, @total_targets, @created_by
        )`
@@ -625,6 +732,7 @@ function createScheduledCampaign({
       mimetype: mimetype || cleanMediaItems[0]?.mimetype || null,
       filename: filename || cleanMediaItems[0]?.filename || null,
       media_items_json: JSON.stringify(cleanMediaItems),
+      send_options_json: JSON.stringify(cleanSendOpts),
       target_mode,
       tag_id: tag_id || null,
       static_targets_json: JSON.stringify(Array.isArray(static_targets) ? static_targets : []),
@@ -650,7 +758,7 @@ function getScheduledCampaignById(id) {
 
 const CAMPAIGN_LIST_COLUMNS = `
   c.id, c.session_id, c.title, c.template_id, c.message_body, c.variants_json,
-  c.media_url, c.mimetype, c.filename, c.media_items_json,
+  c.media_url, c.mimetype, c.filename, c.media_items_json, c.send_options_json,
   CASE WHEN c.media_base64 IS NOT NULL AND c.mimetype IS NOT NULL THEN 1 ELSE 0 END AS has_media_blob,
   c.target_mode, c.tag_id, c.static_targets_json, c.recurrence,
   c.scheduled_at, c.next_run_at, c.last_run_at, c.first_due_at,
@@ -853,6 +961,12 @@ function updateScheduledCampaign(id, fields = {}) {
     sets.push('media_items_json = @media_items_json');
     params.media_items_json = JSON.stringify(Array.isArray(fields.media_items) ? fields.media_items : []);
   }
+  if (fields.send_options !== undefined) {
+    sets.push('send_options_json = @send_options_json');
+    params.send_options_json = JSON.stringify(
+      fields.send_options && typeof fields.send_options === 'object' ? fields.send_options : {}
+    );
+  }
   if (fields.static_targets !== undefined) {
     sets.push('static_targets_json = @static_targets_json');
     params.static_targets_json = JSON.stringify(
@@ -978,6 +1092,7 @@ module.exports = {
   listAutoReplies,
   queryAutoReplies,
   getActiveAutoReplies,
+  incrementAutoReplyHitCount,
   updateAutoReply,
   deleteAutoReply,
   createScheduledMessage,

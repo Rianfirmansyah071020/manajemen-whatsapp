@@ -1015,6 +1015,92 @@ export function bindContactEvents() {
     runContactsBulkAction('opt_in', {}, 'Kontak diaktifkan kembali');
   });
 
+  async function loadDuplicatesModalData() {
+    const sid = byId('contactsSessionSelect')?.value;
+    const listEl = byId('duplicateContactsList');
+    if (!sid || !listEl) return;
+    listEl.innerHTML = '<p class="text-xs app-text-muted py-4 text-center">Memindai duplikat...</p>';
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/duplicates`);
+      const groups = Array.isArray(res.data) ? res.data : [];
+      if (groups.length === 0) {
+        listEl.innerHTML =
+          '<p class="text-xs app-text-muted py-6 text-center rounded-xl border border-dashed border-[var(--border-subtle)]">Tidak ditemukan kontak duplikat (nomor ataupun nama yang sama) pada sesi ini.</p>';
+        return;
+      }
+      listEl.innerHTML = groups
+        .map((grp, gIdx) => {
+          const rowsHtml = grp.contacts
+            .map(
+              (c, cIdx) => `
+              <label class="flex items-center justify-between gap-2 p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] cursor-pointer">
+                <span class="flex items-center gap-2 min-w-0">
+                  <input type="radio" name="dupPrimary_${gIdx}" value="${c.id}" ${cIdx === 0 ? 'checked' : ''} class="app-radio" />
+                  <span class="min-w-0">
+                    <span class="font-bold app-text-primary">${escapeHtml(c.name || '-')}</span>
+                    <span class="font-mono text-[11px] app-text-muted ml-1">(${escapeHtml(c.phone_number)})</span>
+                  </span>
+                </span>
+                <span class="text-[11px] font-mono app-text-muted shrink-0">ID #${c.id}</span>
+              </label>`
+            )
+            .join('');
+          const allIds = grp.contacts.map((c) => c.id).join(',');
+          return `
+            <div class="app-subcard p-3 space-y-2" data-dup-group="${gIdx}">
+              <div class="flex items-center justify-between gap-2">
+                <span class="app-badge ${grp.matchType === 'phone' ? 'app-badge-amber' : 'app-badge-sky'} text-[11px]">Duplikat ${grp.matchType === 'phone' ? 'Nomor' : 'Nama'}: ${escapeHtml(grp.matchKey)}</span>
+                <button type="button" data-merge-group="${gIdx}" data-dup-ids="${allIds}" class="app-btn app-btn-xs app-btn-primary">Gabungkan ke Terpilih</button>
+              </div>
+              <div class="space-y-1.5">${rowsHtml}</div>
+            </div>
+          `;
+        })
+        .join('');
+    } catch (err) {
+      listEl.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-3">${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  byId('btnFindDuplicateContacts')?.addEventListener('click', () => {
+    const sid = byId('contactsSessionSelect')?.value;
+    if (!sid) return showToast('Pilih akun WhatsApp terlebih dahulu', 'warn');
+    openModal('duplicateContactsModal');
+    loadDuplicatesModalData();
+  });
+
+  byId('btnRefreshDuplicatesModal')?.addEventListener('click', loadDuplicatesModalData);
+
+  byId('duplicateContactsList')?.addEventListener('click', async (e) => {
+    const mergeBtn = e.target.closest('button[data-merge-group]');
+    if (!mergeBtn) return;
+    const sid = byId('contactsSessionSelect')?.value;
+    if (!sid) return;
+    const gIdx = mergeBtn.dataset.mergeGroup;
+    const container = byId('duplicateContactsList');
+    const selectedRadio = container?.querySelector(`input[name="dupPrimary_${gIdx}"]:checked`);
+    const primaryId = Number(selectedRadio?.value || 0);
+    const allIds = String(mergeBtn.dataset.dupIds || '')
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    const duplicateIds = allIds.filter((id) => id !== primaryId);
+    if (!primaryId || duplicateIds.length === 0) return;
+    mergeBtn.disabled = true;
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/merge`, {
+        method: 'POST',
+        body: JSON.stringify({ primaryId, duplicateIds }),
+      });
+      showToast(`Berhasil menggabungkan ${res.data.mergedCount} kontak duplikat`, 'success');
+      await loadContactsViewData(state.contactsPagination.page);
+      await loadDuplicatesModalData();
+    } catch (err) {
+      showToast(err.message, 'error');
+      mergeBtn.disabled = false;
+    }
+  });
+
   byId('contactsListContainer')?.addEventListener('click', async (e) => {
     const sid = byId('contactsSessionSelect').value;
     const editBtn = e.target.closest('button[data-contact-edit]');

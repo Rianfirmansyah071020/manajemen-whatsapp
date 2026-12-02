@@ -3,6 +3,7 @@ const db = require('../config/db');
 const SessionManager = require('../services/SessionManager');
 const QueueService = require('../services/QueueService');
 const WebhookService = require('../services/WebhookService');
+const mediaStore = require('../utils/mediaStore');
 const { isAdminOrMaster, redactSessionForAuth, timingSafeEqualStr } = require('../middlewares/authMiddleware');
 const { syncUserSocketRooms } = require('./userController');
 const { sendServerError } = require('../utils/errorSanitizer');
@@ -180,6 +181,13 @@ async function createSession(req, res) {
       queue_min_delay_ms = null,
       queue_max_delay_ms = null,
       quiet_hours_respect_override = null,
+      auto_reject_calls = false,
+      call_reject_message = null,
+      warmup_enabled = false,
+      warmup_start_date = null,
+      warmup_initial_limit = 20,
+      warmup_daily_increment = 20,
+      warmup_max_limit = 500,
       api_key,
       autoStart = true,
       assigned_user_ids,
@@ -303,6 +311,13 @@ async function createSession(req, res) {
           queue_min_delay_ms,
           queue_max_delay_ms,
           quiet_hours_respect_override,
+          auto_reject_calls: db.parseStrictBoolean(auto_reject_calls, false) === true,
+          call_reject_message: call_reject_message ? String(call_reject_message).trim() : null,
+          warmup_enabled: db.parseStrictBoolean(warmup_enabled, false) === true,
+          warmup_start_date: warmup_start_date || null,
+          warmup_initial_limit,
+          warmup_daily_increment,
+          warmup_max_limit,
           api_key: finalApiKey,
           status: autoStart ? 'connecting' : 'disconnected',
           created_by_user_id: req.auth.userId || null,
@@ -423,6 +438,13 @@ async function updateSession(req, res) {
       queue_min_delay_ms,
       queue_max_delay_ms,
       quiet_hours_respect_override,
+      auto_reject_calls,
+      call_reject_message,
+      warmup_enabled,
+      warmup_start_date,
+      warmup_initial_limit,
+      warmup_daily_increment,
+      warmup_max_limit,
     } = req.body || {};
     if (webhook_url !== undefined && webhook_url !== null && String(webhook_url).trim() !== '') {
       const urlCheck = await WebhookService.validateResolvedUrl(String(webhook_url).trim());
@@ -499,6 +521,27 @@ async function updateSession(req, res) {
     if (quiet_hours_respect_override !== undefined) {
       patch.quiet_hours_respect_override = quiet_hours_respect_override;
     }
+    if (auto_reject_calls !== undefined) {
+      patch.auto_reject_calls = db.parseStrictBoolean(auto_reject_calls, false) === true;
+    }
+    if (call_reject_message !== undefined) {
+      patch.call_reject_message = call_reject_message ? String(call_reject_message).trim() : null;
+    }
+    if (warmup_enabled !== undefined) {
+      patch.warmup_enabled = db.parseStrictBoolean(warmup_enabled, false) === true;
+    }
+    if (warmup_start_date !== undefined) {
+      patch.warmup_start_date = warmup_start_date ? String(warmup_start_date).trim().slice(0, 10) : null;
+    }
+    if (warmup_initial_limit !== undefined) {
+      patch.warmup_initial_limit = Math.max(1, Math.floor(Number(warmup_initial_limit) || 20));
+    }
+    if (warmup_daily_increment !== undefined) {
+      patch.warmup_daily_increment = Math.max(0, Math.floor(Number(warmup_daily_increment) || 0));
+    }
+    if (warmup_max_limit !== undefined) {
+      patch.warmup_max_limit = Math.max(0, Math.floor(Number(warmup_max_limit) || 0));
+    }
     if (regenerateApiKey === true) {
       patch.api_key = generateSessionApiKey();
     }
@@ -552,6 +595,32 @@ async function startSession(req, res) {
     });
     const queueStats = await QueueService.getStats(sessionId);
     const view = SessionManager.getSessionView(db.getSessionById(sessionId), queueStats.queues);
+    return res.json({
+      success: true,
+      data: redactSessionForAuth(view, req.auth),
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function stopSession(req, res) {
+  try {
+    const { sessionId } = req.params;
+    const existing = db.getSessionById(sessionId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+
+    const updated = await SessionManager.stopSession(sessionId);
+    const queueStats = await QueueService.getStats(sessionId);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'session.stop',
+      target: sessionId,
+      ip_address: req.ip || null,
+    });
+    const view = SessionManager.getSessionView(updated, queueStats.queues);
     return res.json({
       success: true,
       data: redactSessionForAuth(view, req.auth),
@@ -622,7 +691,7 @@ async function getSessionQr(req, res) {
 
     if (
       String(req.query.autoStart || '') === 'true' &&
-      ['disconnected', 'qr_timeout', 'logged_out', 'error', 'auth_failed'].includes(existing.status)
+      ['disconnected', 'stopped', 'qr_timeout', 'logged_out', 'error', 'auth_failed'].includes(existing.status)
     ) {
       await SessionManager.startSession(sessionId);
     }
@@ -1024,12 +1093,110 @@ async function getSessionDeviceInfo(req, res) {
   }
 }
 
+async function listSessionStatuses(req, res) {
+  try {
+    const { sessionId } = req.params;
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const list = await SessionManager.listWhatsAppStatuses(sessionId);
+    return res.json({ success: true, data: list });
+  } catch (err) {
+    return res.status(409).json({ success: false, error: err.message });
+  }
+}
+
+async function postSessionStatus(req, res) {
+  let newlyCreatedRefs = [];
+  try {
+    const { sessionId } = req.params;
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const body = req.body || {};
+    const mediaResolution = await mediaStore.resolveOutboundMediaItems(body, {
+      validateUrlFn: (u) => WebhookService.validateResolvedUrl(u),
+      onCheckExistingRef: (ref) => !db.isMediaRefUsedByOtherSession(ref, sessionId),
+    });
+    if (!mediaResolution.ok) {
+      return res.status(mediaResolution.code || 400).json({ success: false, error: mediaResolution.error });
+    }
+    newlyCreatedRefs = mediaResolution.newlyCreatedRefs || [];
+    const result = await SessionManager.postWhatsAppStatus(sessionId, {
+      text: body.text || body.message,
+      caption: body.caption,
+      backgroundColor: body.backgroundColor,
+      font: body.font,
+      mediaItems: mediaResolution.items,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'session.status_post',
+      target: sessionId,
+      detail: `Publikasi Status WhatsApp (${result.waMessageId || '-'})`,
+      ip_address: req.ip || null,
+    });
+    return res.status(201).json({ success: true, data: result });
+  } catch (err) {
+    mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+    return res.status(409).json({ success: false, error: err.message });
+  }
+}
+
+async function revokeSessionStatus(req, res) {
+  try {
+    const { sessionId, messageId } = req.params;
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const result = await SessionManager.revokeWhatsAppStatus(sessionId, messageId);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'session.status_revoke',
+      target: sessionId,
+      detail: `Hapus Status WhatsApp ${messageId}`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    return res.status(409).json({ success: false, error: err.message });
+  }
+}
+
+async function updateSessionWaProfile(req, res) {
+  try {
+    const { sessionId } = req.params;
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const body = req.body || {};
+    const result = await SessionManager.updateWhatsAppProfile(sessionId, {
+      displayName: body.displayName,
+      aboutStatus: body.aboutStatus,
+      pictureBase64: body.pictureBase64,
+      pictureMime: body.pictureMime,
+      deletePicture: body.deletePicture === true,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'session.wa_profile_update',
+      target: sessionId,
+      detail: 'Update profil akun WhatsApp',
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    return res.status(409).json({ success: false, error: err.message });
+  }
+}
+
 module.exports = {
   listSessions,
   createSession,
   getSession,
   updateSession,
   startSession,
+  stopSession,
   logoutSession,
   deleteSession,
   getSessionQr,
@@ -1046,4 +1213,8 @@ module.exports = {
   testSessionWebhook,
   getSessionWebhookLogs,
   retrySessionWebhookLog,
+  listSessionStatuses,
+  postSessionStatus,
+  revokeSessionStatus,
+  updateSessionWaProfile,
 };

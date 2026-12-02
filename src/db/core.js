@@ -6,6 +6,7 @@ const path = require('path');
 const state = {
   dbInstance: null,
   currentDbPath: null,
+  fts5Available: false,
   settingsCache: new Map(),
   settingsCacheLoaded: false,
   summaryStatsCache: new Map(),
@@ -28,12 +29,18 @@ function getDb() {
   return state.dbInstance;
 }
 
-function setDbState({ dbInstance, currentDbPath }) {
+function setDbState({ dbInstance, currentDbPath, fts5Available }) {
   if (dbInstance !== undefined) state.dbInstance = dbInstance;
   if (currentDbPath !== undefined) state.currentDbPath = currentDbPath;
+  if (fts5Available !== undefined) state.fts5Available = Boolean(fts5Available);
+}
+
+function isFts5Available() {
+  return Boolean(state.fts5Available);
 }
 
 function closeDb() {
+  state.fts5Available = false;
   state.settingsCache.clear();
   state.settingsCacheLoaded = false;
   state.summaryStatsCache.clear();
@@ -129,6 +136,19 @@ function ensureColumn(db, tableName, columnName, columnDef) {
   if (!cols.some((c) => c.name === columnName)) {
     db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef}`);
   }
+}
+
+
+function buildFts5MatchExpr(rawQuery) {
+  const clean = String(rawQuery || '').trim();
+  if (!clean) return null;
+  const tokens = clean.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+  // Trigram tokenizer requires at least 3 codepoints per search token.
+  if (!tokens.every((t) => Array.from(t).length >= 3)) {
+    return null;
+  }
+  return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ');
 }
 
 
@@ -261,6 +281,7 @@ module.exports = {
   closeDb,
   isDbOpen,
   pingDb,
+  isFts5Available,
   SUMMARY_STATS_TTL_MS,
   invalidateGatewaySummaryStatsCache,
   invalidateMessageTokenCache,
@@ -268,6 +289,7 @@ module.exports = {
   normalizeSqliteDateStr,
   buildPaginationMeta,
   escapeLikePattern,
+  buildFts5MatchExpr,
   ensureDirectoryForFile,
   ensureColumn,
   parseJsonSafe,

@@ -14,5 +14,8 @@ router.get('/audit-logs', systemController.getAuditLogs);
 router.get('/audit-logs/export', heavyAdminLimiter, systemController.exportAuditLogsCsv);
 router.post('/logs/prune', heavyAdminLimiter, systemController.pruneLogs);
 router.get('/backup', heavyAdminLimiter, systemController.downloadBackup);
+router.get('/blocklist', systemController.listGlobalBlocklist);
+router.post('/blocklist', systemController.addGlobalBlocklistEntry);
+router.delete('/blocklist/:target', systemController.removeGlobalBlocklistEntry);
 
 module.exports = router;

@@ -180,7 +180,12 @@ export async function bootstrapAuthAndLoad(onReset) {
 
     updateAuthChrome();
     connectSocket();
-    await postAuthCallback().catch(() => {});
+    state.isBootstrappingRoute = true;
+    try {
+      await postAuthCallback().catch(() => {});
+    } finally {
+      state.isBootstrappingRoute = false;
+    }
     if (state.currentRoute === '/dashboard') {
       switchView(hashState.view || state.activeView, hashState.sub);
     }
@@ -194,6 +199,7 @@ export function bindAuthEvents(onReset) {
   const tabKey = byId('tabLoginApiKey');
   const credsForm = byId('loginCredentialsForm');
   const authForm = byId('authForm');
+  let pending2faTempToken = '';
 
   if (tabCreds && tabKey && credsForm && authForm) {
     tabCreds.addEventListener('click', () => {
@@ -339,13 +345,61 @@ export function bindAuthEvents(onReset) {
   }
 
   if (credsForm) {
+    byId('btnCancel2faLogin')?.addEventListener('click', () => {
+      pending2faTempToken = '';
+      byId('login2faBox')?.classList.add('hidden');
+      if (byId('login2faCodeInput')) byId('login2faCodeInput').value = '';
+      if (byId('loginUsername')) byId('loginUsername').readOnly = false;
+      if (byId('loginPassword')) byId('loginPassword').readOnly = false;
+      byId('loginCredentialsError')?.classList.add('hidden');
+    });
+
     credsForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const errEl = byId('loginCredentialsError');
       const submitBtn = byId('btnLoginSubmit');
       const userEl = byId('loginUsername');
       const passEl = byId('loginPassword');
+      const totpInput = byId('login2faCodeInput');
       errEl.classList.add('hidden');
+
+      if (pending2faTempToken) {
+        const code = String(totpInput?.value || '').trim();
+        if (!code) {
+          const msg = 'Masukkan kode verifikasi 2FA 6 digit atau kode pemulihan.';
+          errEl.textContent = msg;
+          errEl.classList.remove('hidden');
+          showToast(msg, 'warn');
+          totpInput?.focus();
+          return;
+        }
+        submitBtn.disabled = true;
+        try {
+          await apiFetch('/api/auth/2fa/verify-login', {
+            method: 'POST',
+            body: JSON.stringify({ tempToken: pending2faTempToken, code }),
+          });
+          pending2faTempToken = '';
+          if (totpInput) totpInput.value = '';
+          byId('login2faBox')?.classList.add('hidden');
+          userEl.readOnly = false;
+          passEl.readOnly = false;
+          passEl.value = '';
+          state.currentRoute = '/dashboard';
+          window.history.replaceState({ path: '/dashboard' }, '', '/dashboard');
+          await bootstrapAuthAndLoad(onReset);
+          showToast('Verifikasi 2FA berhasil', 'success');
+        } catch (err) {
+          const msg = err.message || 'Kode 2FA tidak valid.';
+          errEl.textContent = msg;
+          errEl.classList.remove('hidden');
+          showToast(msg, 'error');
+        } finally {
+          submitBtn.disabled = false;
+        }
+        return;
+      }
+
       const username = userEl.value.trim();
       const password = passEl.value;
       if (!username || !password) {
@@ -359,10 +413,21 @@ export function bindAuthEvents(onReset) {
       try {
         localStorage.removeItem(STORAGE_KEY_API);
         state.apiKey = '';
-        await apiFetch('/api/auth/login', {
+        const res = await apiFetch('/api/auth/login', {
           method: 'POST',
           body: JSON.stringify({ username, password }),
         });
+        if (res?.requires2fa || res?.data?.requires2fa) {
+          pending2faTempToken = res.data?.tempToken || '';
+          userEl.readOnly = true;
+          passEl.readOnly = true;
+          const noteEl = byId('login2faUserNote');
+          if (noteEl) noteEl.textContent = `Akun ${username} mengaktifkan 2FA.`;
+          byId('login2faBox')?.classList.remove('hidden');
+          totpInput?.focus();
+          showToast('Masukkan kode Authenticator 2FA Anda', 'info');
+          return;
+        }
         passEl.value = '';
         state.currentRoute = '/dashboard';
         window.history.replaceState({ path: '/dashboard' }, '', '/dashboard');

@@ -12,6 +12,7 @@ class WebhookService {
   constructor() {
     this.io = null;
     this.circuitState = new Map();
+    this.adminAlertLastSent = new Map();
     this.inFlightCount = 0;
     this.metrics = {
       dispatchedTotal: 0,
@@ -70,6 +71,15 @@ class WebhookService {
       openUntil,
       lastFailureAt: Date.now(),
     });
+    if (openUntil > 0 && prev.openUntil === 0) {
+      const [sessionId] = String(key).split(':');
+      this.dispatchAdminAlert('admin.webhook_circuit_open', {
+        severity: 'warning',
+        session_id: sessionId || 'system',
+        circuitKey: key,
+        failures: nextFailures,
+      }).catch(() => {});
+    }
     if (this.circuitState.size > 500) {
       this.circuitState.delete(this.circuitState.keys().next().value);
     }
@@ -545,24 +555,6 @@ class WebhookService {
       return { delivered: false, success: false, skipped: true, reason: 'event filtered by session settings' };
     }
 
-    const circuitKey = this._getCircuitKey(session.session_id, initialUrl);
-    if (!options.bypassCircuitBreaker && this._isCircuitOpen(circuitKey)) {
-      this.metrics.circuitBlockedTotal += 1;
-      return { delivered: false, success: false, skipped: true, reason: 'circuit_open' };
-    }
-    const maxConcurrent = Math.max(5, Number(process.env.WEBHOOK_MAX_CONCURRENT || 25));
-    if (!options.bypassQueueLimit && this.inFlightCount >= maxConcurrent) {
-      this.emitLog(session.session_id, 'warn', `Webhook ${event} dilewati sementara karena antrean paralel penuh`);
-      return { delivered: false, success: false, skipped: true, reason: 'webhook_queue_saturated' };
-    }
-
-    const timeoutMs = Number.isFinite(Number(options.timeoutMs ?? process.env.WEBHOOK_TIMEOUT_MS))
-      ? Math.max(500, Number(options.timeoutMs ?? process.env.WEBHOOK_TIMEOUT_MS))
-      : 5000;
-    const rawRetries = Number(options.retries ?? options.maxRetries ?? process.env.WEBHOOK_RETRIES ?? 2);
-    const maxRetries = Number.isFinite(rawRetries) ? Math.max(0, Math.min(5, Math.floor(rawRetries))) : 2;
-    const secret = session.webhook_secret || process.env.WEBHOOK_SECRET || session.api_key || '';
-
     const payload = {
       event,
       session_id: session.session_id,
@@ -583,6 +575,48 @@ class WebhookService {
             truncated: true,
             preview: rawBody.slice(0, 12000),
           });
+
+    const circuitKey = this._getCircuitKey(session.session_id, initialUrl);
+    if (!options.bypassCircuitBreaker && this._isCircuitOpen(circuitKey)) {
+      this.metrics.circuitBlockedTotal += 1;
+      this._recordWebhookLog({
+        session_id: session.session_id,
+        event,
+        target_url: initialUrl,
+        http_status: null,
+        response_snippet: null,
+        success: false,
+        attempt: 0,
+        status_reason: 'circuit_open',
+        error_message: 'Circuit breaker aktif — pengiriman dilewati sementara',
+        payload_json: storedPayloadJson,
+      });
+      return { delivered: false, success: false, skipped: true, reason: 'circuit_open' };
+    }
+    const maxConcurrent = Math.max(5, Number(process.env.WEBHOOK_MAX_CONCURRENT || 25));
+    if (!options.bypassQueueLimit && this.inFlightCount >= maxConcurrent) {
+      this.emitLog(session.session_id, 'warn', `Webhook ${event} dilewati sementara karena antrean paralel penuh`);
+      this._recordWebhookLog({
+        session_id: session.session_id,
+        event,
+        target_url: initialUrl,
+        http_status: null,
+        response_snippet: null,
+        success: false,
+        attempt: 0,
+        status_reason: 'webhook_queue_saturated',
+        error_message: 'Antrean paralel webhook penuh — pengiriman dilewati sementara',
+        payload_json: storedPayloadJson,
+      });
+      return { delivered: false, success: false, skipped: true, reason: 'webhook_queue_saturated' };
+    }
+
+    const timeoutMs = Number.isFinite(Number(options.timeoutMs ?? process.env.WEBHOOK_TIMEOUT_MS))
+      ? Math.max(500, Number(options.timeoutMs ?? process.env.WEBHOOK_TIMEOUT_MS))
+      : 5000;
+    const rawRetries = Number(options.retries ?? options.maxRetries ?? process.env.WEBHOOK_RETRIES ?? 2);
+    const maxRetries = Number.isFinite(rawRetries) ? Math.max(0, Math.min(5, Math.floor(rawRetries))) : 2;
+    const secret = session.webhook_secret || process.env.WEBHOOK_SECRET || session.api_key || '';
     const signature = this.buildSignature(rawBody, secret);
 
     let lastError = null;
@@ -617,6 +651,7 @@ class WebhookService {
                 response_snippet: null,
                 success: false,
                 attempt: hop === 0 ? 0 : attemptsMade,
+                status_reason: 'ssrf_blocked',
                 error_message: dnsCheck.reason,
                 payload_json: storedPayloadJson,
               });
@@ -672,6 +707,7 @@ class WebhookService {
               response_snippet: lastSnippet,
               success: true,
               attempt: attemptsMade,
+              status_reason: 'delivered',
               payload_json: storedPayloadJson,
             });
             handledFinal = true;
@@ -718,6 +754,7 @@ class WebhookService {
         response_snippet: lastSnippet || null,
         success: false,
         attempt: attemptsMade,
+        status_reason: 'delivery_failed',
         error_message: lastError,
         payload_json: storedPayloadJson,
       });
@@ -734,6 +771,78 @@ class WebhookService {
       if (!handledFinal && lastError && !lastStatus) {
         // Already counted if normal loop fell through cleanly.
       }
+    }
+  }
+
+  async dispatchAdminAlert(event, data = {}, options = {}) {
+    if (!event || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
+      return { delivered: false, skipped: true, reason: 'db_closed' };
+    }
+    const alertUrl = String(
+      options.overrideUrl || db.getGatewaySetting('admin_alert_webhook_url', '') || ''
+    ).trim();
+    if (!alertUrl) {
+      return { delivered: false, skipped: true, reason: 'no_admin_alert_url' };
+    }
+
+    const throttleMs = Math.max(0, Number(options.throttleMs ?? 300_000));
+    const throttleKey = `${event}:${data?.session_id || 'system'}`;
+    const lastSent = this.adminAlertLastSent.get(throttleKey) || 0;
+    if (!options.force && throttleMs > 0 && Date.now() - lastSent < throttleMs) {
+      return { delivered: false, skipped: true, reason: 'throttled' };
+    }
+
+    const urlValidation = await this.validateResolvedUrl(alertUrl);
+    if (!urlValidation.ok) {
+      appendFileLog('warn', `[AdminAlert] URL tidak valid / diblokir SSRF: ${urlValidation.reason}`);
+      return { delivered: false, skipped: true, reason: 'ssrf_blocked', error: urlValidation.reason };
+    }
+
+    this.adminAlertLastSent.set(throttleKey, Date.now());
+    const payload = {
+      event,
+      severity: data?.severity || 'warning',
+      timestamp: new Date().toISOString(),
+      data,
+    };
+    const rawBody = JSON.stringify(payload);
+    const secret = String(
+      process.env.AUTH_TOKEN_SECRET || process.env.MASTER_API_KEY || ''
+    ).trim();
+    const signature = secret ? this.buildSignature(rawBody, secret) : '';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    try {
+      const response = await this._performHttpRequest(
+        alertUrl,
+        {
+          method: 'POST',
+          redirect: 'manual',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': 'wa-multi-gateway/1.0',
+            'X-Gateway-Event': event,
+            ...(signature ? { 'X-Webhook-Signature': `sha256=${signature}` } : {}),
+          },
+          body: rawBody,
+          signal: controller.signal,
+          maxBytes: 8192,
+          truncateOnLimit: true,
+        },
+        urlValidation.resolvedRecord || null
+      );
+      response.body?.cancel?.().catch(() => {});
+      return {
+        delivered: response.ok,
+        status: response.status,
+      };
+    } catch (err) {
+      appendFileLog('warn', `[AdminAlert] Gagal mengirim ${event}: ${err.message}`);
+      return { delivered: false, error: err.message };
+    } finally {
+      clearTimeout(timer);
     }
   }
 

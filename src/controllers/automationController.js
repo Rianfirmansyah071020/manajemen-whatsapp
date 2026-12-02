@@ -10,6 +10,53 @@ const { sendServerError } = require('../utils/errorSanitizer');
 const HHMM_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const VAR_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,50}$/;
 
+function extractRichSendOptions(rawBody = {}) {
+  const src = rawBody.send_options && typeof rawBody.send_options === 'object' ? rawBody.send_options : rawBody;
+  const out = {};
+  if (src.sendMediaAsDocument === true || src.sendMediaAsDocument === 'true') out.sendMediaAsDocument = true;
+  if (src.sendMediaAsSticker === true || src.sendMediaAsSticker === 'true') out.sendMediaAsSticker = true;
+  if (src.sendAudioAsVoice === true || src.sendAudioAsVoice === 'true') out.sendAudioAsVoice = true;
+  if (src.sendMediaAsHd === true || src.sendMediaAsHd === 'true') out.sendMediaAsHd = true;
+  if (src.isViewOnce === true || src.isViewOnce === 'true') out.isViewOnce = true;
+  if (src.sendVideoAsGif === true || src.sendVideoAsGif === 'true') out.sendVideoAsGif = true;
+  if (
+    src.location &&
+    typeof src.location === 'object' &&
+    Number.isFinite(Number(src.location.latitude)) &&
+    Number.isFinite(Number(src.location.longitude))
+  ) {
+    out.location = {
+      latitude: Number(src.location.latitude),
+      longitude: Number(src.location.longitude),
+      ...(src.location.name ? { name: String(src.location.name).trim() } : {}),
+      ...(src.location.address ? { address: String(src.location.address).trim() } : {}),
+    };
+  }
+  if (
+    src.poll &&
+    typeof src.poll === 'object' &&
+    String(src.poll.title || '').trim() &&
+    Array.isArray(src.poll.options) &&
+    src.poll.options.length >= 2
+  ) {
+    out.poll = {
+      title: String(src.poll.title).trim(),
+      options: src.poll.options.slice(0, 12).map((o) => String(o).trim()).filter(Boolean),
+      allowMultipleAnswers: Boolean(src.poll.allowMultipleAnswers),
+    };
+  }
+  if (
+    src.event &&
+    typeof src.event === 'object' &&
+    String(src.event.name || '').trim() &&
+    src.event.startTime &&
+    !Number.isNaN(new Date(src.event.startTime).getTime())
+  ) {
+    out.event = src.event;
+  }
+  return out;
+}
+
 function extractSingleTokenVarKey(tokenText) {
   const m = String(tokenText || '')
     .trim()
@@ -555,20 +602,33 @@ async function listAutoReplies(req, res) {
 async function createAutoReply(req, res) {
   let newlyCreatedRefs = [];
   try {
-    const session_id = String(req.body?.session_id || '').trim();
-    const keyword = String(req.body?.keyword || '').trim();
-    const match_type = req.body?.match_type === 'exact' ? 'exact' : 'contains';
-    const reply_text = String(req.body?.reply_text || '').trim();
-    const is_active = db.parseStrictBoolean(req.body?.is_active, true);
-    const active_start = req.body?.active_start ? String(req.body.active_start).trim() : null;
-    const active_end = req.body?.active_end ? String(req.body.active_end).trim() : null;
-    const cooldown_seconds = Math.max(0, Math.floor(Number(req.body?.cooldown_seconds) || 0));
+    const body = req.body || {};
+    const session_id = String(body.session_id || '').trim();
+    const is_fallback = db.parseStrictBoolean(body.is_fallback, false) === true;
+    const rawKeyword = String(body.keyword || '').trim();
+    const keyword = is_fallback && !rawKeyword ? '*' : rawKeyword;
+    const match_type = ['exact', 'contains', 'regex'].includes(body.match_type) ? body.match_type : 'contains';
+    const reply_text = String(body.reply_text || '').trim();
+    const is_active = db.parseStrictBoolean(body.is_active, true);
+    const active_start = body.active_start ? String(body.active_start).trim() : null;
+    const active_end = body.active_end ? String(body.active_end).trim() : null;
+    const cooldown_seconds = Math.max(0, Math.floor(Number(body.cooldown_seconds) || 0));
+    const priority = body.priority !== undefined && body.priority !== '' ? Math.floor(Number(body.priority) || 100) : 100;
+    const active_days = body.active_days ?? null;
+    const reply_as_quote = body.reply_as_quote === undefined ? true : db.parseStrictBoolean(body.reply_as_quote, true);
+    const allow_groups = db.parseStrictBoolean(body.allow_groups, false) === true;
 
-    if (!session_id || !keyword || !reply_text) {
+    if (!session_id || (!is_fallback && !keyword) || !reply_text) {
       return res.status(400).json({
         success: false,
         error: 'session_id, keyword, dan reply_text wajib diisi',
       });
+    }
+    if (!is_fallback && match_type === 'regex') {
+      const rxCheck = MessageComposer.validateSafeRegexPattern(keyword);
+      if (!rxCheck.ok) {
+        return res.status(400).json({ success: false, error: rxCheck.error });
+      }
     }
     if ((active_start && !HHMM_PATTERN.test(active_start)) || (active_end && !HHMM_PATTERN.test(active_end))) {
       return res.status(400).json({ success: false, error: 'Format jam aktif wajib HH:MM (mis. 08:00)' });
@@ -581,7 +641,7 @@ async function createAutoReply(req, res) {
     }
 
     let resolvedMediaUrl = null;
-    const mediaResolution = await mediaStore.resolveOutboundMediaItems(req.body, {
+    const mediaResolution = await mediaStore.resolveOutboundMediaItems(body, {
       validateUrlFn: (u) => WebhookService.validateResolvedUrl(u),
       onCheckExistingRef: (ref) => !db.isMediaRefUsedByOtherSession(ref, session_id),
     });
@@ -601,6 +661,11 @@ async function createAutoReply(req, res) {
       active_start,
       active_end,
       cooldown_seconds,
+      priority,
+      active_days,
+      reply_as_quote,
+      allow_groups,
+      is_fallback,
     });
     db.createAuditLog({
       actor: req.auth.actor || 'system',
@@ -636,11 +701,36 @@ async function updateAutoReply(req, res) {
     const oldMediaRef = existing.media_url && String(existing.media_url).startsWith('local://') ? existing.media_url : null;
     if (body.keyword !== undefined) {
       const kw = String(body.keyword || '').trim();
-      if (!kw) return res.status(400).json({ success: false, error: 'Keyword tidak boleh kosong' });
-      patch.keyword = kw;
+      const effectiveFallback = body.is_fallback !== undefined ? db.parseStrictBoolean(body.is_fallback, existing.is_fallback) : existing.is_fallback;
+      if (!kw && !effectiveFallback) return res.status(400).json({ success: false, error: 'Keyword tidak boleh kosong' });
+      patch.keyword = kw || '*';
     }
     if (body.match_type !== undefined) {
-      patch.match_type = body.match_type === 'exact' ? 'exact' : 'contains';
+      patch.match_type = ['exact', 'contains', 'regex'].includes(body.match_type) ? body.match_type : 'contains';
+    }
+    const nextMatchType = patch.match_type || existing.match_type;
+    const nextKeyword = patch.keyword !== undefined ? patch.keyword : existing.keyword;
+    const nextFallback = body.is_fallback !== undefined ? db.parseStrictBoolean(body.is_fallback, existing.is_fallback) : existing.is_fallback;
+    if (!nextFallback && nextMatchType === 'regex') {
+      const rxCheck = MessageComposer.validateSafeRegexPattern(nextKeyword);
+      if (!rxCheck.ok) {
+        return res.status(400).json({ success: false, error: rxCheck.error });
+      }
+    }
+    if (body.priority !== undefined) {
+      patch.priority = body.priority === '' || body.priority === null ? 100 : Math.floor(Number(body.priority) || 100);
+    }
+    if (body.active_days !== undefined) {
+      patch.active_days = body.active_days;
+    }
+    if (body.reply_as_quote !== undefined) {
+      patch.reply_as_quote = db.parseStrictBoolean(body.reply_as_quote, true);
+    }
+    if (body.allow_groups !== undefined) {
+      patch.allow_groups = db.parseStrictBoolean(body.allow_groups, false);
+    }
+    if (body.is_fallback !== undefined) {
+      patch.is_fallback = db.parseStrictBoolean(body.is_fallback, false);
     }
     if (body.reply_text !== undefined) {
       const rt = String(body.reply_text || '').trim();
@@ -796,8 +886,10 @@ async function createSchedule(req, res) {
     newlyCreatedRefs = mediaResolution.newlyCreatedRefs || [];
     const mediaItems = mediaResolution.items;
     const primaryMedia = mediaResolution.primary;
+    const sendOptions = extractRichSendOptions(req.body);
+    const hasRichObject = Boolean(sendOptions.location || sendOptions.poll || sendOptions.event);
 
-    if (!content && mediaItems.length === 0) {
+    if (!content && mediaItems.length === 0 && !hasRichObject) {
       mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
       return res.status(400).json({
         success: false,
@@ -808,10 +900,11 @@ async function createSchedule(req, res) {
     const created = db.createScheduledMessage({
       session_id,
       target_number,
-      message_type: mediaItems.length > 0 ? 'media' : 'text',
-      content,
+      message_type: mediaItems.length > 0 ? 'media' : sendOptions.poll ? 'poll' : sendOptions.location ? 'location' : sendOptions.event ? 'event' : 'text',
+      content: content || (sendOptions.poll ? `[Polling: ${sendOptions.poll.title}]` : sendOptions.event ? `[Acara: ${sendOptions.event.name}]` : ''),
       media_url: primaryMedia?.url || null,
       media_items: mediaItems,
+      send_options: sendOptions,
       scheduled_at,
       created_by: req.auth.actor || null,
     });
@@ -916,6 +1009,10 @@ async function updateSchedule(req, res) {
       return res.status(400).json({ success: false, error: 'Isi pesan atau lampiran media wajib ada' });
     }
 
+    if (req.body?.send_options !== undefined || req.body?.sendMediaAsDocument !== undefined || req.body?.sendMediaAsSticker !== undefined || req.body?.sendAudioAsVoice !== undefined || req.body?.sendMediaAsHd !== undefined || req.body?.isViewOnce !== undefined || req.body?.sendVideoAsGif !== undefined) {
+      patch.send_options = extractRichSendOptions(req.body);
+    }
+
     const oldRefs = collectRowLocalRefs(existing);
     const updated = db.updateScheduledMessage(id, patch);
     if (patch.media_items !== undefined || patch.media_url === null) {
@@ -979,6 +1076,7 @@ async function deleteSchedule(req, res) {
     if (!hasSessionAccess(req.auth, existing.session_id)) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
+
     const oldRefs = collectRowLocalRefs(existing);
     db.deleteScheduledMessage(id);
     pruneUnreferencedLocalRefs(oldRefs);
@@ -1173,8 +1271,10 @@ async function createCampaign(req, res) {
     newlyCreatedRefs = mediaResolution.newlyCreatedRefs || [];
     const mediaItems = mediaResolution.items;
     const primaryMedia = mediaResolution.primary;
+    const sendOptions = extractRichSendOptions(req.body);
+    const hasRichObject = Boolean(sendOptions.location || sendOptions.poll || sendOptions.event);
 
-    if (!message_body && mediaItems.length === 0) {
+    if (!message_body && mediaItems.length === 0 && !hasRichObject) {
       mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
       return res.status(400).json({
         success: false,
@@ -1190,13 +1290,14 @@ async function createCampaign(req, res) {
       session_id,
       title,
       template_id,
-      message_body,
+      message_body: message_body || (sendOptions.poll ? `[Polling: ${sendOptions.poll.title}]` : sendOptions.event ? `[Acara: ${sendOptions.event.name}]` : ''),
       variants,
       media_url: finalMediaUrl,
       media_base64: null,
       mimetype: finalMimetype,
       filename: finalFilename,
       media_items: mediaItems,
+      send_options: sendOptions,
       target_mode,
       tag_id,
       static_targets,
@@ -1367,6 +1468,7 @@ async function deleteCampaign(req, res) {
         error: 'Campaign sedang berjalan; jeda atau batalkan sebelum menghapus',
       });
     }
+
     const oldRefs = collectRowLocalRefs(existing);
     db.deleteScheduledCampaign(id);
     pruneUnreferencedLocalRefs(oldRefs);
@@ -1556,6 +1658,10 @@ async function updateCampaign(req, res) {
       }
     }
 
+    if (req.body?.send_options !== undefined || req.body?.sendMediaAsDocument !== undefined || req.body?.sendMediaAsSticker !== undefined || req.body?.sendAudioAsVoice !== undefined || req.body?.sendMediaAsHd !== undefined || req.body?.isViewOnce !== undefined || req.body?.sendVideoAsGif !== undefined) {
+      patch.send_options = extractRichSendOptions(req.body);
+    }
+
     const oldRefs = collectRowLocalRefs(existing);
     const updated = db.updateScheduledCampaign(id, patch);
     if (patch.media_items !== undefined || patch.media_url === null) {
@@ -1601,6 +1707,7 @@ async function cloneCampaign(req, res) {
       mimetype: source.mimetype,
       filename: source.filename,
       media_items: source.media_items || [],
+      send_options: source.send_options || {},
       target_mode: source.target_mode,
       tag_id: source.tag_id,
       static_targets: source.static_targets || [],

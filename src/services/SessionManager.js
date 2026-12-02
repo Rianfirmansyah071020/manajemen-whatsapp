@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const qrcode = require('qrcode');
 const wweb = require('whatsapp-web.js');
-const { Client, LocalAuth, MessageMedia, Location, Poll } = wweb;
+const { Client, LocalAuth, MessageMedia, Location, Poll, ScheduledEvent } = wweb;
 const db = require('../config/db');
 const QueueService = require('./QueueService');
 const WebhookService = require('./WebhookService');
@@ -64,12 +64,15 @@ class SessionManager {
     this.sessionGenerations = new Map();
     this.reconnectTimers = new Map();
     this.autoReplyCooldowns = new Map();
+    this.callReplyCooldowns = new Map();
     this.numberIdCache = new Map();
     this.lidPhoneCache = new Map();
     this.gatewaySentWaIds = new Map();
     this.inFlightInboundWaIds = new Set();
     this.activeOutboundSends = new Map();
     this.shuttingDown = false;
+    this.isRestoring = false;
+    this.restoringPromise = null;
   }
 
   _bumpGeneration(sessionId) {
@@ -268,6 +271,7 @@ class SessionManager {
       } catch {
         // Ignore forced process kill failures.
       }
+      this._cleanStaleBrowserLocks(sessionId);
     }
   }
 
@@ -420,6 +424,10 @@ class SessionManager {
       const title = msg.pollName || msg._data?.pollName || '';
       return `[Polling${title ? `: ${title}` : ''}]`;
     }
+    if (msg.type === 'event_creation' || msg.eventName) {
+      const evName = msg.eventName || msg._data?.eventName || 'Acara WhatsApp';
+      return `[Acara: ${evName}]`;
+    }
     if (msg.hasMedia) {
       return `[Media: ${msg.type || 'file'}]`;
     }
@@ -561,6 +569,11 @@ class SessionManager {
       this._emitStatus(sessionId, 'auth_failed');
       this._emitLog(sessionId, 'error', `Autentikasi gagal: ${reason}`);
       WebhookService.dispatch(session, 'session.auth_failure', { reason }).catch(() => {});
+      WebhookService.dispatchAdminAlert('admin.session_auth_failure', {
+        severity: 'critical',
+        session_id: sessionId,
+        reason,
+      }).catch(() => {});
       await this._destroyClientInstance(sessionId, client);
     });
 
@@ -679,6 +692,13 @@ class SessionManager {
 
         const resolvedPhone = isGroup ? '' : await this._resolvePhoneFromJid(client, msg.from);
         const storedTarget = !isGroup && resolvedPhone ? resolvedPhone : msg.from;
+        const extractedPollOptions =
+          msg.type === 'poll_creation' && Array.isArray(msg.pollOptions)
+            ? msg.pollOptions
+                .map((opt) => (typeof opt === 'string' ? opt : opt?.name || opt?.title || ''))
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [];
         const logEntry = db.createMessageLog({
           session_id: sessionId,
           direction: 'inbound',
@@ -690,6 +710,7 @@ class SessionManager {
           media_mime: storedMedia?.mimetype || null,
           media_filename: storedMedia?.filename || null,
           quoted_message_id: quotedWaId,
+          poll_options: extractedPollOptions,
           status: 'received',
           wa_message_id: waMessageId,
         });
@@ -724,8 +745,13 @@ class SessionManager {
           }).catch(() => {});
         }
 
-        if (!isGroup && !msg.fromMe && msg.body) {
-          this._handleInboundAutomation(sessionId, msg.from, msg.body, { resolvedPhone }).catch(() => {});
+        if (!msg.fromMe) {
+          this._handleInboundAutomation(sessionId, msg.from, msg.body || '', {
+            resolvedPhone,
+            isGroup,
+            quotedMessageId: waMessageId,
+            hasText: Boolean(msg.body && String(msg.body).trim()),
+          }).catch(() => {});
         }
       } finally {
         if (waMessageId) {
@@ -898,11 +924,31 @@ class SessionManager {
       if (!this._isCurrentGeneration(sessionId, gen) || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
         return;
       }
+      const parentMessageId =
+        vote?.parentMessage?.id?._serialized || vote?.parentMsgKey?._serialized || null;
+      const voterJid = vote?.voter || null;
+      const selectedOptions = Array.isArray(vote?.selectedOptions) ? vote.selectedOptions : [];
+      const interactedAtTs = vote?.interactedAtTs ?? vote?.interractedAtTs ?? null;
+
+      if (parentMessageId && voterJid && typeof db.upsertPollVote === 'function') {
+        try {
+          db.upsertPollVote({
+            session_id: sessionId,
+            parent_wa_message_id: parentMessageId,
+            voter_jid: voterJid,
+            selected_options: selectedOptions,
+            interacted_at_ts: interactedAtTs,
+          });
+        } catch {
+          // Non-fatal if DB write fails during teardown.
+        }
+      }
+
       const payload = {
-        parentMessageId: vote?.parentMessage?.id?._serialized || null,
-        voter: vote?.voter || null,
-        selectedOptions: Array.isArray(vote?.selectedOptions) ? vote.selectedOptions : [],
-        interactedAtTs: vote?.interactedAtTs || null,
+        parentMessageId,
+        voter: voterJid,
+        selectedOptions,
+        interactedAtTs,
       };
       this._emit('poll:vote', { session_id: sessionId, ...payload });
       const session = db.getSessionById(sessionId);
@@ -920,16 +966,7 @@ class SessionManager {
       if (!this._isCurrentGeneration(sessionId, gen) || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
         return;
       }
-      const session = db.getSessionById(sessionId);
-      if (session) {
-        WebhookService.dispatch(session, 'call.incoming', {
-          id: call?.id || null,
-          from: call?.from || null,
-          isVideo: Boolean(call?.isVideo),
-          isGroup: Boolean(call?.isGroup),
-          timestamp: call?.timestamp || null,
-        }).catch(() => {});
-      }
+      this._handleIncomingCall(sessionId, call).catch(() => {});
     });
 
     client.on('disconnected', async (reason) => {
@@ -968,6 +1005,13 @@ class SessionManager {
       WebhookService.dispatch(session, 'session.disconnected', { reason: reasonStr }).catch(
         () => {}
       );
+      if (isLogout) {
+        WebhookService.dispatchAdminAlert('admin.session_logged_out', {
+          severity: 'warning',
+          session_id: sessionId,
+          reason: reasonStr,
+        }).catch(() => {});
+      }
 
       if (!isLogout && (state.reconnectAttempts || 0) < maxReconnectRetries) {
         this._scheduleReconnect(sessionId, gen, maxReconnectRetries);
@@ -999,83 +1043,260 @@ class SessionManager {
     return true;
   }
 
-  async _handleInboundAutomation(sessionId, fromJid, rawBody, { resolvedPhone = null } = {}) {
-    const text = String(rawBody || '').trim();
-    if (!text) return null;
+  async _handleIncomingCall(sessionId, call) {
+    if (!call || call.fromMe || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
+      return { handled: false };
+    }
+    const session = db.getSessionById(sessionId);
+    if (!session) return { handled: false };
 
+    const autoRejected = Boolean(session.auto_reject_calls);
+    const callPayload = {
+      id: call.id || null,
+      from: call.from || null,
+      isVideo: Boolean(call.isVideo),
+      isGroup: Boolean(call.isGroup),
+      timestamp: call.timestamp || null,
+      autoRejected,
+    };
+
+    if (autoRejected && typeof call.reject === 'function') {
+      try {
+        await call.reject();
+      } catch (err) {
+        this._emitLog(sessionId, 'warn', `Gagal menolak panggilan otomatis dari ${call.from || '-'}: ${err.message}`);
+      }
+    }
+
+    WebhookService.dispatch(session, 'call.incoming', callPayload).catch(() => {});
+
+    if (!autoRejected || !call.from) {
+      return { handled: true, autoRejected: false };
+    }
+
+    const fromJid = String(call.from).trim();
+    const isGroup = Boolean(call.isGroup) || fromJid.endsWith('@g.us');
+    const isLid = fromJid.endsWith('@lid');
+    const client = this.clients.get(sessionId);
+    const resolvedPhone = !isGroup && client ? await this._resolvePhoneFromJid(client, fromJid) : '';
+    const storedTarget = !isGroup && resolvedPhone ? resolvedPhone : fromJid;
+    const callLabel = call.isVideo ? 'Video' : 'Suara';
+
+    const logEntry = db.createMessageLog({
+      session_id: sessionId,
+      direction: 'inbound',
+      target_number: storedTarget,
+      sender_jid: !isGroup && resolvedPhone && resolvedPhone !== fromJid ? fromJid : null,
+      message_type: 'call',
+      content: `[Panggilan ${callLabel} Ditolak Otomatis]`,
+      status: 'received',
+      triggered_by: 'call_auto_reject',
+      wa_message_id: call.id ? `call_${call.id}` : null,
+    });
+    this._emit('message:received', logEntry);
+    this._emitLog(sessionId, 'info', `Panggilan ${callLabel.toLowerCase()} dari ${storedTarget} ditolak otomatis`);
+
+    if (!isGroup && (!isLid || fromJid)) {
+      const replyText =
+        (session.call_reject_message && String(session.call_reject_message).trim()) ||
+        'Maaf, akun ini tidak menerima panggilan suara atau video WhatsApp. Silakan kirim pesan teks.';
+      const cooldownSec = Math.max(30, Number(process.env.CALL_REJECT_COOLDOWN_SEC ?? 300));
+      const cooldownKey = `call:${sessionId}:${storedTarget}`;
+      const nowMs = Date.now();
+      let lastReplyMs = this.callReplyCooldowns.get(cooldownKey) || 0;
+      if (!lastReplyMs && typeof db.getAutoReplyCooldown === 'function') {
+        lastReplyMs = db.getAutoReplyCooldown(cooldownKey, nowMs);
+        if (lastReplyMs) this.callReplyCooldowns.set(cooldownKey, lastReplyMs);
+      }
+
+      if (nowMs - lastReplyMs >= cooldownSec * 1000) {
+        const replyLogPayload = {
+          session_id: sessionId,
+          direction: 'outbound',
+          target_number: !isLid && resolvedPhone ? resolvedPhone : fromJid,
+          message_type: 'text',
+          content: replyText,
+          status: 'queued',
+          triggered_by: 'call_auto_reply',
+        };
+        let replyLogEntry = null;
+        if (typeof db.reserveDailyQuotaAndInsertLogs === 'function') {
+          const dailyLimit = db.getSessionEffectiveDailyLimit(session);
+          const resv = db.reserveDailyQuotaAndInsertLogs({
+            sessionId,
+            dailyLimit,
+            requestedCount: 1,
+            entries: [replyLogPayload],
+          });
+          if (resv.ok) {
+            replyLogEntry = resv.inserted[0];
+          }
+        } else {
+          replyLogEntry = db.createMessageLog(replyLogPayload);
+        }
+
+        if (replyLogEntry) {
+          this.callReplyCooldowns.set(cooldownKey, nowMs);
+          if (this.callReplyCooldowns.size > 1500) {
+            this.callReplyCooldowns.clear();
+          }
+          if (typeof db.setAutoReplyCooldown === 'function') {
+            try {
+              db.setAutoReplyCooldown(cooldownKey, nowMs, cooldownSec * 1000);
+            } catch {}
+          }
+          await QueueService.enqueue(sessionId, {
+            logId: replyLogEntry.id,
+            to: fromJid,
+            message: replyText,
+            respectQuietHours: false,
+          }).catch(() => {});
+          return { handled: true, autoRejected: true, repliedLogId: replyLogEntry.id };
+        }
+      }
+    }
+    return { handled: true, autoRejected: true, repliedLogId: null };
+  }
+
+  async _handleInboundAutomation(
+    sessionId,
+    fromJid,
+    rawBody,
+    { resolvedPhone = null, isGroup = false, quotedMessageId = null, hasText = true } = {}
+  ) {
+    const text = String(rawBody || '').trim();
     const rawPrefix = String(fromJid || '').split('@')[0];
     const isLid = String(fromJid || '').endsWith('@lid');
     const phone = resolvedPhone || (isLid ? '' : normalizePhoneDigits(rawPrefix));
 
-    const autoOptOut = db.getGatewaySetting('auto_optout_enabled', 'true') === 'true';
-    if (autoOptOut) {
-      const keywords = String(db.getGatewaySetting('auto_optout_keywords', 'STOP,BERHENTI,UNSUB,UNSUBSCRIBE'))
-        .split(',')
-        .map((k) => k.trim().toUpperCase())
-        .filter(Boolean);
-      const upper = text.toUpperCase();
-      if (keywords.includes(upper)) {
-        if (phone && phone.length >= 8 && phone.length <= 16) {
-          const existing = db.getSessionContactByPhone(sessionId, phone);
-          if (existing) {
-            db.setContactOptOutByPhone(sessionId, phone, true);
-          } else {
-            db.upsertSessionContact({
-              session_id: sessionId,
-              phone_number: phone,
-              is_opted_out: true,
-              source: 'auto_optout',
-            });
+    if (!isGroup && text) {
+      const autoOptOut = db.getGatewaySetting('auto_optout_enabled', 'true') === 'true';
+      if (autoOptOut) {
+        const keywords = String(db.getGatewaySetting('auto_optout_keywords', 'STOP,BERHENTI,UNSUB,UNSUBSCRIBE'))
+          .split(',')
+          .map((k) => k.trim().toUpperCase())
+          .filter(Boolean);
+        const upper = text.toUpperCase();
+        if (keywords.includes(upper)) {
+          if (phone && phone.length >= 8 && phone.length <= 16) {
+            const existing = db.getSessionContactByPhone(sessionId, phone);
+            if (existing) {
+              db.setContactOptOutByPhone(sessionId, phone, true);
+            } else {
+              db.upsertSessionContact({
+                session_id: sessionId,
+                phone_number: phone,
+                is_opted_out: true,
+                source: 'auto_optout',
+              });
+            }
+            if (
+              db.getGatewaySetting('global_optout_enabled', 'false') === 'true' &&
+              typeof db.addGlobalBlocklist === 'function'
+            ) {
+              db.addGlobalBlocklist({
+                phone_number: phone,
+                reason: `Auto Opt-Out (${upper}) via sesi ${sessionId}`,
+                source: 'auto_optout',
+              });
+            }
+            this._emitLog(sessionId, 'info', `Kontak ${phone} ditandai opt-out (${upper})`);
+            const session = db.getSessionById(sessionId);
+            WebhookService.dispatch(session, 'contact.opted_out', { phone_number: phone, keyword: upper }).catch(() => {});
+            return { optedOut: true, phone };
           }
-          this._emitLog(sessionId, 'info', `Kontak ${phone} ditandai opt-out (${upper})`);
-          const session = db.getSessionById(sessionId);
-          WebhookService.dispatch(session, 'contact.opted_out', { phone_number: phone, keyword: upper }).catch(() => {});
-          return { optedOut: true, phone };
         }
       }
     }
 
-    return this._handleAutoReply(sessionId, fromJid, text, { resolvedPhone: phone });
+    return this._handleAutoReply(sessionId, fromJid, text, {
+      resolvedPhone: phone,
+      isGroup,
+      quotedMessageId,
+      hasText,
+    });
   }
 
-  async _handleAutoReply(sessionId, fromJid, rawBody, { resolvedPhone = null } = {}) {
-    const text = String(rawBody || '').trim();
-    if (!text) return null;
+  _doesAutoReplyMatchRule(rule, text, hasText) {
+    if (!hasText || !text) return false;
+    const rawKeyword = String(rule.keyword || '').trim();
+    if (!rawKeyword) return false;
+    if (rule.match_type === 'exact') {
+      return text.toLowerCase() === rawKeyword.toLowerCase();
+    }
+    if (rule.match_type === 'regex') {
+      const check = MessageComposer.validateSafeRegexPattern(rawKeyword);
+      if (!check.ok || !check.regex) return false;
+      return check.regex.test(text);
+    }
+    return text.toLowerCase().includes(rawKeyword.toLowerCase());
+  }
 
+  _isAutoReplyInScheduleAndAllowed(rule, { isGroup = false } = {}) {
+    if (isGroup && !rule.allow_groups) return false;
+    if (rule.active_days && !MessageComposer.isWithinActiveDays(rule.active_days)) {
+      return false;
+    }
+    if (rule.active_start && rule.active_end && !MessageComposer.isWithinActiveWindow(rule.active_start, rule.active_end)) {
+      return false;
+    }
+    return true;
+  }
+
+  _isAutoReplyOnCooldown(sessionId, rule, cooldownIdentity, nowMs) {
+    const cooldownSec = Number(rule.cooldown_seconds || 0);
+    if (cooldownSec <= 0) return false;
+    const key = `${sessionId}:${cooldownIdentity}:${rule.id}`;
+    let lastMs = this.autoReplyCooldowns.get(key) || 0;
+    if (!lastMs && typeof db.getAutoReplyCooldown === 'function') {
+      lastMs = db.getAutoReplyCooldown(key, nowMs);
+      if (lastMs) this.autoReplyCooldowns.set(key, lastMs);
+    }
+    return nowMs - lastMs < cooldownSec * 1000;
+  }
+
+  async _handleAutoReply(
+    sessionId,
+    fromJid,
+    rawBody,
+    { resolvedPhone = null, isGroup = false, quotedMessageId = null, hasText = true } = {}
+  ) {
+    const text = String(rawBody || '').trim();
     const rules = db.getActiveAutoReplies(sessionId);
     if (!rules || rules.length === 0) return null;
 
     const isLid = String(fromJid || '').endsWith('@lid');
-    const phone = resolvedPhone || (isLid ? '' : normalizePhoneDigits(String(fromJid || '').split('@')[0]));
-    const lowerBody = text.toLowerCase();
+    const phone = resolvedPhone || (!isGroup && !isLid ? normalizePhoneDigits(String(fromJid || '').split('@')[0]) : '');
+    const cooldownIdentity = phone || fromJid;
     const nowMs = Date.now();
 
-    const matched = rules.find((rule) => {
-      const kw = String(rule.keyword || '').trim().toLowerCase();
-      if (!kw) return false;
-      const matches = rule.match_type === 'exact' ? lowerBody === kw : lowerBody.includes(kw);
-      if (!matches) return false;
+    const normalRules = rules.filter((r) => !r.is_fallback);
+    const fallbackRules = rules.filter((r) => r.is_fallback);
 
-      if (rule.active_start && rule.active_end) {
-        if (!MessageComposer.isWithinActiveWindow(rule.active_start, rule.active_end)) {
-          return false;
-        }
-      }
+    let matched = null;
+    let blockedByCooldown = false;
 
-      const cooldownSec = Number(rule.cooldown_seconds || 0);
-      if (cooldownSec > 0) {
-        const key = `${sessionId}:${phone || fromJid}:${rule.id}`;
-        let lastMs = this.autoReplyCooldowns.get(key) || 0;
-        if (!lastMs && typeof db.getAutoReplyCooldown === 'function') {
-          lastMs = db.getAutoReplyCooldown(key, nowMs);
-          if (lastMs) this.autoReplyCooldowns.set(key, lastMs);
-        }
-        if (nowMs - lastMs < cooldownSec * 1000) {
-          return false;
-        }
+    for (const rule of normalRules) {
+      if (!this._isAutoReplyInScheduleAndAllowed(rule, { isGroup })) continue;
+      if (!this._doesAutoReplyMatchRule(rule, text, hasText)) continue;
+      if (this._isAutoReplyOnCooldown(sessionId, rule, cooldownIdentity, nowMs)) {
+        blockedByCooldown = true;
+        break;
       }
-      return true;
-    });
+      matched = rule;
+      break;
+    }
+
+    if (!matched && !blockedByCooldown) {
+      for (const rule of fallbackRules) {
+        if (!this._isAutoReplyInScheduleAndAllowed(rule, { isGroup })) continue;
+        if (this._isAutoReplyOnCooldown(sessionId, rule, cooldownIdentity, nowMs)) {
+          break;
+        }
+        matched = rule;
+        break;
+      }
+    }
 
     if (!matched) return null;
 
@@ -1085,7 +1306,8 @@ class SessionManager {
       body: matched.reply_text,
       variables: {
         nama: contact?.name || '',
-        nomor: phone,
+        pengirim: phone || fromJid,
+        nomor: phone || fromJid,
         ...(contact?.custom_fields || {}),
       },
       session,
@@ -1093,7 +1315,8 @@ class SessionManager {
 
     const hasMedia = Boolean(matched.media_url);
     const isLocalMedia = hasMedia && String(matched.media_url).startsWith('local://');
-    const storedTarget = !isLid && phone ? phone : fromJid;
+    const storedTarget = !isGroup && !isLid && phone ? phone : fromJid;
+    const effectiveQuoteId = matched.reply_as_quote !== false && quotedMessageId ? String(quotedMessageId) : null;
     const logPayload = {
       session_id: sessionId,
       direction: 'outbound',
@@ -1101,6 +1324,7 @@ class SessionManager {
       message_type: hasMedia ? 'media' : 'text',
       content: composedReply,
       media_url: hasMedia ? matched.media_url : null,
+      quoted_message_id: effectiveQuoteId,
       status: 'queued',
       triggered_by: `autoreply:${matched.id}`,
     };
@@ -1118,13 +1342,17 @@ class SessionManager {
         this._emitLog(
           sessionId,
           'warn',
-          `Auto-reply "${matched.keyword}" dilewati: kuota harian sesi tercapai (${resv.usedToday}/${resv.dailyLimit})`
+          `Auto-reply "${matched.keyword}" dilewati: kuota harian sesi tercapai (${resv.usedToday}/${resv.limit})`
         );
         return null;
       }
       logEntry = resv.inserted[0];
     } else {
       logEntry = db.createMessageLog(logPayload);
+    }
+
+    if (typeof db.incrementAutoReplyHitCount === 'function') {
+      db.incrementAutoReplyHitCount(matched.id);
     }
 
     if (Number(matched.cooldown_seconds || 0) > 0) {
@@ -1140,7 +1368,7 @@ class SessionManager {
           }
         }
       }
-      const key = `${sessionId}:${phone || fromJid}:${matched.id}`;
+      const key = `${sessionId}:${cooldownIdentity}:${matched.id}`;
       this.autoReplyCooldowns.set(key, nowMs);
       if (typeof db.setAutoReplyCooldown === 'function') {
         try {
@@ -1155,6 +1383,7 @@ class SessionManager {
       logId: logEntry.id,
       to: fromJid,
       message: composedReply,
+      ...(effectiveQuoteId ? { quotedMessageId: effectiveQuoteId } : {}),
       respectQuietHours: true,
       ...(hasMedia
         ? {
@@ -1338,6 +1567,48 @@ class SessionManager {
     }
   }
 
+  async stopSession(sessionId) {
+    const existing = db.getSessionById(sessionId);
+    if (!existing) {
+      throw new Error(`Session "${sessionId}" not found`);
+    }
+    this._bumpGeneration(sessionId);
+    this._clearReconnectTimer(sessionId);
+    this._setState(sessionId, {
+      status: 'stopped',
+      qrDataUrl: null,
+      qrExpiresAt: null,
+      manualStop: true,
+      lastError: null,
+    });
+
+    if (this.initLocks.has(sessionId)) {
+      await this.initLocks.get(sessionId).catch(() => {});
+    }
+    if (this.launchingClients?.has(sessionId)) {
+      await Promise.race([
+        this.launchingClients.get(sessionId).catch(() => {}),
+        sleep(3000),
+      ]);
+    }
+
+    await QueueService.pauseSessionQueue(sessionId, { auto: true }).catch(() => {});
+    await this._destroyClientInstance(sessionId);
+
+    if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) {
+      return null;
+    }
+    // Intentionally keep LocalAuth directory (.wwebjs_auth/session-<id>) so startSession resumes without QR scan.
+    const updated = db.updateSessionStatus(sessionId, 'stopped', { is_hibernated: true });
+    this._emitStatus(sessionId, 'stopped');
+    this._emitLog(sessionId, 'info', 'Sesi dihentikan sementara (hibernate); kredensial lokal dipertahankan');
+    WebhookService.dispatch(updated || existing, 'session.status', {
+      status: 'stopped',
+      is_hibernated: true,
+    }).catch(() => {});
+    return updated;
+  }
+
   async logoutSession(sessionId) {
     this._bumpGeneration(sessionId);
     this._clearReconnectTimer(sessionId);
@@ -1429,36 +1700,45 @@ class SessionManager {
   }
 
   async restoreAllSessions() {
-    const restorable = db.getRestorableSessions();
-    if (restorable.length === 0) {
-      this._emitLog('system', 'info', 'Tidak ada sesi tersimpan untuk dipulihkan');
-      return { restoredCount: 0 };
-    }
-
-    const delayMs = Number(process.env.SESSION_RESTORE_DELAY_MS ?? 4000);
-    this._emitLog(
-      'system',
-      'info',
-      `Memulihkan ${restorable.length} sesi secara bertahap (jeda ${delayMs}ms per sesi)`
-    );
-
-    let count = 0;
-    for (let i = 0; i < restorable.length; i += 1) {
-      if (this.shuttingDown) break;
-      const session = restorable[i];
+    this.isRestoring = true;
+    const run = (async () => {
       try {
-        await this.startSession(session.session_id);
-        count += 1;
-      } catch (err) {
-        this._emitLog(session.session_id, 'error', `Gagal restore sesi: ${err.message}`);
-      }
+        const restorable = db.getRestorableSessions();
+        if (restorable.length === 0) {
+          this._emitLog('system', 'info', 'Tidak ada sesi tersimpan untuk dipulihkan');
+          return { restoredCount: 0 };
+        }
 
-      if (i < restorable.length - 1 && delayMs > 0 && !this.shuttingDown) {
-        await sleep(delayMs);
-      }
-    }
+        const delayMs = Number(process.env.SESSION_RESTORE_DELAY_MS ?? 4000);
+        this._emitLog(
+          'system',
+          'info',
+          `Memulihkan ${restorable.length} sesi secara bertahap (jeda ${delayMs}ms per sesi)`
+        );
 
-    return { restoredCount: count };
+        let count = 0;
+        for (let i = 0; i < restorable.length; i += 1) {
+          if (this.shuttingDown) break;
+          const session = restorable[i];
+          try {
+            await this.startSession(session.session_id);
+            count += 1;
+          } catch (err) {
+            this._emitLog(session.session_id, 'error', `Gagal restore sesi: ${err.message}`);
+          }
+
+          if (i < restorable.length - 1 && delayMs > 0 && !this.shuttingDown) {
+            await sleep(delayMs);
+          }
+        }
+
+        return { restoredCount: count };
+      } finally {
+        this.isRestoring = false;
+      }
+    })();
+    this.restoringPromise = run;
+    return run;
   }
 
   async _resolveRecipientChatId(sessionId, client, rawTo) {
@@ -1508,23 +1788,38 @@ class SessionManager {
       payload.simulateTyping !== false &&
       (payload.simulateTyping === true ||
         db.getGatewaySetting('typing_simulation_enabled', 'true') === 'true');
-    if (typingEnabled && previewText && typeof client.getChatById === 'function') {
-      const typingMs =
-        typeof payload.typingMs === 'number'
-          ? payload.typingMs
-          : MessageComposer.computeTypingDelayMs(previewText);
-      if (typingMs > 0) {
+    if (typingEnabled && typeof client.getChatById === 'function') {
+      if (payload.sendAudioAsVoice === true) {
         try {
           const chat = await client.getChatById(chatId);
-          if (chat && typeof chat.sendStateTyping === 'function') {
-            await chat.sendStateTyping();
-            await sleep(typingMs);
+          if (chat && typeof chat.sendStateRecording === 'function') {
+            await chat.sendStateRecording();
+            await sleep(900);
             if (typeof chat.clearState === 'function') {
               await chat.clearState().catch(() => {});
             }
           }
         } catch {
-          // Typing simulation is best-effort so chat initialization gaps never block sending.
+          // Recording indicator is best-effort.
+        }
+      } else if (previewText) {
+        const typingMs =
+          typeof payload.typingMs === 'number'
+            ? payload.typingMs
+            : MessageComposer.computeTypingDelayMs(previewText);
+        if (typingMs > 0) {
+          try {
+            const chat = await client.getChatById(chatId);
+            if (chat && typeof chat.sendStateTyping === 'function') {
+              await chat.sendStateTyping();
+              await sleep(typingMs);
+              if (typeof chat.clearState === 'function') {
+                await chat.clearState().catch(() => {});
+              }
+            }
+          } catch {
+            // Typing simulation is best-effort so chat initialization gaps never block sending.
+          }
         }
       }
     }
@@ -1544,10 +1839,21 @@ class SessionManager {
         .filter(Boolean)
         .map((m) => (m.includes('@') ? m : `${normalizePhoneDigits(m)}@c.us`));
     }
+    if (Array.isArray(payload.groupMentions) && payload.groupMentions.length > 0) {
+      baseSendOptions.groupMentions = payload.groupMentions
+        .filter((g) => g && (g.id || g.groupJid))
+        .map((g) => ({
+          subject: String(g.subject || g.name || 'Grup').trim(),
+          id: String(g.id || g.groupJid).trim(),
+        }));
+    }
     if (typeof payload.sendSeen === 'boolean') baseSendOptions.sendSeen = payload.sendSeen;
     if (payload.sendAudioAsVoice === true) baseSendOptions.sendAudioAsVoice = true;
     if (payload.sendMediaAsDocument === true) baseSendOptions.sendMediaAsDocument = true;
     if (payload.sendMediaAsSticker === true) baseSendOptions.sendMediaAsSticker = true;
+    if (payload.sendMediaAsHd === true) baseSendOptions.sendMediaAsHd = true;
+    if (payload.isViewOnce === true) baseSendOptions.isViewOnce = true;
+    if (payload.sendVideoAsGif === true) baseSendOptions.sendVideoAsGif = true;
 
     const recordSentMsg = (msgRes) => {
       if (!sentMsg) sentMsg = msgRes;
@@ -1647,6 +1953,33 @@ class SessionManager {
           Object.keys(baseSendOptions).length > 0 ? baseSendOptions : undefined
         );
         recordSentMsg(msgRes);
+      } else if (
+        payload.event &&
+        typeof ScheduledEvent === 'function' &&
+        payload.event.name &&
+        payload.event.startTime
+      ) {
+        const startDt = new Date(payload.event.startTime);
+        if (Number.isNaN(startDt.getTime())) {
+          const err = new Error('Waktu mulai ScheduledEvent tidak valid');
+          err.nonRetryable = true;
+          throw err;
+        }
+        const endDt = payload.event.endTime ? new Date(payload.event.endTime) : null;
+        const evOpts = {
+          ...(payload.event.description ? { description: String(payload.event.description).trim() } : {}),
+          ...(endDt && !Number.isNaN(endDt.getTime()) ? { endTime: endDt } : {}),
+          ...(payload.event.location ? { location: String(payload.event.location).trim() } : {}),
+          callType: ['video', 'voice', 'none'].includes(payload.event.callType) ? payload.event.callType : 'none',
+          isEventCanceled: Boolean(payload.event.isEventCanceled),
+        };
+        const evObj = new ScheduledEvent(String(payload.event.name).trim(), startDt, evOpts);
+        const msgRes = await client.sendMessage(
+          chatId,
+          evObj,
+          Object.keys(baseSendOptions).length > 0 ? baseSendOptions : undefined
+        );
+        recordSentMsg(msgRes);
       } else {
         const text = String(payload.message || payload.text || '');
         if (!text) {
@@ -1732,6 +2065,213 @@ class SessionManager {
     return { waMessageId, revokedForEveryone: Boolean(everyone) };
   }
 
+  _resolveChatJid(rawPeer) {
+    const clean = String(rawPeer || '').trim();
+    if (!clean) return '';
+    return clean.includes('@') ? clean : `${normalizePhoneDigits(clean)}@c.us`;
+  }
+
+  async starMessage(sessionId, { logId = null, waMessageId = null, starred = true } = {}) {
+    const targetStar = Boolean(starred);
+    let waSynced = false;
+    const client = this.clients.get(sessionId);
+    const state = this.getState(sessionId);
+    if (waMessageId && client && state.status === 'connected' && typeof client.getMessageById === 'function') {
+      try {
+        const msg = await client.getMessageById(String(waMessageId).trim());
+        if (msg) {
+          if (targetStar && typeof msg.star === 'function') {
+            await msg.star();
+            waSynced = true;
+          } else if (!targetStar && typeof msg.unstar === 'function') {
+            await msg.unstar();
+            waSynced = true;
+          }
+        }
+      } catch {
+        // Best-effort sync to WhatsApp cache; local DB star flag still updates cleanly.
+      }
+    }
+    const updated =
+      typeof db.setMessageStarred === 'function'
+        ? db.setMessageStarred({ sessionId, id: logId, waMessageId, isStarred: targetStar })
+        : null;
+    if (updated) {
+      this._emit('message:status', updated);
+    }
+    return {
+      log: updated,
+      isStarred: targetStar,
+      waSynced,
+    };
+  }
+
+  async setChatArchive(sessionId, rawPeer, archived = true) {
+    const jid = this._resolveChatJid(rawPeer);
+    if (!jid) throw new Error('Peer chat tidak valid');
+    const targetArchived = Boolean(archived);
+    let waSynced = false;
+    const client = this.clients.get(sessionId);
+    const state = this.getState(sessionId);
+    if (client && state.status === 'connected' && typeof client.getChatById === 'function') {
+      try {
+        const chat = await client.getChatById(jid);
+        if (chat) {
+          if (targetArchived && typeof chat.archive === 'function') {
+            await chat.archive();
+            waSynced = true;
+          } else if (!targetArchived && typeof chat.unarchive === 'function') {
+            await chat.unarchive();
+            waSynced = true;
+          }
+        }
+      } catch {
+        // Best-effort WA Web sync; DB state remains authoritative for Team Inbox.
+      }
+    }
+    return { peer: rawPeer, isArchived: targetArchived, waSynced };
+  }
+
+  async setChatMute(sessionId, rawPeer, muted = true, durationSeconds = 8 * 3600) {
+    const jid = this._resolveChatJid(rawPeer);
+    if (!jid) throw new Error('Peer chat tidak valid');
+    const targetMuted = Boolean(muted);
+    let waSynced = false;
+    const client = this.clients.get(sessionId);
+    const state = this.getState(sessionId);
+    if (client && state.status === 'connected' && typeof client.getChatById === 'function') {
+      try {
+        const chat = await client.getChatById(jid);
+        if (chat) {
+          if (targetMuted && typeof chat.mute === 'function') {
+            const safeSecs = Math.max(60, Number(durationSeconds) || 8 * 3600);
+            await chat.mute(new Date(Date.now() + safeSecs * 1000));
+            waSynced = true;
+          } else if (!targetMuted && typeof chat.unmute === 'function') {
+            await chat.unmute();
+            waSynced = true;
+          }
+        }
+      } catch {
+        // Best-effort WA Web sync
+      }
+    }
+    return { peer: rawPeer, isMuted: targetMuted, waSynced };
+  }
+
+  async getContactProfileInfo(sessionId, rawPeer) {
+    const clean = String(rawPeer || '').trim();
+    const isGroup = clean.endsWith('@g.us');
+    const isLid = clean.endsWith('@lid');
+    const digits = !isGroup && !isLid ? normalizePhoneDigits(clean.split('@')[0]) : '';
+    const dbContact =
+      digits && typeof db.getSessionContactByPhone === 'function'
+        ? db.getSessionContactByPhone(sessionId, digits)
+        : null;
+    const dbGroup =
+      isGroup && typeof db.getSessionGroupByIdOrJid === 'function'
+        ? db.getSessionGroupByIdOrJid(sessionId, clean)
+        : null;
+    const isGloballyBlocked =
+      digits && typeof db.isGlobalBlocklisted === 'function' ? db.isGlobalBlocklisted(digits) : false;
+
+    let avatarUrl = null;
+    let isWaBlocked = false;
+    let waName = null;
+    let waAbout = null;
+
+    const client = this.clients.get(sessionId);
+    const state = this.getState(sessionId);
+    const jid = this._resolveChatJid(clean);
+    const raceNull = (promise, ms) => {
+      let t = null;
+      return Promise.race([
+        Promise.resolve(promise).catch(() => null),
+        new Promise((resolve) => {
+          t = setTimeout(() => resolve(null), ms);
+          if (typeof t.unref === 'function') t.unref();
+        }),
+      ]).finally(() => {
+        if (t) clearTimeout(t);
+      });
+    };
+
+    if (client && state.status === 'connected' && jid) {
+      if (typeof client.getProfilePicUrl === 'function') {
+        avatarUrl = (await raceNull(client.getProfilePicUrl(jid), 4000)) || null;
+      }
+      if (!isGroup && typeof client.getContactById === 'function') {
+        const contactObj = await raceNull(client.getContactById(jid), 4000);
+        if (contactObj) {
+          isWaBlocked = Boolean(contactObj.isBlocked);
+          waName = contactObj.pushname || contactObj.name || null;
+          if (typeof contactObj.getAbout === 'function') {
+            waAbout = (await raceNull(contactObj.getAbout(), 3000)) || null;
+          }
+        }
+      }
+    }
+
+    return {
+      peer: clean,
+      phone: digits || clean,
+      isGroup,
+      contact: dbContact,
+      group: dbGroup,
+      isGloballyBlocked,
+      isWaBlocked,
+      avatarUrl,
+      waName,
+      waAbout,
+    };
+  }
+
+  async blockOrUnblockContact(sessionId, rawPeer, block = true) {
+    const client = this.clients.get(sessionId);
+    const state = this.getState(sessionId);
+    if (!client || state.status !== 'connected') {
+      throw new Error(`Session "${sessionId}" belum terhubung`);
+    }
+    const jid = this._resolveChatJid(rawPeer);
+    if (!jid || jid.endsWith('@g.us')) {
+      throw new Error('Blokir kontak hanya berlaku untuk nomor personal');
+    }
+    if (typeof client.getContactById !== 'function') {
+      throw new Error('Fitur blokir kontak tidak didukung versi WhatsApp client ini');
+    }
+    const contact = await client.getContactById(jid);
+    if (!contact) {
+      throw new Error('Kontak WhatsApp tidak ditemukan');
+    }
+    if (block) {
+      if (typeof contact.block !== 'function') throw new Error('Metode block() tidak tersedia');
+      await contact.block();
+    } else {
+      if (typeof contact.unblock !== 'function') throw new Error('Metode unblock() tidak tersedia');
+      await contact.unblock();
+    }
+    return {
+      peer: rawPeer,
+      jid,
+      blocked: Boolean(block),
+    };
+  }
+
+  async getWaBlockedContacts(sessionId) {
+    const client = this.clients.get(sessionId);
+    const state = this.getState(sessionId);
+    if (!client || state.status !== 'connected') {
+      throw new Error(`Session "${sessionId}" belum terhubung`);
+    }
+    if (typeof client.getBlockedContacts !== 'function') return [];
+    const list = await client.getBlockedContacts();
+    return (Array.isArray(list) ? list : []).map((c) => ({
+      id: c.id?._serialized || '',
+      number: c.number || String(c.id?.user || ''),
+      name: c.name || c.pushname || '',
+    }));
+  }
+
   async editMessage(sessionId, waMessageId, newContent) {
     const client = this.clients.get(sessionId);
     const state = this.getState(sessionId);
@@ -1804,7 +2344,7 @@ class SessionManager {
     }
     let client = this.clients.get(sessionId);
     const state = this.getState(sessionId);
-    if (!client || ['disconnected', 'logged_out', 'auth_failed', 'qr_timeout', 'error'].includes(state.status)) {
+    if (!client || ['disconnected', 'stopped', 'logged_out', 'auth_failed', 'qr_timeout', 'error'].includes(state.status)) {
       await this.startSession(sessionId);
       // Wait briefly until client.requestPairingCode is ready after pupPage initializes
       const deadline = Date.now() + 20000;
@@ -1883,6 +2423,13 @@ class SessionManager {
         const tsSec = Number(m.timestamp || 0);
         const createdSql =
           tsSec > 0 ? new Date(tsSec * 1000).toISOString().slice(0, 19).replace('T', ' ') : undefined;
+        const syncPollOptions =
+          m.type === 'poll_creation' && Array.isArray(m.pollOptions)
+            ? m.pollOptions
+                .map((opt) => (typeof opt === 'string' ? opt : opt?.name || opt?.title || ''))
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [];
         bulkRows.push({
           session_id: sessionId,
           direction: m.fromMe ? 'outbound' : 'inbound',
@@ -1890,6 +2437,7 @@ class SessionManager {
           sender_jid: m.author || null,
           message_type: m.type || 'text',
           content: this._formatInboundPreview(m),
+          poll_options: syncPollOptions,
           status: m.fromMe ? 'sent' : 'received',
           wa_message_id: waId,
           triggered_by: 'history_sync',
@@ -1991,6 +2539,367 @@ class SessionManager {
       }
     }
     return results;
+  }
+
+  _getConnectedClientOrThrow(sessionId) {
+    const client = this.clients.get(sessionId);
+    const state = this.getState(sessionId);
+    if (!client || state.status !== 'connected') {
+      throw new Error(`Session "${sessionId}" belum terhubung`);
+    }
+    return client;
+  }
+
+  _normalizeParticipantJid(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (s.includes('@')) return s;
+    const digits = normalizePhoneDigits(s);
+    if (digits.length < 8 || digits.length > 16) return '';
+    return `${digits}@c.us`;
+  }
+
+  async _getConnectedGroupChat(sessionId, rawGroupId) {
+    const client = this._getConnectedClientOrThrow(sessionId);
+    const groupId = String(rawGroupId || '').trim();
+    if (!groupId || !groupId.endsWith('@g.us')) {
+      throw new Error('ID grup tidak valid (harus berakhiran @g.us)');
+    }
+    if (typeof client.getChatById !== 'function') {
+      throw new Error('WhatsApp client tidak mendukung akses detail grup');
+    }
+    const chat = await client.getChatById(groupId);
+    if (!chat || (!chat.isGroup && !String(chat.id?._serialized || '').endsWith('@g.us'))) {
+      throw new Error('Grup WhatsApp tidak ditemukan');
+    }
+    return { client, chat };
+  }
+
+  async createWhatsAppGroup(
+    sessionId,
+    {
+      title,
+      participants = [],
+      description = '',
+      adminsOnlySend = false,
+      adminsOnlyEdit = false,
+      adminsOnlyAdd = false,
+      membershipApproval = false,
+    } = {}
+  ) {
+    const client = this._getConnectedClientOrThrow(sessionId);
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) {
+      throw new Error('Judul grup wajib diisi');
+    }
+    if (typeof client.createGroup !== 'function') {
+      throw new Error('WhatsApp client tidak mendukung pembuatan grup');
+    }
+    const participantJids = Array.from(
+      new Set((participants || []).map((p) => this._normalizeParticipantJid(p)).filter(Boolean))
+    );
+    const result = await client.createGroup(cleanTitle, participantJids, {
+      memberAddMode: Boolean(adminsOnlyAdd),
+      membershipApprovalMode: Boolean(membershipApproval),
+    });
+    if (typeof result === 'string') {
+      throw new Error(result);
+    }
+    const groupJid = result?.gid?._serialized || result?.id?._serialized || null;
+    if (groupJid && typeof client.getChatById === 'function') {
+      try {
+        const chat = await client.getChatById(groupJid);
+        if (chat) {
+          if (description && typeof chat.setDescription === 'function') {
+            await chat.setDescription(String(description).trim()).catch(() => {});
+          }
+          if (adminsOnlySend && typeof chat.setMessagesAdminsOnly === 'function') {
+            await chat.setMessagesAdminsOnly(true).catch(() => {});
+          }
+          if (adminsOnlyEdit && typeof chat.setInfoAdminsOnly === 'function') {
+            await chat.setInfoAdminsOnly(true).catch(() => {});
+          }
+        }
+      } catch {}
+    }
+    if (groupJid) {
+      db.upsertSessionGroups(sessionId, [
+        {
+          id: groupJid,
+          name: cleanTitle,
+          participantCount: Math.max(1, participantJids.length + 1),
+        },
+      ]);
+    }
+    this._emitLog(sessionId, 'info', `Grup "${cleanTitle}" dibuat${groupJid ? ` (${groupJid})` : ''}`);
+    return {
+      group_jid: groupJid,
+      title: cleanTitle,
+      participants: result?.participants || {},
+    };
+  }
+
+  async getWhatsAppGroupDetail(sessionId, groupId) {
+    const { chat } = await this._getConnectedGroupChat(sessionId, groupId);
+    const participants = Array.isArray(chat.participants)
+      ? chat.participants.map((p) => ({
+          id: p?.id?._serialized || String(p?.id || ''),
+          user: p?.id?.user || String(p?.id || '').split('@')[0],
+          isAdmin: Boolean(p?.isAdmin || p?.isSuperAdmin),
+          isSuperAdmin: Boolean(p?.isSuperAdmin),
+        }))
+      : [];
+    let inviteCode = null;
+    if (typeof chat.getInviteCode === 'function') {
+      try {
+        inviteCode = await chat.getInviteCode();
+      } catch {
+        inviteCode = null;
+      }
+    }
+    db.upsertSessionGroups(sessionId, [
+      {
+        id: chat.id?._serialized || groupId,
+        name: chat.name || 'Grup WhatsApp',
+        participantCount: participants.length,
+      },
+    ]);
+    return {
+      id: chat.id?._serialized || groupId,
+      name: chat.name || 'Grup WhatsApp',
+      description: chat.description || chat.groupMetadata?.desc || '',
+      owner: chat.owner?._serialized || chat.groupMetadata?.owner?._serialized || null,
+      createdAt: chat.createdAt ? new Date(chat.createdAt).toISOString() : null,
+      participantCount: participants.length,
+      participants,
+      settings: {
+        adminsOnlySend: Boolean(chat.groupMetadata?.announce),
+        adminsOnlyEdit: Boolean(chat.groupMetadata?.restrict),
+        adminsOnlyAdd: chat.groupMetadata?.memberAddMode === 'admin_add',
+      },
+      inviteCode: inviteCode || null,
+      inviteUrl: inviteCode ? `https://chat.whatsapp.com/${inviteCode}` : null,
+    };
+  }
+
+  async updateWhatsAppGroup(
+    sessionId,
+    groupId,
+    { subject, description, adminsOnlySend, adminsOnlyEdit, adminsOnlyAdd, pictureBase64, pictureMime, deletePicture } = {}
+  ) {
+    const { chat } = await this._getConnectedGroupChat(sessionId, groupId);
+    const results = {};
+
+    if (subject !== undefined && String(subject).trim() && typeof chat.setSubject === 'function') {
+      results.subjectUpdated = await chat.setSubject(String(subject).trim());
+    }
+    if (description !== undefined && typeof chat.setDescription === 'function') {
+      results.descriptionUpdated = await chat.setDescription(String(description ?? ''));
+    }
+    if (adminsOnlySend !== undefined && typeof chat.setMessagesAdminsOnly === 'function') {
+      results.adminsOnlySendUpdated = await chat.setMessagesAdminsOnly(Boolean(adminsOnlySend));
+    }
+    if (adminsOnlyEdit !== undefined && typeof chat.setInfoAdminsOnly === 'function') {
+      results.adminsOnlyEditUpdated = await chat.setInfoAdminsOnly(Boolean(adminsOnlyEdit));
+    }
+    if (adminsOnlyAdd !== undefined && typeof chat.setAddMembersAdminsOnly === 'function') {
+      results.adminsOnlyAddUpdated = await chat.setAddMembersAdminsOnly(Boolean(adminsOnlyAdd));
+    }
+    if (deletePicture === true && typeof chat.deletePicture === 'function') {
+      results.pictureDeleted = await chat.deletePicture();
+    } else if (pictureBase64 && typeof chat.setPicture === 'function') {
+      const cleanB64 = String(pictureBase64).replace(/^data:[^;]+;base64,/, '').trim();
+      const media = new MessageMedia(pictureMime || 'image/jpeg', cleanB64, 'group-avatar.jpg');
+      results.pictureUpdated = await chat.setPicture(media);
+    }
+
+    db.upsertSessionGroups(sessionId, [
+      {
+        id: chat.id?._serialized || groupId,
+        name: subject !== undefined && String(subject).trim() ? String(subject).trim() : chat.name || 'Grup WhatsApp',
+        participantCount: Array.isArray(chat.participants) ? chat.participants.length : 0,
+      },
+    ]);
+    return results;
+  }
+
+  async modifyWhatsAppGroupParticipants(sessionId, groupId, { action, participants = [] } = {}) {
+    const { chat } = await this._getConnectedGroupChat(sessionId, groupId);
+    const jids = Array.from(
+      new Set((participants || []).map((p) => this._normalizeParticipantJid(p)).filter(Boolean))
+    );
+    if (jids.length === 0) {
+      throw new Error('Minimal 1 nomor/JID anggota valid harus disertakan');
+    }
+    if (action === 'add') {
+      if (typeof chat.addParticipants !== 'function') throw new Error('Method addParticipants tidak tersedia');
+      return chat.addParticipants(jids);
+    }
+    if (action === 'remove') {
+      if (typeof chat.removeParticipants !== 'function') throw new Error('Method removeParticipants tidak tersedia');
+      return chat.removeParticipants(jids);
+    }
+    if (action === 'promote') {
+      if (typeof chat.promoteParticipants !== 'function') throw new Error('Method promoteParticipants tidak tersedia');
+      return chat.promoteParticipants(jids);
+    }
+    if (action === 'demote') {
+      if (typeof chat.demoteParticipants !== 'function') throw new Error('Method demoteParticipants tidak tersedia');
+      return chat.demoteParticipants(jids);
+    }
+    throw new Error('Aksi anggota grup harus salah satu: add, remove, promote, demote');
+  }
+
+  async revokeWhatsAppGroupInvite(sessionId, groupId) {
+    const { chat } = await this._getConnectedGroupChat(sessionId, groupId);
+    if (typeof chat.revokeInvite !== 'function') {
+      throw new Error('Method revokeInvite tidak tersedia');
+    }
+    const code = await chat.revokeInvite();
+    return {
+      inviteCode: code || null,
+      inviteUrl: code ? `https://chat.whatsapp.com/${code}` : null,
+    };
+  }
+
+  async getWhatsAppGroupRequests(sessionId, groupId) {
+    const { chat } = await this._getConnectedGroupChat(sessionId, groupId);
+    if (typeof chat.getGroupMembershipRequests !== 'function') {
+      return [];
+    }
+    const requests = await chat.getGroupMembershipRequests();
+    return Array.isArray(requests)
+      ? requests.map((r) => ({
+          id: r?.id?._serialized || String(r?.id || ''),
+          user: r?.id?.user || String(r?.id || '').split('@')[0],
+          addedBy: r?.addedBy?._serialized || null,
+          requestMethod: r?.requestMethod || null,
+          timestamp: r?.t || null,
+        }))
+      : [];
+  }
+
+  async resolveWhatsAppGroupRequests(sessionId, groupId, { action = 'approve', requesterIds = [] } = {}) {
+    const { chat } = await this._getConnectedGroupChat(sessionId, groupId);
+    const cleanIds = (Array.isArray(requesterIds) ? requesterIds : [])
+      .map((id) => this._normalizeParticipantJid(id))
+      .filter(Boolean);
+    const opts = cleanIds.length > 0 ? { requesterIds: cleanIds } : {};
+    if (action === 'reject') {
+      if (typeof chat.rejectGroupMembershipRequests !== 'function') {
+        throw new Error('Method rejectGroupMembershipRequests tidak tersedia');
+      }
+      return chat.rejectGroupMembershipRequests(opts);
+    }
+    if (typeof chat.approveGroupMembershipRequests !== 'function') {
+      throw new Error('Method approveGroupMembershipRequests tidak tersedia');
+    }
+    return chat.approveGroupMembershipRequests(opts);
+  }
+
+  async leaveWhatsAppGroup(sessionId, groupId) {
+    const { chat } = await this._getConnectedGroupChat(sessionId, groupId);
+    if (typeof chat.leave !== 'function') {
+      throw new Error('Method leave tidak tersedia');
+    }
+    await chat.leave();
+    db.deleteSessionGroup(sessionId, groupId);
+    this._emitLog(sessionId, 'info', `Keluar dari grup ${groupId}`);
+    return { left: true, group_jid: groupId };
+  }
+
+  async postWhatsAppStatus(sessionId, payload = {}) {
+    const client = this._getConnectedClientOrThrow(sessionId);
+    const text = String(payload.text || payload.message || '').trim();
+    const caption = String(payload.caption || '').trim();
+    const mediaSpecs = this._collectMediaSpecs(payload);
+    const options = {};
+    if (payload.backgroundColor || payload.font !== undefined) {
+      options.extra = {
+        ...(payload.backgroundColor ? { backgroundColor: String(payload.backgroundColor).trim() } : {}),
+        ...(payload.font !== undefined && Number.isFinite(Number(payload.font)) ? { font: Number(payload.font) } : {}),
+      };
+    }
+
+    let msgRes;
+    if (mediaSpecs.length > 0) {
+      const media = await this._buildMessageMedia(mediaSpecs[0]);
+      if (!media) {
+        throw new Error('Media status tidak valid');
+      }
+      msgRes = await client.sendMessage('status@broadcast', media, {
+        ...options,
+        caption: caption || text,
+      });
+    } else if (text) {
+      msgRes = await client.sendMessage('status@broadcast', text, Object.keys(options).length > 0 ? options : undefined);
+    } else {
+      throw new Error('Teks atau media untuk Status WhatsApp wajib diisi');
+    }
+
+    const waId = msgRes?.id?._serialized || null;
+    if (waId) this._trackGatewaySentWaId(waId);
+    this._emitLog(sessionId, 'info', `Status WhatsApp berhasil diterbitkan${waId ? ` (${waId})` : ''}`);
+    return {
+      waMessageId: waId,
+      timestamp: msgRes?.timestamp || Math.floor(Date.now() / 1000),
+    };
+  }
+
+  async listWhatsAppStatuses(sessionId) {
+    const client = this._getConnectedClientOrThrow(sessionId);
+    if (typeof client.getBroadcastById !== 'function') {
+      return [];
+    }
+    const myWid = client.info?.wid?._serialized;
+    if (!myWid) return [];
+    const broadcast = await client.getBroadcastById(myWid);
+    const msgs = Array.isArray(broadcast?.msgs) ? broadcast.msgs : [];
+    return msgs.map((m) => ({
+      id: m?.id?._serialized || null,
+      type: m?.type || 'chat',
+      body: m?.body || '',
+      hasMedia: Boolean(m?.hasMedia),
+      timestamp: m?.timestamp || null,
+    }));
+  }
+
+  async revokeWhatsAppStatus(sessionId, messageId) {
+    const client = this._getConnectedClientOrThrow(sessionId);
+    const cleanId = String(messageId || '').trim();
+    if (!cleanId) throw new Error('messageId wajib diisi');
+    if (typeof client.revokeStatusMessage !== 'function') {
+      throw new Error('Fitur hapus status tidak tersedia pada client ini');
+    }
+    await client.revokeStatusMessage(cleanId);
+    this._emitLog(sessionId, 'info', `Status WhatsApp ${cleanId} dihapus`);
+    return { revoked: true, messageId: cleanId };
+  }
+
+  async updateWhatsAppProfile(sessionId, { displayName, aboutStatus, pictureBase64, pictureMime, deletePicture } = {}) {
+    const client = this._getConnectedClientOrThrow(sessionId);
+    const result = {};
+
+    if (displayName !== undefined && String(displayName).trim() && typeof client.setDisplayName === 'function') {
+      const cleanName = String(displayName).trim();
+      result.displayNameUpdated = await client.setDisplayName(cleanName);
+      if (result.displayNameUpdated) {
+        db.updateSessionStatus(sessionId, 'connected', { device_pushname: cleanName });
+      }
+    }
+    if (aboutStatus !== undefined && typeof client.setStatus === 'function') {
+      await client.setStatus(String(aboutStatus ?? ''));
+      result.aboutStatusUpdated = true;
+    }
+    if (deletePicture === true && typeof client.deleteProfilePicture === 'function') {
+      result.pictureDeleted = await client.deleteProfilePicture();
+    } else if (pictureBase64 && typeof client.setProfilePicture === 'function') {
+      const cleanB64 = String(pictureBase64).replace(/^data:[^;]+;base64,/, '').trim();
+      const media = new MessageMedia(pictureMime || 'image/jpeg', cleanB64, 'profile.jpg');
+      result.pictureUpdated = await client.setProfilePicture(media);
+    }
+    this._emitLog(sessionId, 'info', 'Profil akun WhatsApp diperbarui');
+    return result;
   }
 
   getSessionView(sessionRow, queueStatsMap = {}, { includeApiKey = true } = {}) {

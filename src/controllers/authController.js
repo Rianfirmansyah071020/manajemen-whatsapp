@@ -1,5 +1,7 @@
+const QRCode = require('qrcode');
 const db = require('../config/db');
 const AuthService = require('../services/AuthService');
+const cryptoStore = require('../utils/cryptoStore');
 const { VALID_API_SCOPES, resolveAuthFromRequest } = require('../middlewares/authMiddleware');
 const { sendServerError } = require('../utils/errorSanitizer');
 
@@ -46,6 +48,80 @@ function clearAuthCookie(req, res) {
     parts.push('Secure');
   }
   res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function verifyUserTotpOrRecovery(userRow, rawCode) {
+  const cleanCode = String(rawCode || '').trim();
+  if (!cleanCode) return { ok: false, usedRecovery: false };
+  const secret = userRow?.totp_secret_enc ? cryptoStore.decryptSecret(userRow.totp_secret_enc) : null;
+  if (secret && cryptoStore.verifyTotpToken(secret, cleanCode, { window: 1 })) {
+    return { ok: true, usedRecovery: false };
+  }
+  const codeHash = cryptoStore.hashRecoveryCode(cleanCode);
+  if (codeHash && db.consumeUserRecoveryCode(userRow.id, codeHash)) {
+    return { ok: true, usedRecovery: true };
+  }
+  return { ok: false, usedRecovery: false };
+}
+
+function issueUserLoginSuccess(req, res, userRow) {
+  const safeUser = db.getUserById(userRow.id);
+  const { token, jti, expiresInSeconds, expiresAt } = AuthService.signToken(safeUser);
+  db.createAuthSession({
+    jti,
+    user_id: safeUser.id,
+    ip_address: req.ip || null,
+    user_agent: req.get('User-Agent') || null,
+    expires_at: expiresAt,
+  });
+  setAuthCookie(req, res, token, expiresInSeconds);
+  const usingDefaultPassword =
+    userRow.role === 'admin' && AuthService.isDefaultAdminPasswordHash(userRow.password_hash);
+
+  return res.json({
+    success: true,
+    data: {
+      user: safeUser,
+      expiresAt,
+      usingDefaultPassword,
+      ownedSessionsCount: db.countOwnedSessions(safeUser.id),
+    },
+  });
+}
+
+async function completeLoginAfterTotpCheck(req, res, userRow, rateKey, supplied2faCode) {
+  if (userRow.totp_enabled && userRow.totp_secret_enc) {
+    if (!supplied2faCode) {
+      const tempToken = AuthService.signTemp2faToken(userRow);
+      return res.json({
+        success: true,
+        requires2fa: true,
+        data: {
+          requires2fa: true,
+          tempToken,
+          username: userRow.username,
+        },
+      });
+    }
+    const totpCheck = verifyUserTotpOrRecovery(userRow, supplied2faCode);
+    if (!totpCheck.ok) {
+      loginLimiter.recordFailure(rateKey);
+      return res.status(401).json({
+        success: false,
+        error: 'Kode verifikasi 2FA / recovery code tidak valid',
+      });
+    }
+  }
+  loginLimiter.clear(rateKey);
+  db.touchUserLogin(userRow.id);
+  db.createAuditLog({
+    actor: `user:${userRow.username}`,
+    action: 'auth.login',
+    target: userRow.username,
+    detail: `Role ${userRow.role}${userRow.totp_enabled ? ' (2FA)' : ''}`,
+    ip_address: req.ip || null,
+  });
+  return issueUserLoginSuccess(req, res, userRow);
 }
 
 async function login(req, res) {
@@ -121,38 +197,8 @@ async function login(req, res) {
       });
     }
 
-    loginLimiter.clear(rateKey);
-    db.touchUserLogin(userRow.id);
-    db.createAuditLog({
-      actor: `user:${userRow.username}`,
-      action: 'auth.login',
-      target: userRow.username,
-      detail: `Role ${userRow.role}`,
-      ip_address: req.ip || null,
-    });
-
-    const safeUser = db.getUserById(userRow.id);
-    const { token, jti, expiresInSeconds, expiresAt } = AuthService.signToken(safeUser);
-    db.createAuthSession({
-      jti,
-      user_id: safeUser.id,
-      ip_address: req.ip || null,
-      user_agent: req.get('User-Agent') || null,
-      expires_at: expiresAt,
-    });
-    setAuthCookie(req, res, token, expiresInSeconds);
-    const usingDefaultPassword =
-      userRow.role === 'admin' && AuthService.isDefaultAdminPasswordHash(userRow.password_hash);
-
-    return res.json({
-      success: true,
-      data: {
-        user: safeUser,
-        expiresAt,
-        usingDefaultPassword,
-        ownedSessionsCount: db.countOwnedSessions(safeUser.id),
-      },
-    });
+    const suppliedCode = String(req.body?.totpCode || req.body?.code || req.body?.recoveryCode || '').trim();
+    return completeLoginAfterTotpCheck(req, res, userRow, rateKey, suppliedCode);
   } catch (err) {
     return sendServerError(res, err);
   }
@@ -694,6 +740,165 @@ async function updateProfile(req, res) {
   }
 }
 
+async function verify2faLogin(req, res) {
+  try {
+    const tempToken = String(req.body?.tempToken || '').trim();
+    const code = String(req.body?.code || req.body?.totpCode || req.body?.recoveryCode || '').trim();
+    if (!tempToken || !code) {
+      return res.status(400).json({ success: false, error: 'tempToken dan kode 2FA wajib diisi' });
+    }
+    const payload = AuthService.verifyTemp2faToken(tempToken);
+    if (!payload || !payload.sub) {
+      return res.status(401).json({ success: false, error: 'Sesi verifikasi 2FA telah kedaluwarsa, silakan login ulang' });
+    }
+    const userRow = db.getUserAuthById(payload.sub);
+    if (!userRow || !userRow.is_active || Number(userRow.token_version || 1) !== Number(payload.tv || 1)) {
+      return res.status(401).json({ success: false, error: 'Akun tidak aktif atau token tidak valid' });
+    }
+    if (!userRow.totp_enabled || !userRow.totp_secret_enc) {
+      return res.status(400).json({ success: false, error: '2FA belum aktif pada akun ini' });
+    }
+    const rateKey = `${req.ip || 'local'}:2fa:${userRow.username.toLowerCase()}`;
+    const check = loginLimiter.check(rateKey);
+    if (!check.allowed) {
+      res.setHeader('Retry-After', String(check.retryAfterSeconds));
+      return res.status(429).json({
+        success: false,
+        error: `Terlalu banyak percobaan 2FA. Coba lagi dalam ${check.retryAfterSeconds} detik.`,
+      });
+    }
+    const verified = verifyUserTotpOrRecovery(userRow, code);
+    if (!verified.ok) {
+      loginLimiter.recordFailure(rateKey);
+      return res.status(401).json({ success: false, error: 'Kode Authenticator atau recovery code salah' });
+    }
+    loginLimiter.clear(rateKey);
+    db.touchUserLogin(userRow.id);
+    db.createAuditLog({
+      actor: `user:${userRow.username}`,
+      action: 'auth.login_2fa',
+      target: userRow.username,
+      detail: verified.usedRecovery ? 'Login 2FA via recovery code' : 'Login 2FA via TOTP',
+      ip_address: req.ip || null,
+    });
+    return issueUserLoginSuccess(req, res, userRow);
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function setup2fa(req, res) {
+  try {
+    if (!req.auth || req.auth.type !== 'user') {
+      return res.status(400).json({ success: false, error: '2FA hanya tersedia untuk akun pengguna login' });
+    }
+    const secret = cryptoStore.generateTotpSecret(20);
+    const otpauthUri = cryptoStore.buildOtpAuthUri({
+      secret,
+      issuer: process.env.TOTP_ISSUER || 'WA-Multi-Gateway',
+      accountName: req.auth.username || `user-${req.auth.userId}`,
+    });
+    const qrDataUrl = await QRCode.toDataURL(otpauthUri, { width: 220, margin: 1 });
+    const setupToken = AuthService.sign2faSetupToken(req.auth.userId, secret);
+    return res.json({
+      success: true,
+      data: {
+        secret,
+        otpauthUri,
+        qrDataUrl,
+        setupToken,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function enable2fa(req, res) {
+  try {
+    if (!req.auth || req.auth.type !== 'user') {
+      return res.status(400).json({ success: false, error: '2FA hanya tersedia untuk akun pengguna login' });
+    }
+    const setupToken = String(req.body?.setupToken || '').trim();
+    const code = String(req.body?.code || req.body?.totpCode || '').trim();
+    if (!setupToken || !code) {
+      return res.status(400).json({ success: false, error: 'setupToken dan kode 6-digit wajib diisi' });
+    }
+    const payload = AuthService.verify2faSetupToken(setupToken);
+    if (!payload || Number(payload.sub) !== Number(req.auth.userId) || !payload.secret) {
+      return res.status(400).json({ success: false, error: 'Token setup 2FA tidak valid atau sudah kedaluwarsa' });
+    }
+    if (!cryptoStore.verifyTotpToken(payload.secret, code, { window: 1 })) {
+      return res.status(400).json({ success: false, error: 'Kode TOTP 6-digit tidak cocok' });
+    }
+    const recoveryCodes = cryptoStore.generateRecoveryCodes(6);
+    const recoveryHashes = recoveryCodes.map((c) => cryptoStore.hashRecoveryCode(c));
+    const updatedUser = db.setUserTotpConfig(req.auth.userId, {
+      enabled: true,
+      secretEnc: cryptoStore.encryptSecret(payload.secret),
+      recoveryCodesJson: JSON.stringify(recoveryHashes),
+    });
+    db.createAuditLog({
+      actor: req.auth.actor,
+      action: 'auth.2fa_enable',
+      target: req.auth.username,
+      ip_address: req.ip || null,
+    });
+    return res.json({
+      success: true,
+      data: {
+        user: updatedUser,
+        recoveryCodes,
+      },
+      message: 'Autentikasi dua faktor (2FA) berhasil diaktifkan',
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function disable2fa(req, res) {
+  try {
+    if (!req.auth || req.auth.type !== 'user') {
+      return res.status(400).json({ success: false, error: '2FA hanya tersedia untuk akun pengguna login' });
+    }
+    const password = String(req.body?.password || '');
+    const code = String(req.body?.code || req.body?.totpCode || req.body?.recoveryCode || '').trim();
+    if (!password || !code) {
+      return res.status(400).json({ success: false, error: 'Password saat ini dan kode 2FA wajib diisi' });
+    }
+    const userRow = db.getUserAuthById(req.auth.userId);
+    if (!userRow || !(await AuthService.verifyPasswordAsync(password, userRow.password_hash))) {
+      return res.status(401).json({ success: false, error: 'Password saat ini salah' });
+    }
+    if (!userRow.totp_enabled) {
+      return res.status(400).json({ success: false, error: '2FA tidak aktif pada akun ini' });
+    }
+    const verified = verifyUserTotpOrRecovery(userRow, code);
+    if (!verified.ok) {
+      return res.status(401).json({ success: false, error: 'Kode 2FA / recovery code tidak valid' });
+    }
+    const updatedUser = db.setUserTotpConfig(req.auth.userId, {
+      enabled: false,
+      secretEnc: null,
+      recoveryCodesJson: null,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor,
+      action: 'auth.2fa_disable',
+      target: req.auth.username,
+      ip_address: req.ip || null,
+    });
+    return res.json({
+      success: true,
+      data: { user: updatedUser },
+      message: 'Autentikasi dua faktor (2FA) dinonaktifkan',
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 module.exports = {
   login,
   register,
@@ -708,6 +913,10 @@ module.exports = {
   me,
   updateProfile,
   changePassword,
+  verify2faLogin,
+  setup2fa,
+  enable2fa,
+  disable2fa,
   loginLimiter,
   registerLimiter,
 };

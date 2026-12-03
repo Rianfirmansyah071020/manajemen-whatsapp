@@ -426,10 +426,35 @@ test('Audit Fixes Frontend UI Contracts: modals, rich broadcast controls, keep-m
     'createGroupAdminsEditCheck',
     'createGroupAdminsAddCheck',
     'createGroupApprovalCheck',
+    'homeApiSampleCode',
+    'btnHomeCopyApiSample',
+    'homeFeaturesHeading',
+    'homeSpotlightHeading',
+    'homeProcessHeading',
+    'homeRolesHeading',
   ];
   requiredIds.forEach((id) => {
     assert.ok(indexHtml.includes(`id="${id}"`), `Missing #${id} in public/index.html`);
   });
+
+  const cssBuilt = fs.readFileSync(path.join(rootDir, 'public', 'vendor', 'tailwind.min.css'), 'utf8');
+  for (const cls of [
+    '.app-home-stage',
+    '.app-ref-hero-band',
+    '.app-ref-band-soft',
+    '.app-ref-footer',
+    '.app-glass-hero',
+    '.app-glass-card',
+    '.app-glass-subcard',
+    '.app-floating-pill',
+    '.app-glass-cta',
+  ]) {
+    assert.ok(cssBuilt.includes(cls), `Compiled CSS bundle missing ${cls}`);
+  }
+  assert.ok(indexHtml.includes('app-home-stage'));
+  assert.ok(indexHtml.includes('app-glass-card'));
+  assert.ok(indexHtml.includes('/images/home-team-ops.jpg'));
+  assert.ok(fs.existsSync(path.join(rootDir, 'public', 'images', 'home-team-ops.jpg')));
 
   assert.ok(msgJs.includes('syncBulkContentModeUi'));
   assert.ok(msgJs.includes('schedClearMediaCheck'));

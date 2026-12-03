@@ -1,5 +1,5 @@
 import { HOME_WORKFLOW_STEPS, state } from './state.js';
-import { animatePanelEntrance, byId, openModal, setChipActive } from './ui.js';
+import { animatePanelEntrance, byId, openModal, setChipActive, showToast } from './ui.js';
 
 export function setHomeWorkflowStep(stepKey) {
   const key = HOME_WORKFLOW_STEPS[stepKey] ? stepKey : 'akun';
@@ -103,8 +103,33 @@ export function bindHomeEvents() {
     spintaxBtn.addEventListener('click', randomizeHomeSpintaxDemo);
   }
 
+  const copyApiBtn = byId('btnHomeCopyApiSample');
+  if (copyApiBtn) {
+    copyApiBtn.addEventListener('click', async () => {
+      const codeText = byId('homeApiSampleCode')?.textContent?.trim() || '';
+      if (!codeText) return;
+      try {
+        await navigator.clipboard.writeText(codeText);
+        showToast('Contoh request API disalin ke clipboard', 'success');
+      } catch {
+        showToast('Salin manual dari blok kode tersedia', 'info');
+      }
+    });
+  }
+
   ['btnOpenTermsModal', 'btnFooterTerms', 'btnRegViewTerms'].forEach((id) => {
     const el = byId(id);
     if (el) el.addEventListener('click', () => openModal('termsModal'));
+  });
+
+  document.addEventListener('click', (e) => {
+    const anchorLink = e.target.closest('a[data-home-anchor]');
+    if (!anchorLink) return;
+    const targetId = anchorLink.dataset.homeAnchor;
+    const section = targetId ? byId(targetId) : null;
+    if (section) {
+      e.preventDefault();
+      section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   });
 }

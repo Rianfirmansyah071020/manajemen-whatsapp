@@ -52,6 +52,9 @@ export function renderPublicNavHighlights() {
       link.className = 'app-btn app-btn-ghost text-sm';
     }
   });
+  document.querySelectorAll('[data-home-anchor]').forEach((link) => {
+    link.classList.toggle('hidden', state.currentRoute !== '/');
+  });
 }
 
 function getInitials(label) {
@@ -287,6 +290,7 @@ export function renderNavMenus() {
 
 export function updateAuthChrome() {
   const loggedIn = Boolean(state.authType);
+  const mainContent = byId('main-content');
   const homeView = byId('homeView');
   const loginView = byId('loginView');
   const registerView = byId('registerView');
@@ -316,6 +320,12 @@ export function updateAuthChrome() {
       }
     }
     const route = VALID_ROUTES.has(state.currentRoute) ? state.currentRoute : '/';
+    if (mainContent) {
+      mainContent.className =
+        route === '/'
+          ? 'w-full min-h-[calc(100vh-4rem)]'
+          : 'max-w-[1520px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7';
+    }
     if (homeView) {
       const wasHidden = homeView.classList.contains('hidden');
       homeView.classList.toggle('hidden', route !== '/');
@@ -382,6 +392,11 @@ export function updateAuthChrome() {
   }
 
   const onHomePage = state.currentRoute === '/';
+  if (mainContent) {
+    mainContent.className = onHomePage
+      ? 'w-full min-h-[calc(100vh-4rem)]'
+      : 'max-w-[1520px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7';
+  }
   if (homeView) {
     const wasHidden = homeView.classList.contains('hidden');
     homeView.classList.toggle('hidden', !onHomePage);

@@ -150,7 +150,7 @@ function initDb(customPath) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       session_id TEXT NOT NULL,
       keyword TEXT NOT NULL,
-      match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('exact', 'contains', 'regex')),
+      match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('exact', 'contains', 'regex', 'smart')),
       reply_text TEXT NOT NULL,
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -530,7 +530,7 @@ function initDb(customPath) {
   const arSchemaRow = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'auto_replies'")
     .get();
-  if (arSchemaRow?.sql && !arSchemaRow.sql.includes("'regex'")) {
+  if (arSchemaRow?.sql && (!arSchemaRow.sql.includes("'regex'") || !arSchemaRow.sql.includes("'smart'"))) {
     db.pragma('foreign_keys = OFF');
     try {
       db.exec(`
@@ -539,7 +539,7 @@ function initDb(customPath) {
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           session_id TEXT NOT NULL,
           keyword TEXT NOT NULL,
-          match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('exact', 'contains', 'regex')),
+          match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('exact', 'contains', 'regex', 'smart')),
           reply_text TEXT NOT NULL,
           is_active INTEGER NOT NULL DEFAULT 1,
           media_url TEXT,

@@ -1,6 +1,8 @@
 const db = require('../config/db');
 const WebhookService = require('../services/WebhookService');
 const MessageComposer = require('../services/MessageComposerService');
+const AutoReplySmartEngine = require('../services/AutoReplySmartEngine');
+const SessionManager = require('../services/SessionManager');
 const SchedulerService = require('../services/SchedulerService');
 const QueueService = require('../services/QueueService');
 const { isAdminOrMaster, canAccessTemplate } = require('../middlewares/authMiddleware');
@@ -9,6 +11,7 @@ const { sendServerError } = require('../utils/errorSanitizer');
 
 const HHMM_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const VAR_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,50}$/;
+const ALLOWED_AUTO_REPLY_MATCH_TYPES = ['exact', 'contains', 'regex', 'smart'];
 
 function extractRichSendOptions(rawBody = {}) {
   const src = rawBody.send_options && typeof rawBody.send_options === 'object' ? rawBody.send_options : rawBody;
@@ -607,7 +610,7 @@ async function createAutoReply(req, res) {
     const is_fallback = db.parseStrictBoolean(body.is_fallback, false) === true;
     const rawKeyword = String(body.keyword || '').trim();
     const keyword = is_fallback && !rawKeyword ? '*' : rawKeyword;
-    const match_type = ['exact', 'contains', 'regex'].includes(body.match_type) ? body.match_type : 'contains';
+    const match_type = ALLOWED_AUTO_REPLY_MATCH_TYPES.includes(body.match_type) ? body.match_type : 'contains';
     const reply_text = String(body.reply_text || '').trim();
     const is_active = db.parseStrictBoolean(body.is_active, true);
     const active_start = body.active_start ? String(body.active_start).trim() : null;
@@ -706,7 +709,7 @@ async function updateAutoReply(req, res) {
       patch.keyword = kw || '*';
     }
     if (body.match_type !== undefined) {
-      patch.match_type = ['exact', 'contains', 'regex'].includes(body.match_type) ? body.match_type : 'contains';
+      patch.match_type = ALLOWED_AUTO_REPLY_MATCH_TYPES.includes(body.match_type) ? body.match_type : 'contains';
     }
     const nextMatchType = patch.match_type || existing.match_type;
     const nextKeyword = patch.keyword !== undefined ? patch.keyword : existing.keyword;
@@ -778,6 +781,12 @@ async function updateAutoReply(req, res) {
     }
 
     const updated = db.updateAutoReply(id, patch);
+    if (typeof db.clearAutoReplyCooldownsByRule === 'function') {
+      db.clearAutoReplyCooldownsByRule(existing.session_id, id);
+    }
+    if (typeof SessionManager.clearAutoReplyRuleCooldowns === 'function') {
+      SessionManager.clearAutoReplyRuleCooldowns(existing.session_id, id);
+    }
     if (oldMediaRef && patch.media_url !== undefined && patch.media_url !== oldMediaRef) {
       pruneUnreferencedLocalRefs([oldMediaRef]);
     }
@@ -811,6 +820,12 @@ async function deleteAutoReply(req, res) {
 
     const oldRefs = collectRowLocalRefs(existing);
     db.deleteAutoReply(id);
+    if (typeof db.clearAutoReplyCooldownsByRule === 'function') {
+      db.clearAutoReplyCooldownsByRule(existing.session_id, id);
+    }
+    if (typeof SessionManager.clearAutoReplyRuleCooldowns === 'function') {
+      SessionManager.clearAutoReplyRuleCooldowns(existing.session_id, id);
+    }
     pruneUnreferencedLocalRefs(oldRefs);
     db.createAuditLog({
       actor: req.auth.actor || 'system',
@@ -820,6 +835,143 @@ async function deleteAutoReply(req, res) {
       ip_address: req.ip || null,
     });
     return res.json({ success: true, message: 'Aturan auto-reply dihapus' });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function testAutoReplyMatch(req, res) {
+  try {
+    const body = req.body || {};
+    const session_id = String(body.session_id || '').trim();
+    const message = String(body.message || '').trim();
+    const isGroup = db.parseStrictBoolean(body.is_group, false) === true;
+    const onlyDraft = db.parseStrictBoolean(body.only_draft, false) === true;
+    const contextMessages = Array.isArray(body.context_messages) ? body.context_messages.slice(0, 6) : [];
+
+    if (!session_id || !message) {
+      return res.status(400).json({
+        success: false,
+        error: 'session_id dan message wajib diisi untuk simulasi',
+      });
+    }
+    const session = db.getSessionById(session_id);
+    if (!session) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+
+    let rules = onlyDraft ? [] : db.getActiveAutoReplies(session_id);
+    if (body.draft_rule && typeof body.draft_rule === 'object') {
+      const dr = body.draft_rule;
+      const drFallback = db.parseStrictBoolean(dr.is_fallback, false) === true;
+      const drKw = String(dr.keyword || '').trim() || (drFallback ? '*' : '');
+      const drMatchType = ALLOWED_AUTO_REPLY_MATCH_TYPES.includes(dr.match_type) ? dr.match_type : 'smart';
+      if (!drFallback && drMatchType === 'regex' && drKw) {
+        const rxCheck = MessageComposer.validateSafeRegexPattern(drKw);
+        if (!rxCheck.ok) {
+          return res.status(400).json({ success: false, error: rxCheck.error });
+        }
+      }
+      if (drKw) {
+        const draftId = dr.id ? Number(dr.id) : -1;
+        const draftRuleObj = {
+          id: draftId,
+          session_id,
+          keyword: drKw,
+          match_type: drMatchType,
+          reply_text: String(dr.reply_text || '').trim() || '(Contoh balasan draft)',
+          is_active: true,
+          priority: Number.isFinite(Number(dr.priority)) ? Math.floor(Number(dr.priority)) : 100,
+          active_days: dr.active_days ?? null,
+          active_start: dr.active_start ? String(dr.active_start).trim() : null,
+          active_end: dr.active_end ? String(dr.active_end).trim() : null,
+          allow_groups: db.parseStrictBoolean(dr.allow_groups, false) === true,
+          is_fallback: drFallback,
+          isDraft: true,
+        };
+        rules = rules.filter((r) => Number(r.id) !== draftId);
+        rules.unshift(draftRuleObj);
+      }
+    }
+
+    rules.sort((a, b) => {
+      if (Boolean(a.is_fallback) !== Boolean(b.is_fallback)) return a.is_fallback ? 1 : -1;
+      const pa = Number(a.priority ?? 100);
+      const pb = Number(b.priority ?? 100);
+      if (pa !== pb) return pa - pb;
+      return Number(a.id || 0) - Number(b.id || 0);
+    });
+
+    const isAllowed = (rule) => SessionManager._isAutoReplyInScheduleAndAllowed(rule, { isGroup });
+    const allowedNormal = rules.filter((r) => !r.is_fallback && isAllowed(r));
+    const allowedFallback = rules.filter((r) => r.is_fallback && isAllowed(r));
+
+    const { winner, candidates } = AutoReplySmartEngine.selectBestMatchingRule(allowedNormal, message, {
+      hasText: true,
+      contextMessages,
+    });
+
+    let matchedRule = winner ? winner.rule : null;
+    let matchedBy = winner ? 'rule' : null;
+    let matchDetails = winner ? winner.evalRes : null;
+
+    if (!matchedRule && allowedFallback.length > 0) {
+      matchedRule = allowedFallback[0];
+      matchedBy = 'fallback';
+      matchDetails = {
+        matched: true,
+        score: 1,
+        reason: 'Memicu aturan fallback karena tidak ada kata kunci lain yang cocok',
+      };
+    }
+
+    const renderedReply = matchedRule
+      ? MessageComposer.composeMessage({
+          body: matchedRule.reply_text,
+          variables: {
+            nama: body.sample_name || 'Bapak/Ibu',
+            pengirim: '6281234567890',
+            nomor: '6281234567890',
+            pesan: message,
+            kata_kunci: matchedRule.keyword,
+          },
+          session,
+        })
+      : '';
+
+    return res.json({
+      success: true,
+      data: {
+        matched: Boolean(matchedRule),
+        matchedBy,
+        rule: matchedRule
+          ? {
+              id: matchedRule.id,
+              keyword: matchedRule.keyword,
+              match_type: matchedRule.match_type,
+              priority: matchedRule.priority,
+              is_fallback: Boolean(matchedRule.is_fallback),
+              isDraft: Boolean(matchedRule.isDraft),
+            }
+          : null,
+        matchDetails,
+        renderedReply,
+        candidates: candidates.slice(0, 5).map((c) => ({
+          id: c.rule.id,
+          keyword: c.rule.keyword,
+          match_type: c.rule.match_type,
+          priority: c.rule.priority,
+          isDraft: Boolean(c.rule.isDraft),
+          score: c.evalRes.score,
+          rankingScore: c.evalRes.rankingScore,
+          reason: c.evalRes.reason,
+          matchedClause: c.evalRes.matchedClause || c.rule.keyword,
+        })),
+      },
+    });
   } catch (err) {
     return sendServerError(res, err);
   }
@@ -1746,6 +1898,7 @@ module.exports = {
   createAutoReply,
   updateAutoReply,
   deleteAutoReply,
+  testAutoReplyMatch,
   listSchedules,
   createSchedule,
   updateSchedule,

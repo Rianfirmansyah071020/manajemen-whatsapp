@@ -866,14 +866,14 @@ function buildAutomationPaths({ jsonReq, okRes, createdRes, pagedParams, qStr, q
     '/api/auto-replies': {
       get: { summary: 'Daftar aturan auto-reply (sorted priority & hit_count)', parameters: pagedParams([qStr('session_id'), qStr('q'), qBool('isActive')]), responses: okRes('Paged rules') },
       post: {
-        summary: 'Buat aturan auto-reply (contains/exact/regex, priority, active_days, quote, fallback)',
+        summary: 'Buat aturan auto-reply (smart/contains/exact/regex, priority, active_days, quote, fallback)',
         requestBody: jsonReq({
           type: 'object',
           required: ['session_id', 'keyword', 'reply_text'],
           properties: {
             session_id: { type: 'string' },
             keyword: { type: 'string' },
-            match_type: { type: 'string', enum: ['contains', 'exact', 'regex'] },
+            match_type: { type: 'string', enum: ['smart', 'contains', 'exact', 'regex'] },
             reply_text: { type: 'string' },
             priority: { type: 'integer', default: 100 },
             active_days: { type: 'string', nullable: true },
@@ -889,6 +889,24 @@ function buildAutomationPaths({ jsonReq, okRes, createdRes, pagedParams, qStr, q
           },
         }),
         responses: createdRes('Created'),
+      },
+    },
+    '/api/auto-replies/test': {
+      post: {
+        summary: 'Simulasi uji pencocokan kontekstual auto-reply tanpa mengirim pesan',
+        requestBody: jsonReq({
+          type: 'object',
+          required: ['session_id', 'message'],
+          properties: {
+            session_id: { type: 'string' },
+            message: { type: 'string' },
+            is_group: { type: 'boolean' },
+            only_draft: { type: 'boolean' },
+            context_messages: { type: 'array', items: { type: 'object' } },
+            draft_rule: { type: 'object' },
+          },
+        }),
+        responses: okRes('Simulation result'),
       },
     },
     '/api/auto-replies/{id}': {

@@ -24,6 +24,7 @@ router.delete('/message-tokens/:id', canWriteAutomation, automationController.de
 
 router.get('/auto-replies', canReadAutomation, automationController.listAutoReplies);
 router.post('/auto-replies', canWriteAutomation, automationController.createAutoReply);
+router.post('/auto-replies/test', canReadAutomation, automationController.testAutoReplyMatch);
 router.patch('/auto-replies/:id', canWriteAutomation, automationController.updateAutoReply);
 router.delete('/auto-replies/:id', canWriteAutomation, automationController.deleteAutoReply);
 

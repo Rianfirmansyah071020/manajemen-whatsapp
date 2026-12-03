@@ -7,6 +7,7 @@ const db = require('../config/db');
 const QueueService = require('./QueueService');
 const WebhookService = require('./WebhookService');
 const MessageComposer = require('./MessageComposerService');
+const AutoReplySmartEngine = require('./AutoReplySmartEngine');
 const { appendFileLog } = require('../utils/logger');
 const mediaStore = require('../utils/mediaStore');
 
@@ -751,6 +752,8 @@ class SessionManager {
             isGroup,
             quotedMessageId: waMessageId,
             hasText: Boolean(msg.body && String(msg.body).trim()),
+            notifyName: msg._data?.notifyName || null,
+            inboundLogId: logEntry.id,
           }).catch(() => {});
         }
       } finally {
@@ -1162,7 +1165,14 @@ class SessionManager {
     sessionId,
     fromJid,
     rawBody,
-    { resolvedPhone = null, isGroup = false, quotedMessageId = null, hasText = true } = {}
+    {
+      resolvedPhone = null,
+      isGroup = false,
+      quotedMessageId = null,
+      hasText = true,
+      notifyName = null,
+      inboundLogId = null,
+    } = {}
   ) {
     const text = String(rawBody || '').trim();
     const rawPrefix = String(fromJid || '').split('@')[0];
@@ -1214,22 +1224,13 @@ class SessionManager {
       isGroup,
       quotedMessageId,
       hasText,
+      notifyName,
+      inboundLogId,
     });
   }
 
-  _doesAutoReplyMatchRule(rule, text, hasText) {
-    if (!hasText || !text) return false;
-    const rawKeyword = String(rule.keyword || '').trim();
-    if (!rawKeyword) return false;
-    if (rule.match_type === 'exact') {
-      return text.toLowerCase() === rawKeyword.toLowerCase();
-    }
-    if (rule.match_type === 'regex') {
-      const check = MessageComposer.validateSafeRegexPattern(rawKeyword);
-      if (!check.ok || !check.regex) return false;
-      return check.regex.test(text);
-    }
-    return text.toLowerCase().includes(rawKeyword.toLowerCase());
+  _doesAutoReplyMatchRule(rule, text, hasText, contextMessages = []) {
+    return AutoReplySmartEngine.evaluateRuleMatch(rule, text, hasText, contextMessages).matched;
   }
 
   _isAutoReplyInScheduleAndAllowed(rule, { isGroup = false } = {}) {
@@ -1243,23 +1244,50 @@ class SessionManager {
     return true;
   }
 
-  _isAutoReplyOnCooldown(sessionId, rule, cooldownIdentity, nowMs) {
+  _getAutoReplyCooldownRemainingSec(sessionId, rule, cooldownIdentity, nowMs) {
     const cooldownSec = Number(rule.cooldown_seconds || 0);
-    if (cooldownSec <= 0) return false;
+    if (cooldownSec <= 0) return 0;
     const key = `${sessionId}:${cooldownIdentity}:${rule.id}`;
     let lastMs = this.autoReplyCooldowns.get(key) || 0;
     if (!lastMs && typeof db.getAutoReplyCooldown === 'function') {
       lastMs = db.getAutoReplyCooldown(key, nowMs);
       if (lastMs) this.autoReplyCooldowns.set(key, lastMs);
     }
-    return nowMs - lastMs < cooldownSec * 1000;
+    const elapsedMs = nowMs - lastMs;
+    if (elapsedMs < cooldownSec * 1000) {
+      return Math.max(1, Math.ceil((cooldownSec * 1000 - elapsedMs) / 1000));
+    }
+    return 0;
+  }
+
+  _isAutoReplyOnCooldown(sessionId, rule, cooldownIdentity, nowMs) {
+    return this._getAutoReplyCooldownRemainingSec(sessionId, rule, cooldownIdentity, nowMs) > 0;
+  }
+
+  clearAutoReplyRuleCooldowns(sessionId, ruleId) {
+    const safeId = Math.floor(Number(ruleId));
+    if (!sessionId || !Number.isFinite(safeId) || safeId <= 0) return;
+    const prefix = `${sessionId}:`;
+    const suffix = `:${safeId}`;
+    for (const k of Array.from(this.autoReplyCooldowns.keys())) {
+      if (k.startsWith(prefix) && k.endsWith(suffix)) {
+        this.autoReplyCooldowns.delete(k);
+      }
+    }
   }
 
   async _handleAutoReply(
     sessionId,
     fromJid,
     rawBody,
-    { resolvedPhone = null, isGroup = false, quotedMessageId = null, hasText = true } = {}
+    {
+      resolvedPhone = null,
+      isGroup = false,
+      quotedMessageId = null,
+      hasText = true,
+      notifyName = null,
+      inboundLogId = null,
+    } = {}
   ) {
     const text = String(rawBody || '').trim();
     const rules = db.getActiveAutoReplies(sessionId);
@@ -1273,24 +1301,57 @@ class SessionManager {
     const normalRules = rules.filter((r) => !r.is_fallback);
     const fallbackRules = rules.filter((r) => r.is_fallback);
 
+    const allowedNormalRules = normalRules.filter((rule) =>
+      this._isAutoReplyInScheduleAndAllowed(rule, { isGroup })
+    );
+    const hasSmartRule = allowedNormalRules.some((r) => r.match_type === 'smart');
+    let contextMessages = [];
+    if (hasSmartRule && hasText && text && typeof db.getRecentPeerContextMessages === 'function') {
+      try {
+        const peerForCtx = !isGroup && !isLid && phone ? phone : fromJid;
+        contextMessages = db.getRecentPeerContextMessages(sessionId, peerForCtx, {
+          excludeLogId: inboundLogId,
+          withinMinutes: 5,
+          limit: 4,
+        });
+      } catch {
+        contextMessages = [];
+      }
+    }
+
     let matched = null;
+    let matchedEval = null;
     let blockedByCooldown = false;
 
-    for (const rule of normalRules) {
-      if (!this._isAutoReplyInScheduleAndAllowed(rule, { isGroup })) continue;
-      if (!this._doesAutoReplyMatchRule(rule, text, hasText)) continue;
-      if (this._isAutoReplyOnCooldown(sessionId, rule, cooldownIdentity, nowMs)) {
+    const { winner } = AutoReplySmartEngine.selectBestMatchingRule(allowedNormalRules, text, {
+      hasText,
+      contextMessages,
+    });
+    if (winner) {
+      const remainSec = this._getAutoReplyCooldownRemainingSec(sessionId, winner.rule, cooldownIdentity, nowMs);
+      if (remainSec > 0) {
         blockedByCooldown = true;
-        break;
+        this._emitLog(
+          sessionId,
+          'info',
+          `Auto-reply "${winner.rule.keyword}" (${winner.rule.match_type}) dilewati untuk ${phone || fromJid}: jeda cooldown aktif (${remainSec} dtk)`
+        );
+      } else {
+        matched = winner.rule;
+        matchedEval = winner.evalRes;
       }
-      matched = rule;
-      break;
     }
 
     if (!matched && !blockedByCooldown) {
       for (const rule of fallbackRules) {
         if (!this._isAutoReplyInScheduleAndAllowed(rule, { isGroup })) continue;
-        if (this._isAutoReplyOnCooldown(sessionId, rule, cooldownIdentity, nowMs)) {
+        const remainSec = this._getAutoReplyCooldownRemainingSec(sessionId, rule, cooldownIdentity, nowMs);
+        if (remainSec > 0) {
+          this._emitLog(
+            sessionId,
+            'info',
+            `Auto-reply fallback "${rule.keyword}" dilewati untuk ${phone || fromJid}: jeda cooldown aktif (${remainSec} dtk)`
+          );
           break;
         }
         matched = rule;
@@ -1305,9 +1366,11 @@ class SessionManager {
     const composedReply = MessageComposer.composeMessage({
       body: matched.reply_text,
       variables: {
-        nama: contact?.name || '',
+        nama: contact?.name || notifyName || '',
         pengirim: phone || fromJid,
         nomor: phone || fromJid,
+        pesan: text,
+        kata_kunci: matched.keyword,
         ...(contact?.custom_fields || {}),
       },
       session,
@@ -1395,12 +1458,13 @@ class SessionManager {
         : {}),
     });
 
+    const detailSuffix = matchedEval?.reason ? ` - ${matchedEval.reason}` : '';
     this._emitLog(
       sessionId,
       'info',
-      `Auto-reply "${matched.keyword}" membalas ke ${phone || fromJid}`
+      `Auto-reply "${matched.keyword}" (${matched.match_type}${detailSuffix}) membalas ke ${phone || fromJid}`
     );
-    return { ruleId: matched.id, logId: logEntry.id };
+    return { ruleId: matched.id, logId: logEntry.id, matchType: matched.match_type, score: matchedEval?.score ?? 1 };
   }
 
   async syncSessionContacts(sessionId) {

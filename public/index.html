@@ -2432,15 +2432,19 @@
                   <div>
                     <label for="arMatchTypeSelect" class="app-label">Tipe Pencocokan</label>
                     <select id="arMatchTypeSelect" class="app-input text-xs">
+                      <option value="smart">Cerdas (Pahami Konteks)</option>
                       <option value="contains">Mengandung Kata</option>
                       <option value="exact">Persis Sama</option>
                       <option value="regex">Pola RegExp (Regex)</option>
                     </select>
                   </div>
                 </div>
-                <div>
-                  <label for="arKeywordInput" class="app-label">Kata Kunci Pemicu</label>
-                  <input id="arKeywordInput" type="text" required placeholder="Misal: jadwal poli" class="app-input text-xs" />
+                <div class="space-y-1">
+                  <label for="arKeywordInput" class="app-label">Kata Kunci / Konteks Pemicu</label>
+                  <input id="arKeywordInput" type="text" required placeholder="Misal: hai, halo atau jadwal poli" class="app-input text-xs" />
+                  <p id="arMatchHelpText" class="text-[11px] app-text-muted leading-relaxed">
+                    Mode Cerdas otomatis memahami huruf berulang (hai -> haii), typo ringan, imbuhan, sinonim (poli/poliklinik), lanjutan percakapan, serta multi-pemicu dipisah koma.
+                  </p>
                 </div>
                 <div class="space-y-1.5">
                   <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2484,8 +2488,8 @@
                     <input id="arActiveEndInput" type="time" class="app-input font-mono text-xs" />
                   </div>
                   <div>
-                    <label for="arCooldownInput" class="app-label">Cooldown (dtk)</label>
-                    <input id="arCooldownInput" type="number" min="0" value="60" class="app-input font-mono text-xs" />
+                    <label for="arCooldownInput" class="app-label">Cooldown (dtk, 0=selalu balas)</label>
+                    <input id="arCooldownInput" type="number" min="0" value="0" class="app-input font-mono text-xs" />
                   </div>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2550,6 +2554,27 @@
                   </select>
                 </div>
               </div>
+              <form id="arSimulatorForm" class="app-subcard p-3 space-y-2" novalidate>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs font-semibold app-text-primary inline-flex items-center gap-1.5">
+                    <i data-lucide="sparkles" class="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
+                    <span>Uji Konteks &amp; Simulasi Balasan</span>
+                  </span>
+                  <label class="inline-flex items-center gap-1.5 text-[11px] app-text-secondary cursor-pointer">
+                    <input id="arTestIncludeDraftCheck" type="checkbox" checked class="app-checkbox" />
+                    <span>Ikutkan draft form di kiri</span>
+                  </label>
+                </div>
+                <div class="flex flex-col sm:flex-row gap-2">
+                  <label for="arTestInput" class="sr-only">Contoh pesan masuk untuk diuji</label>
+                  <input id="arTestInput" type="text" placeholder="Ketik contoh chat masuk, misal: haii atau mau tanya jadwal poliklinik dok" class="app-input text-xs flex-1 min-w-0" />
+                  <button type="submit" id="btnTestAutoReply" class="app-btn app-btn-sm app-btn-secondary shrink-0">
+                    <i data-lucide="play" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Uji Pesan</span>
+                  </button>
+                </div>
+                <div id="arTestResultBox" class="hidden text-xs rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1"></div>
+              </form>
               <div id="autoRepliesListContainer" class="space-y-2.5"></div>
               <div id="autoRepliesPaginationBar"></div>
             </div>

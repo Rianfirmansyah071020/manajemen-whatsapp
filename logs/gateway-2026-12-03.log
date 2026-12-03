@@ -1,0 +1,45 @@
+[2026-12-03T00:58:59.762Z] [INFO] [system] Memulihkan 1 sesi secara bertahap (jeda 4000ms per sesi)
+[2026-12-03T00:58:59.764Z] [INFO] [nomor-hp-rian] Memulai instance WhatsApp client
+[2026-12-03T00:59:08.823Z] [INFO] [nomor-hp-rian] Autentikasi berhasil, sinkronisasi sesi dimulai
+[2026-12-03T00:59:09.630Z] [SUCCESS] [nomor-hp-rian] Terhubung sebagai 6285364060618
+[2026-12-03T01:00:03.576Z] [INFO] [nomor-hp-rian] Pesan masuk dari 120363230965043934@g.us: P
+[2026-12-03T01:01:13.727Z] [INFO] [unit-igd] Memulai instance WhatsApp client
+[2026-12-03T01:01:17.818Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 1)
+[2026-12-03T01:01:19.072Z] [WARN] [Webhook:unit-igd] Webhook session.qr failed: Invalid IP address: undefined
+[2026-12-03T01:02:17.743Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 2)
+[2026-12-03T01:02:18.959Z] [WARN] [Webhook:unit-igd] Webhook session.qr failed: Invalid IP address: undefined
+[2026-12-03T01:02:37.750Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 3)
+[2026-12-03T01:02:38.964Z] [WARN] [Webhook:unit-igd] Webhook session.qr failed: Invalid IP address: undefined
+[2026-12-03T01:02:57.759Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 4)
+[2026-12-03T01:02:58.981Z] [WARN] [Webhook:unit-igd] Webhook session.qr failed: Invalid IP address: undefined
+[2026-12-03T01:03:17.757Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 5)
+[2026-12-03T01:03:18.981Z] [WARN] [Webhook:unit-igd] Webhook session.qr failed: Invalid IP address: undefined
+[2026-12-03T01:03:35.504Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: Sayang hati hati dan teliti daftar nyo
+[2026-12-03T01:03:37.755Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 6)
+[2026-12-03T01:03:40.646Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: Sayang silvi mandi dulu ya
+[2026-12-03T01:04:48.788Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 7)
+[2026-12-03T01:04:50.014Z] [WARN] [Webhook:unit-igd] Webhook session.qr failed: Invalid IP address: undefined
+[2026-12-03T01:05:48.796Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 8)
+[2026-12-03T01:06:08.787Z] [WARN] [unit-igd] Batas refresh QR tercapai. Browser dihentikan untuk menghemat memori.
+[2026-12-03T01:13:55.679Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: [e2e_notification]
+[2026-12-03T01:13:55.698Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: hai
+[2026-12-03T01:13:55.706Z] [INFO] [nomor-hp-rian] Auto-reply "hai" membalas ke 6285185485871
+[2026-12-03T01:15:18.203Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: hai
+[2026-12-03T01:15:18.206Z] [INFO] [nomor-hp-rian] Auto-reply "hai" membalas ke 6285185485871
+[2026-12-03T01:15:22.167Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: haii
+[2026-12-03T01:15:32.966Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: hai
+[2026-12-03T01:15:51.537Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-03T01:16:07.945Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: Jan lupo ss pasword & pertanyaan sayang kirim ka grup
+[2026-12-03T01:18:38.761Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: hai
+[2026-12-03T01:18:38.765Z] [INFO] [nomor-hp-rian] Auto-reply "hai" membalas ke 6285185485871
+[2026-12-03T01:24:43.687Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-03T01:24:47.906Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: hai
+[2026-12-03T01:24:47.909Z] [INFO] [nomor-hp-rian] Auto-reply "hai" membalas ke 6285185485871
+[2026-12-03T01:25:28.015Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-03T01:26:32.136Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: hai
+[2026-12-03T01:26:32.139Z] [INFO] [nomor-hp-rian] Auto-reply "hai" membalas ke 6285185485871
+[2026-12-03T01:27:43.089Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: haii
+[2026-12-03T01:27:43.094Z] [INFO] [nomor-hp-rian] Auto-reply "hai" membalas ke 6285185485871
+[2026-12-03T01:29:20.161Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: jadwal anak
+[2026-12-03T01:29:33.231Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: jadwal poli anak
+[2026-12-03T01:29:33.235Z] [INFO] [nomor-hp-rian] Auto-reply "jadwal poli anak" membalas ke 6285185485871

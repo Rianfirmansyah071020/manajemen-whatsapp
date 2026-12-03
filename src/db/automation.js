@@ -192,7 +192,7 @@ function normalizeActiveDays(raw) {
 
 
 function normalizeAutoReplyMatchType(raw) {
-  if (raw === 'exact' || raw === 'regex') return raw;
+  if (raw === 'exact' || raw === 'regex' || raw === 'smart') return raw;
   return 'contains';
 }
 
@@ -429,6 +429,50 @@ function updateAutoReply(id, fields = {}) {
 function deleteAutoReply(id) {
   const db = getDb();
   return db.prepare('DELETE FROM auto_replies WHERE id = ?').run(Number(id)).changes > 0;
+}
+
+
+function clearAutoReplyCooldownsByRule(sessionId, ruleId) {
+  if (!isDbOpen() || !sessionId || !ruleId) return 0;
+  const db = getDb();
+  const safeRuleId = Math.floor(Number(ruleId));
+  if (!Number.isFinite(safeRuleId) || safeRuleId <= 0) return 0;
+  const pattern = `${escapeLikePattern(String(sessionId))}:%:${safeRuleId}`;
+  return db
+    .prepare("DELETE FROM auto_reply_cooldowns WHERE cooldown_key LIKE @pattern ESCAPE '\\'")
+    .run({ pattern }).changes;
+}
+
+
+function getRecentPeerContextMessages(sessionId, peerKey, { excludeLogId = null, withinMinutes = 5, limit = 4 } = {}) {
+  if (!isDbOpen() || !sessionId || !peerKey) return [];
+  const db = getDb();
+  const cKey = canonicalPeerKey(peerKey);
+  if (!cKey) return [];
+  const safeMinutes = Math.min(Math.max(Number(withinMinutes) || 5, 1), 60);
+  const safeLimit = Math.min(Math.max(Number(limit) || 4, 1), 10);
+  const rows = db
+    .prepare(
+      `SELECT id, direction, content, created_at
+       FROM message_logs
+       WHERE session_id = @session_id
+         AND peer_key = @peer_key
+         AND message_type IN ('text', 'chat')
+         AND content IS NOT NULL
+         AND TRIM(content) != ''
+         AND created_at >= datetime('now', @window_offset)
+         ${excludeLogId ? 'AND id != @exclude_id' : ''}
+       ORDER BY id DESC
+       LIMIT @limit`
+    )
+    .all({
+      session_id: String(sessionId),
+      peer_key: cKey,
+      window_offset: `-${safeMinutes} minutes`,
+      ...(excludeLogId ? { exclude_id: Number(excludeLogId) } : {}),
+      limit: safeLimit,
+    });
+  return rows;
 }
 
 
@@ -1095,6 +1139,8 @@ module.exports = {
   incrementAutoReplyHitCount,
   updateAutoReply,
   deleteAutoReply,
+  clearAutoReplyCooldownsByRule,
+  getRecentPeerContextMessages,
   createScheduledMessage,
   getScheduledMessageById,
   listScheduledMessages,

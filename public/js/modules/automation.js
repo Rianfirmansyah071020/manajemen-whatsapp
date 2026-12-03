@@ -529,10 +529,47 @@ export async function loadTemplates(page = 1) {
   }
 }
 
+const AUTO_REPLY_MATCH_META = {
+  smart: {
+    label: 'Cerdas (Konteks)',
+    placeholder: 'Misal: hai, halo atau jadwal poli',
+    help: 'Mode Cerdas otomatis memahami huruf berulang (hai -> haii), typo ringan, imbuhan, sinonim (poli/poliklinik), lanjutan percakapan, serta multi-pemicu dipisah koma.',
+  },
+  contains: {
+    label: 'Mengandung Kata',
+    placeholder: 'Misal: jadwal poli',
+    help: 'Cocok jika pesan masuk mengandung persis potongan kata/frasa tersebut (tidak peka huruf besar/kecil).',
+  },
+  exact: {
+    label: 'Persis Sama',
+    placeholder: 'Misal: hai',
+    help: 'Cocok hanya jika seluruh teks pesan masuk sama persis dengan kata kunci.',
+  },
+  regex: {
+    label: 'RegExp',
+    placeholder: 'Misal: ^poli\\s+(gigi|anak)$',
+    help: 'Cocok memakai pola ekspresi reguler (RegExp) lanjutan.',
+  },
+};
+
+function updateAutoReplyMatchHelp() {
+  const mode = byId('arMatchTypeSelect')?.value || 'smart';
+  const meta = AUTO_REPLY_MATCH_META[mode] || AUTO_REPLY_MATCH_META.smart;
+  const kwInput = byId('arKeywordInput');
+  const helpEl = byId('arMatchHelpText');
+  if (kwInput) kwInput.placeholder = meta.placeholder;
+  if (helpEl) helpEl.textContent = meta.help;
+}
+
 export function resetAutoReplyForm() {
   byId('arFormId').value = '';
   byId('arEditBanner').classList.add('hidden');
   byId('btnAutoReplySubmit').textContent = 'Tambah Aturan';
+  const matchSel = byId('arMatchTypeSelect');
+  if (matchSel) {
+    matchSel.value = 'smart';
+    window.LiveSelect?.syncSelect(matchSel);
+  }
   byId('arKeywordInput').value = '';
   byId('arReplyInput').value = '';
   byId('arMediaUrlInput').value = '';
@@ -544,7 +581,7 @@ export function resetAutoReplyForm() {
   renderMediaPreviewBox(byId('arMediaPreview'), []);
   byId('arActiveStartInput').value = '';
   byId('arActiveEndInput').value = '';
-  byId('arCooldownInput').value = '60';
+  byId('arCooldownInput').value = '0';
   if (byId('arPriorityInput')) byId('arPriorityInput').value = '100';
   document.querySelectorAll('input[name="arActiveDay"]').forEach((cb) => {
     cb.checked = false;
@@ -554,6 +591,7 @@ export function resetAutoReplyForm() {
   if (byId('arAllowGroupsCheck')) byId('arAllowGroupsCheck').checked = false;
   if (byId('arIsFallbackCheck')) byId('arIsFallbackCheck').checked = false;
   byId('arSessionSelect').disabled = false;
+  updateAutoReplyMatchHelp();
 }
 
 export function startEditAutoReply(ruleId) {
@@ -570,6 +608,7 @@ export function startEditAutoReply(ruleId) {
   renderTokenChipBars();
   byId('arMatchTypeSelect').value = rule.match_type || 'contains';
   window.LiveSelect?.syncSelect(byId('arMatchTypeSelect'));
+  updateAutoReplyMatchHelp();
   byId('arKeywordInput').value = rule.keyword || '';
   byId('arReplyInput').value = rule.reply_text || '';
   byId('arMediaUrlInput').value = rule.media_url && !String(rule.media_url).startsWith('local://') ? rule.media_url : '';
@@ -624,13 +663,16 @@ export function renderAutoReplies() {
       }
       if (r.media_url) metaBadges.push('Lampiran Media');
 
+      const matchMeta = AUTO_REPLY_MATCH_META[r.match_type] || { label: r.match_type };
+      const matchBadgeCls = r.match_type === 'smart' ? 'app-badge-emerald' : 'app-badge-neutral';
+
       return `
         <div class="app-subcard p-3.5 text-xs space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-1.5 min-w-0">
               <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(r.session_id)}</span>
               <code class="px-2 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono font-semibold app-text-primary">"${escapeHtml(r.keyword)}"</code>
-              <span class="font-mono text-[11px] app-text-muted">(${escapeHtml(r.match_type)})</span>
+              <span class="app-badge ${matchBadgeCls} text-[11px]">${escapeHtml(matchMeta.label)}</span>
             </div>
             <span class="app-badge ${r.is_active ? 'app-badge-emerald' : 'app-badge-neutral'}">${r.is_active ? 'Aktif' : 'Nonaktif'}</span>
           </div>
@@ -1073,6 +1115,86 @@ function resetTemplateFormFields() {
 
   byId('btnCancelEditAutoReply')?.addEventListener('click', resetAutoReplyForm);
   byId('btnResetAutoReplyForm')?.addEventListener('click', resetAutoReplyForm);
+  byId('arMatchTypeSelect')?.addEventListener('change', updateAutoReplyMatchHelp);
+  updateAutoReplyMatchHelp();
+
+  byId('arSimulatorForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const message = byId('arTestInput')?.value.trim() || '';
+    const sessionId = byId('arSessionSelect')?.value || byId('arSessionFilter')?.value || '';
+    const resultBox = byId('arTestResultBox');
+    if (!sessionId) {
+      showToast('Pilih akun WhatsApp terlebih dahulu untuk simulasi', 'warn');
+      return;
+    }
+    if (!message) {
+      showToast('Ketik contoh pesan masuk yang ingin diuji', 'warn');
+      byId('arTestInput')?.focus();
+      return;
+    }
+    const includeDraft = Boolean(byId('arTestIncludeDraftCheck')?.checked);
+    const draftKw = byId('arKeywordInput')?.value.trim() || '';
+    const draftFallback = Boolean(byId('arIsFallbackCheck')?.checked);
+    const payload = {
+      session_id: sessionId,
+      message,
+    };
+    if (includeDraft && (draftKw || draftFallback)) {
+      payload.draft_rule = {
+        id: byId('arFormId')?.value.trim() || undefined,
+        keyword: draftKw || '*',
+        match_type: byId('arMatchTypeSelect')?.value || 'smart',
+        reply_text: byId('arReplyInput')?.value.trim() || '(Contoh balasan draft)',
+        priority: Number(byId('arPriorityInput')?.value || 100),
+        active_days: Array.from(document.querySelectorAll('input[name="arActiveDay"]:checked')).map((cb) => Number(cb.value)),
+        active_start: byId('arActiveStartInput')?.value.trim() || null,
+        active_end: byId('arActiveEndInput')?.value.trim() || null,
+        allow_groups: Boolean(byId('arAllowGroupsCheck')?.checked),
+        is_fallback: draftFallback,
+      };
+    }
+
+    const btn = byId('btnTestAutoReply');
+    if (btn) btn.disabled = true;
+    if (resultBox) {
+      resultBox.classList.remove('hidden');
+      resultBox.innerHTML = '<p class="app-text-muted">Menganalisis konteks pesan...</p>';
+    }
+    try {
+      const res = await apiFetch('/api/auto-replies/test', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const data = res.data || {};
+      if (!resultBox) return;
+      if (data.matched && data.rule) {
+        const matchMeta = AUTO_REPLY_MATCH_META[data.rule.match_type] || { label: data.rule.match_type };
+        const scorePct = Math.round(Number(data.matchDetails?.score ?? 1) * 100);
+        const draftLabel = data.rule.isDraft ? ' [Draft Form]' : '';
+        resultBox.innerHTML = `
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="app-badge app-badge-emerald">Cocok: "${escapeHtml(data.rule.keyword)}" (${escapeHtml(matchMeta.label)})${escapeHtml(draftLabel)}</span>
+            <span class="font-mono text-[11px] app-text-muted">Skor ${scorePct}%</span>
+          </div>
+          ${data.matchDetails?.reason ? `<p class="text-[11px] app-text-muted">${escapeHtml(data.matchDetails.reason)}</p>` : ''}
+          <p class="p-2 rounded-md bg-[var(--bg-subtle)] app-text-primary break-words">${escapeHtml(data.renderedReply || '')}</p>
+        `;
+      } else {
+        resultBox.innerHTML = `
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="app-badge app-badge-amber">Tidak ada aturan cocok</span>
+          </div>
+          <p class="text-[11px] app-text-muted">Tip: gunakan tipe pencocokan Cerdas (Pahami Konteks) atau cek jadwal/hari aktif aturan.</p>
+        `;
+      }
+    } catch (err) {
+      if (resultBox) {
+        resultBox.innerHTML = `<p class="text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   byId('autoReplyForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();

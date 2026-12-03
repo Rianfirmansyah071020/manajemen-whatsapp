@@ -1053,6 +1053,13 @@ function resetScheduleForm() {
   if (byId('scheduleForm')) delete byId('scheduleForm').dataset.preservedMediaUrl;
   if (byId('schedFormTitle')) byId('schedFormTitle').textContent = 'Buat Jadwal Pesan Tunggal';
   byId('btnCancelEditSchedule')?.classList.add('hidden');
+  const keepNote = byId('schedMediaKeepNote');
+  if (keepNote) {
+    keepNote.textContent = '';
+    keepNote.classList.add('hidden');
+  }
+  byId('schedClearMediaWrap')?.classList.add('hidden');
+  if (byId('schedClearMediaCheck')) byId('schedClearMediaCheck').checked = false;
   if (byId('btnSchedSubmit')) byId('btnSchedSubmit').textContent = 'Jadwalkan Pesan';
   const sessEl = byId('schedSessionSelect');
   if (sessEl) {
@@ -1096,6 +1103,7 @@ function startEditSchedule(schedId) {
   const modeEl = byId('schedMediaMode');
   const urlEl = byId('schedMediaUrl');
   const schedFormEl = byId('scheduleForm');
+  const keepNote = byId('schedMediaKeepNote');
   state.uploadedMedia.sched = [];
   if (schedFormEl) {
     schedFormEl.dataset.preservedMediaUrl = item.media_url ? String(item.media_url) : '';
@@ -1111,9 +1119,19 @@ function startEditSchedule(schedId) {
   applyMediaModeUi(modeEl, byId('schedMediaUrlWrap'), byId('schedMediaFileWrap'));
   const previewEl = byId('schedMediaPreview');
   renderMediaPreviewBox(previewEl, []);
-  if (previewEl && item.media_url && String(item.media_url).startsWith('local://')) {
-    previewEl.className = 'mt-2 app-subcard p-2.5 text-xs';
-    previewEl.innerHTML = `<p class="app-text-secondary font-medium">Lampiran lokal tersimpan akan tetap dipertahankan kecuali diganti file/URL baru.</p>`;
+  if (byId('schedClearMediaCheck')) byId('schedClearMediaCheck').checked = false;
+  if (item.media_url && String(item.media_url).startsWith('local://')) {
+    if (keepNote) {
+      keepNote.textContent = `Lampiran file tersimpan (${item.filename || 'attachment'}) akan dipertahankan kecuali diganti file/URL baru.`;
+      keepNote.classList.remove('hidden');
+    }
+    byId('schedClearMediaWrap')?.classList.remove('hidden');
+  } else {
+    if (keepNote) {
+      keepNote.textContent = '';
+      keepNote.classList.add('hidden');
+    }
+    byId('schedClearMediaWrap')?.classList.add('hidden');
   }
   byId('scheduleForm')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -1422,17 +1440,28 @@ export function bindMessagingEvents() {
 
     const hasPreservedLocal =
       Boolean(editId) && String(byId('scheduleForm')?.dataset.preservedMediaUrl || '').startsWith('local://');
+    const clearMediaChecked = Boolean(editId && byId('schedClearMediaCheck')?.checked && mediaMode === 'none');
     if (mediaMode === 'url' && parseMediaUrlsInput(mediaUrlText).length === 0) {
       return showToast('Isi minimal 1 URL media atau pilih Tanpa Lampiran.', 'warn');
     }
-    if (!session_id || !to || !scheduled_at || (!message && mediaMode === 'none' && !hasPreservedLocal)) {
+    if (mediaMode === 'file' && (!Array.isArray(state.uploadedMedia.sched) || state.uploadedMedia.sched.length === 0)) {
+      return showToast('Unggah minimal 1 file media atau ubah mode lampiran.', 'warn');
+    }
+    if (
+      !session_id ||
+      !to ||
+      !scheduled_at ||
+      (!message && mediaMode === 'none' && (!hasPreservedLocal || clearMediaChecked))
+    ) {
       return showToast('Lengkapi akun, tujuan, waktu kirim WIB, dan isi pesan atau media jadwal.', 'warn');
     }
 
     const payload = editId
       ? { to, scheduled_at, message }
       : { session_id, to, scheduled_at, message };
-    if (mediaMode !== 'none' || !hasPreservedLocal) {
+    if (clearMediaChecked) {
+      payload.clearMedia = true;
+    } else if (mediaMode !== 'none' || !hasPreservedLocal) {
       attachMediaToPayload(payload, mediaMode, mediaUrlText, state.uploadedMedia.sched, message);
     }
 
@@ -1579,23 +1608,48 @@ export function bindMessagingEvents() {
     }
   });
 
-  const syncSingleContentModeUi = () => {
-    const mode = byId('singleMediaMode')?.value || 'text';
-    const bodyEl = byId('singleMessageBody');
+  const applyRichContentModeUi = ({ mode, bodyEl, flagsEl, locationEl, pollEl, contactEl, eventEl, afterChange }) => {
     const nonTextMode = ['location', 'poll', 'contact', 'event'].includes(mode);
     if (bodyEl) {
       bodyEl.disabled = nonTextMode;
       bodyEl.classList.toggle('opacity-60', nonTextMode);
     }
-    byId('singleMediaFlagsWrap')?.classList.toggle('hidden', mode !== 'url' && mode !== 'file');
-    byId('singleLocationBox')?.classList.toggle('hidden', mode !== 'location');
-    byId('singlePollBox')?.classList.toggle('hidden', mode !== 'poll');
-    byId('singleContactBox')?.classList.toggle('hidden', mode !== 'contact');
-    byId('singleEventBox')?.classList.toggle('hidden', mode !== 'event');
-    renderSingleLivePreview();
+    flagsEl?.classList.toggle('hidden', mode !== 'url' && mode !== 'file');
+    locationEl?.classList.toggle('hidden', mode !== 'location');
+    pollEl?.classList.toggle('hidden', mode !== 'poll');
+    contactEl?.classList.toggle('hidden', mode !== 'contact');
+    eventEl?.classList.toggle('hidden', mode !== 'event');
+    if (typeof afterChange === 'function') afterChange();
+  };
+
+  const syncSingleContentModeUi = () => {
+    applyRichContentModeUi({
+      mode: byId('singleMediaMode')?.value || 'text',
+      bodyEl: byId('singleMessageBody'),
+      flagsEl: byId('singleMediaFlagsWrap'),
+      locationEl: byId('singleLocationBox'),
+      pollEl: byId('singlePollBox'),
+      contactEl: byId('singleContactBox'),
+      eventEl: byId('singleEventBox'),
+      afterChange: renderSingleLivePreview,
+    });
   };
   byId('singleMediaMode')?.addEventListener('change', syncSingleContentModeUi);
   syncSingleContentModeUi();
+
+  const syncBulkContentModeUi = () => {
+    applyRichContentModeUi({
+      mode: byId('bulkMediaMode')?.value || 'none',
+      bodyEl: byId('bulkMessageBody'),
+      flagsEl: byId('bulkMediaFlagsWrap'),
+      locationEl: byId('bulkLocationBox'),
+      pollEl: byId('bulkPollBox'),
+      contactEl: null,
+      eventEl: byId('bulkEventBox'),
+    });
+  };
+  byId('bulkMediaMode')?.addEventListener('change', syncBulkContentModeUi);
+  syncBulkContentModeUi();
 
   [
     'singleMediaUrl',
@@ -1792,13 +1846,15 @@ export function bindMessagingEvents() {
     }
   });
 
-  byId('singleTargetSuggestions')?.addEventListener('mousedown', (e) => {
+  const pickSingleSuggestionFromEvent = (e) => {
     const optBtn = e.target.closest('button[data-single-suggest-idx]');
     if (!optBtn) return;
     e.preventDefault();
     const item = state.singleTargetPicker.suggestionItems[Number(optBtn.dataset.singleSuggestIdx)];
     if (item) applySinglePickedTarget(item);
-  });
+  };
+  byId('singleTargetSuggestions')?.addEventListener('mousedown', pickSingleSuggestionFromEvent);
+  byId('singleTargetSuggestions')?.addEventListener('click', pickSingleSuggestionFromEvent);
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#singleTargetAutocompleteWrap')) {
@@ -1910,6 +1966,9 @@ export function bindMessagingEvents() {
     }
     if (mode === 'url' && parseMediaUrlsInput(byId('singleMediaUrl')?.value).length === 0) {
       return showToast('Isi minimal 1 URL media atau ganti mode lampiran.', 'warn');
+    }
+    if (mode === 'file' && (!Array.isArray(state.uploadedMedia.single) || state.uploadedMedia.single.length === 0)) {
+      return showToast('Unggah minimal 1 file media atau ganti mode lampiran.', 'warn');
     }
 
     const payload = {
@@ -2158,17 +2217,21 @@ export function bindMessagingEvents() {
     const feedback = byId('bulkSendFeedback');
     const submitBtn = byId('btnBulkSendSubmit');
 
-    if (!session_id || (!message && byId('bulkMediaMode').value === 'none')) {
+    const mediaMode = byId('bulkMediaMode').value;
+    const mediaUrlText = byId('bulkMediaUrl').value.trim();
+
+    if (!session_id || (!message && mediaMode === 'none')) {
       const msg = 'Pilih akun pengirim dan isi pesan broadcast.';
       feedback.textContent = msg;
       showToast(msg, 'warn');
       return;
     }
 
-    const mediaMode = byId('bulkMediaMode').value;
-    const mediaUrlText = byId('bulkMediaUrl').value.trim();
     if (mediaMode === 'url' && parseMediaUrlsInput(mediaUrlText).length === 0) {
       return showToast('Isi minimal 1 URL media atau ubah mode lampiran broadcast.', 'warn');
+    }
+    if (mediaMode === 'file' && (!Array.isArray(state.uploadedMedia.bulk) || state.uploadedMedia.bulk.length === 0)) {
+      return showToast('Unggah minimal 1 file media atau ubah mode lampiran broadcast.', 'warn');
     }
 
     const bulkDelayRaw = byId('bulkDelayMsInput')?.value.trim();
@@ -2186,18 +2249,60 @@ export function bindMessagingEvents() {
       respectQuietHours: byId('bulkRespectQuietHoursCheck') ? Boolean(byId('bulkRespectQuietHoursCheck').checked) : true,
       ...(bulkDelayMs !== undefined ? { delayMs: bulkDelayMs } : {}),
     };
-    attachMediaToPayload(
-      payload,
-      mediaMode,
-      mediaUrlText,
-      state.uploadedMedia.bulk,
-      message
-    );
-    if (byId('bulkMediaAsDocCheck')?.checked) payload.sendMediaAsDocument = true;
-    if (byId('bulkMediaAsStickerCheck')?.checked) payload.sendMediaAsSticker = true;
-    if (byId('bulkAudioAsVoiceCheck')?.checked) payload.sendAudioAsVoice = true;
-    if (byId('bulkMediaAsHdCheck')?.checked) payload.sendMediaAsHd = true;
-    if (byId('bulkViewOnceCheck')?.checked) payload.isViewOnce = true;
+    if (mediaMode === 'location') {
+      const lat = Number(byId('bulkLocLat')?.value);
+      const lng = Number(byId('bulkLocLng')?.value);
+      const locName = byId('bulkLocName')?.value.trim() || '';
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return showToast('Isi koordinat Latitude dan Longitude lokasi broadcast yang valid.', 'warn');
+      }
+      payload.location = { latitude: lat, longitude: lng, ...(locName ? { name: locName } : {}) };
+    } else if (mediaMode === 'poll') {
+      const pollTitle = byId('bulkPollTitle')?.value.trim() || '';
+      const pollOptions = String(byId('bulkPollOptions')?.value || '')
+        .split(/\r?\n/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      if (!pollTitle || pollOptions.length < 2) {
+        return showToast('Isi pertanyaan poll dan minimal 2 opsi jawaban (1 per baris).', 'warn');
+      }
+      payload.poll = {
+        title: pollTitle,
+        options: pollOptions,
+        allowMultipleAnswers: Boolean(byId('bulkPollMultiCheck')?.checked),
+      };
+    } else if (mediaMode === 'event') {
+      const evName = byId('bulkEventName')?.value.trim() || '';
+      const evStart = byId('bulkEventStart')?.value || '';
+      if (!evName || !evStart) {
+        return showToast('Isi nama acara dan waktu mulai acara terlebih dahulu.', 'warn');
+      }
+      const evEnd = byId('bulkEventEnd')?.value || '';
+      payload.event = {
+        name: evName,
+        startTime: `${evStart}:00+07:00`,
+        ...(evEnd ? { endTime: `${evEnd}:00+07:00` } : {}),
+        ...(byId('bulkEventLocation')?.value.trim() ? { location: byId('bulkEventLocation').value.trim() } : {}),
+        ...(byId('bulkEventDesc')?.value.trim() ? { description: byId('bulkEventDesc').value.trim() } : {}),
+        callType: byId('bulkEventCallType')?.value || 'none',
+      };
+    } else {
+      attachMediaToPayload(
+        payload,
+        mediaMode,
+        mediaUrlText,
+        state.uploadedMedia.bulk,
+        message
+      );
+      if (mediaMode === 'url' || mediaMode === 'file') {
+        if (byId('bulkMediaAsDocCheck')?.checked) payload.sendMediaAsDocument = true;
+        if (byId('bulkMediaAsStickerCheck')?.checked) payload.sendMediaAsSticker = true;
+        if (byId('bulkAudioAsVoiceCheck')?.checked) payload.sendAudioAsVoice = true;
+        if (byId('bulkMediaAsHdCheck')?.checked) payload.sendMediaAsHd = true;
+        if (byId('bulkViewOnceCheck')?.checked) payload.isViewOnce = true;
+        if (byId('bulkVideoAsGifCheck')?.checked) payload.sendVideoAsGif = true;
+      }
+    }
 
     if (mode === 'contacts') {
       const picker = state.targetPickers.bulk;
@@ -2244,6 +2349,7 @@ export function bindMessagingEvents() {
       feedback.textContent = `${res.data.queuedCount} pesan masuk ke antrean (${res.data.queueMode})${optNote}.`;
       showToast(`Broadcast ${res.data.queuedCount} pesan dimulai`, 'success');
       if (byId('bulkCsvFile')) byId('bulkCsvFile').value = '';
+      if (byId('bulkVideoAsGifCheck')) byId('bulkVideoAsGifCheck').checked = false;
       resetMediaUploadSlot(
         'bulk',
         byId('bulkMediaMode'),
@@ -2253,6 +2359,7 @@ export function bindMessagingEvents() {
         byId('bulkMediaFileWrap'),
         byId('bulkMediaPreview')
       );
+      syncBulkContentModeUi();
     } catch (err) {
       feedback.textContent = `Gagal: ${err.message}`;
       showToast(err.message, 'error');
@@ -2339,6 +2446,7 @@ export function bindMessagingEvents() {
     const session_id = byId('campSessionSelect').value;
     const target_mode = byId('campTargetModeSelect').value;
     const tpl = getTemplateByIdAny(byId('campTemplateSelect').value);
+    const existingCamp = editId ? state.campaigns.find((x) => String(x.id) === String(editId)) : null;
     const submitBtn = byId('btnCreateCampaignSubmit');
 
     const payload = {
@@ -2349,7 +2457,7 @@ export function bindMessagingEvents() {
       target_mode,
       template_id: tpl?.id || null,
       message_body: byId('campMessageBody').value.trim(),
-      variants: tpl?.variants || [],
+      variants: tpl ? tpl.variants || [] : existingCamp?.variants || [],
       quiet_hours_respect: byId('campQuietHoursCheck').checked,
     };
     attachMediaToPayload(

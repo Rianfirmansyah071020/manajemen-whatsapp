@@ -43,3 +43,45 @@
 [2026-12-03T01:29:20.161Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: jadwal anak
 [2026-12-03T01:29:33.231Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: jadwal poli anak
 [2026-12-03T01:29:33.235Z] [INFO] [nomor-hp-rian] Auto-reply "jadwal poli anak" membalas ke 6285185485871
+[2026-12-03T01:31:04.596Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267256335: Yan tolong pasien hd
+[2026-12-03T01:31:12.324Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267256335: [Media: image]
+[2026-12-03T01:31:14.434Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267256335: [Media: image]
+[2026-12-03T01:31:19.429Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: [Media: image]
+[2026-12-03T01:31:22.874Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: Sayang bismillah dulu ya
+[2026-12-03T01:33:00.339Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267256335: Makasih yan
+[2026-12-03T01:33:16.810Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: Sayang swa foto jangan pakai kaca mata ya
+[2026-12-03T01:33:32.764Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: Belum pergi sayang nunggu aldaf bali lontong untuk ibu
+[2026-12-03T01:37:13.596Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: Sayang silvi pai dulu
+[2026-12-03T01:44:58.346Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-03T01:55:34.516Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: hai
+[2026-12-03T01:55:34.524Z] [INFO] [nomor-hp-rian] Auto-reply "hai" membalas ke 6285185485871
+[2026-12-03T01:55:39.252Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285263359059-1507261658@g.us: *بِسْــــــــــــــمِ اللهِ الرَّحْمَنِ   الرَّحِيْـــــم*  
+
+*السَّلاَمُ عَلَيْ
+[2026-12-03T01:55:39.477Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281267050236-1588834932@g.us: *بِسْــــــــــــــمِ اللهِ الرَّحْمَنِ   الرَّحِيْـــــم*  
+
+*السَّلاَمُ عَلَيْ
+[2026-12-03T01:56:02.565Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6285185485871: jadwal poli anak
+[2026-12-03T01:56:02.569Z] [INFO] [nomor-hp-rian] Auto-reply "jadwal poli anak" membalas ke 6285185485871
+[2026-12-03T01:56:38.897Z] [INFO] [unit-igd] Memulai instance WhatsApp client
+[2026-12-03T01:56:42.272Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 1)
+[2026-12-03T01:56:43.493Z] [WARN] [Webhook:unit-igd] Webhook session.qr failed: Invalid IP address: undefined
+[2026-12-03T01:57:42.215Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 2)
+[2026-12-03T01:57:48.091Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)
+[2026-12-03T01:58:02.193Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 3)
+[2026-12-03T01:58:03.402Z] [WARN] [Webhook:unit-igd] Webhook session.qr failed: Invalid IP address: undefined
+[2026-12-03T01:58:22.207Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 4)
+[2026-12-03T01:58:42.193Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 5)
+[2026-12-03T01:59:02.199Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 6)
+[2026-12-03T02:00:13.244Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 7)
+[2026-12-03T02:00:14.451Z] [WARN] [Webhook:unit-igd] Webhook session.qr failed: Invalid IP address: undefined
+[2026-12-03T02:01:13.244Z] [INFO] [unit-igd] QR Code siap dipindai (percobaan 8)
+[2026-12-03T02:01:33.233Z] [WARN] [unit-igd] Batas refresh QR tercapai. Browser dihentikan untuk menghemat memori.
+[2026-12-03T02:03:35.414Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: sayang silvi dah sampai
+[2026-12-03T02:09:30.531Z] [INFO] [nomor-hp-rian] Pesan masuk dari 120363230965043934@g.us: https://www.instagram.com/reel/Dgd_-Z0TMvT/?lqvp=dzRpNHFwdHd2OWc4
+[2026-12-03T02:13:48.983Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6282169155553: Minta tlg SEP rian ..
+[2026-12-03T02:13:53.756Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6282169155553: Makasiii ya..
+[2026-12-03T02:16:32.067Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: alhamdulillah sayang
+[2026-12-03T02:16:33.714Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: eh sayang
+[2026-12-03T02:16:39.831Z] [INFO] [nomor-hp-rian] Pesan masuk dari 6281371685834: sayang lai ndk sibuk
+[2026-12-03T02:17:05.635Z] [INFO] [system] Memulihkan 2 sesi secara bertahap (jeda 70ms per sesi)

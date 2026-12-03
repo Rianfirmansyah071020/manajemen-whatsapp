@@ -388,9 +388,12 @@ function pruneOldLogs(days = 90) {
       .run(modifier).changes;
     const scheduledMessagesDeleted = db
       .prepare(
-        "DELETE FROM scheduled_messages WHERE status IN ('dispatched', 'cancelled', 'failed') AND created_at < datetime('now', ?)"
+        "DELETE FROM scheduled_messages WHERE status IN ('dispatched', 'cancelled', 'failed') AND COALESCE(scheduled_at, created_at) < datetime('now', ?) AND created_at < datetime('now', ?)"
       )
-      .run(modifier).changes;
+      .run(modifier, modifier).changes;
+    db.prepare(
+      'DELETE FROM poll_votes WHERE NOT EXISTS (SELECT 1 FROM message_logs m WHERE m.session_id = poll_votes.session_id AND m.wa_message_id = poll_votes.parent_wa_message_id)'
+    ).run();
     db.prepare('DELETE FROM auto_reply_cooldowns WHERE expires_at <= ?').run(nowMs);
     try {
       db.prepare("DELETE FROM auth_sessions WHERE expires_at < datetime('now', '-7 days')").run();

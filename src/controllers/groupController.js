@@ -41,10 +41,10 @@ async function createGroup(req, res) {
             .map((s) => s.trim())
             .filter(Boolean),
       description,
-      adminsOnlySend: Boolean(adminsOnlySend),
-      adminsOnlyEdit: Boolean(adminsOnlyEdit),
-      adminsOnlyAdd: Boolean(adminsOnlyAdd),
-      membershipApproval: Boolean(membershipApproval),
+      adminsOnlySend: db.parseStrictBoolean(adminsOnlySend, false) === true,
+      adminsOnlyEdit: db.parseStrictBoolean(adminsOnlyEdit, false) === true,
+      adminsOnlyAdd: db.parseStrictBoolean(adminsOnlyAdd, false) === true,
+      membershipApproval: db.parseStrictBoolean(membershipApproval, false) === true,
     });
 
     db.createAuditLog({
@@ -186,7 +186,11 @@ async function resolveRequests(req, res) {
     const session = resolveSessionOr404(req, res);
     if (!session) return;
     const { groupId } = req.params;
-    const action = req.body?.action === 'reject' ? 'reject' : 'approve';
+    const rawAction = String(req.body?.action || '').trim().toLowerCase();
+    if (!['approve', 'reject'].includes(rawAction)) {
+      return res.status(400).json({ success: false, error: 'action wajib bernilai approve atau reject' });
+    }
+    const action = rawAction;
     const requesterIds = Array.isArray(req.body?.requesterIds) ? req.body.requesterIds : [];
     const result = await SessionManager.resolveWhatsAppGroupRequests(session.session_id, groupId, {
       action,

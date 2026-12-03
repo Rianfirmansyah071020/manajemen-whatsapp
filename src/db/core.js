@@ -102,7 +102,10 @@ function normalizeSqliteDateStr(raw) {
   const str = String(raw || '').trim();
   if (!str) return str;
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(str)) return str;
-  const iso = str.includes('T') ? str : str.replace(' ', 'T');
+  let iso = str.includes('T') ? str : str.replace(' ', 'T');
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(iso)) {
+    iso = `${iso}Z`;
+  }
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return str;
   return dt.toISOString().slice(0, 19).replace('T', ' ');
@@ -240,15 +243,19 @@ function setGatewaySettings(entries = {}) {
      VALUES (?, ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
   );
+  const pendingCacheUpdates = [];
   const tx = db.transaction((obj) => {
     for (const [k, v] of Object.entries(obj)) {
       const strVal = String(v);
       stmt.run(k, strVal);
-      state.settingsCache.set(k, strVal);
+      pendingCacheUpdates.push([k, strVal]);
     }
   });
   ensureSettingsCache(db);
   tx(entries);
+  for (const [k, strVal] of pendingCacheUpdates) {
+    state.settingsCache.set(k, strVal);
+  }
   return getAllGatewaySettings();
 }
 

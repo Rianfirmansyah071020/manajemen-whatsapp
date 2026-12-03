@@ -125,7 +125,7 @@ export function handleInboxMetaUpdatedEvent(meta) {
     isMuted: Boolean(meta.is_muted),
   });
   const listIdx = state.inboxConversations.findIndex(
-    (c) => (canonicalPeerKeyClient(c.peer) || c.peer) === normPeer
+    (c) => c.session_id === meta.session_id && (canonicalPeerKeyClient(c.peer) || c.peer) === normPeer
   );
   if (listIdx !== -1) {
     state.inboxConversations[listIdx] = patchConv(state.inboxConversations[listIdx]);
@@ -1037,6 +1037,8 @@ export function clearActiveInboxSession(sessionId) {
     inboxNotesForceOpen = false;
     state.inboxMobileThreadOpen = false;
     clearInboxQuoteTarget();
+    clearInboxMediaAttachment();
+    setInboxReplyEnabled(false);
     renderInboxNotesPanel();
     renderInboxPresenceBanner();
     const headerEl = byId('inboxActivePeerHeader');
@@ -1552,8 +1554,13 @@ export function handleLiveMessageForInbox(logRow, isNewMessage) {
   }
 
   // Update cached conversation card in place while honoring active filters
-  const convIdx = state.inboxConversations.findIndex((c) => c.peer === incomingPeer);
+  const convIdx = state.inboxConversations.findIndex(
+    (c) => c.session_id === logRow.session_id && (canonicalPeerKeyClient(c.peer) || c.peer) === incomingPeer
+  );
   if (convIdx !== -1) {
+    if (!isNewMessage) {
+      return;
+    }
     const existing = state.inboxConversations[convIdx];
     const nextTimestamp = logRow.created_at || new Date().toISOString();
     const updated = {
@@ -1562,7 +1569,7 @@ export function handleLiveMessageForInbox(logRow, isNewMessage) {
       lastMessage: logRow.content || `[${logRow.message_type || 'media'}]`,
       lastAt: nextTimestamp,
       lastTime: nextTimestamp,
-      messageCount: isNewMessage ? Number(existing.messageCount || 0) + 1 : existing.messageCount,
+      messageCount: Number(existing.messageCount || 0) + 1,
     };
     const searchQ = byId('inboxSearchInput')?.value.trim().toLowerCase() || '';
     const matchesSearch =
@@ -2055,8 +2062,14 @@ export function bindHistoryEvents() {
       if (titleEl) titleEl.textContent = p.contact?.name || p.waName || conv.name || conv.peer;
       if (subEl) subEl.textContent = `${p.phone || conv.peer}${p.isGloballyBlocked ? ' | Global Blocklist' : ''}`;
       if (aboutEl) aboutEl.textContent = p.waAbout || (p.isGroup ? 'Grup WhatsApp' : 'Tidak ada bio WhatsApp');
-      if (p.avatarUrl && imgEl) {
-        imgEl.src = p.avatarUrl;
+      const avatarSrc = p.avatarDataUrl || p.avatarUrl || '';
+      if (avatarSrc && imgEl) {
+        imgEl.onerror = () => {
+          imgEl.classList.add('hidden');
+          imgEl.removeAttribute('src');
+          if (initEl) initEl.classList.remove('hidden');
+        };
+        imgEl.src = avatarSrc;
         imgEl.classList.remove('hidden');
         if (initEl) initEl.classList.add('hidden');
       }

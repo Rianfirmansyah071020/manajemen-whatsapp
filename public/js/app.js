@@ -2,6 +2,7 @@ import { state } from './modules/state.js';
 import { apiFetch, registerOnUnauthorized } from './modules/api.js';
 import { bindTablistKeyboardNavigation, byId, closeModal, openModal, refreshIcons, syncThemeUI, toggleTheme } from './modules/ui.js';
 import {
+  applyDashboardHashState,
   isAdminRole,
   navigateRoute,
   normalizeRoutePath,
@@ -94,6 +95,9 @@ const MODAL_IDS = [
   'qrModal',
   'singleTargetModal',
   'groupsModal',
+  'waStatusProfileModal',
+  'inboxContactModal',
+  'duplicateContactsModal',
   'campaignRunsModal',
   'messageDetailModal',
   'queueJobsModal',
@@ -249,7 +253,8 @@ function bindGlobalShellEvents() {
     state.currentRoute = normalizeRoutePath(window.location.pathname);
     updateAuthChrome();
     if (state.authType && state.currentRoute === '/dashboard') {
-      switchView(state.activeView);
+      const hashState = applyDashboardHashState();
+      switchView(hashState.view || state.activeView, hashState.sub);
     }
   });
 

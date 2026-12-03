@@ -9,6 +9,21 @@ const mediaStore = require('../utils/mediaStore');
 const { streamCsvExport } = require('../utils/csvStream');
 const { sendServerError } = require('../utils/errorSanitizer');
 
+function extractPersonalDigitsForOptOut(rawTarget) {
+  const clean = String(rawTarget || '').trim();
+  if (!clean) return '';
+  if (
+    clean.endsWith('@g.us') ||
+    clean.endsWith('@lid') ||
+    clean.endsWith('@broadcast') ||
+    clean.endsWith('@newsletter')
+  ) {
+    return '';
+  }
+  const bare = clean.includes('@') ? clean.split('@')[0] : clean;
+  return normalizePhoneDigits(bare);
+}
+
 function assertLogSessionAccess(auth, sessionId) {
   if (isAdminOrMaster(auth)) return null;
   if (auth.type === 'apikey' && auth.sessionId) {
@@ -71,7 +86,7 @@ function reserveQuotaOrError(session, entries = []) {
     return {
       ok: false,
       code: 429,
-      error: `Kuota kirim harian akun "${session.session_id}" tercapai (${res.used}/${res.limit} pesan hari ini).`,
+      error: `Kuota kirim harian akun "${session.session_id}" tercapai (${res.usedToday}/${res.limit} pesan hari ini).`,
     };
   }
   return res;
@@ -251,11 +266,10 @@ async function sendMessage(req, res) {
       });
     }
 
-    const digits = !recipient.includes('@') ? normalizePhoneDigits(recipient) : recipient;
-    const contactRow =
-      digits && !digits.includes('@') ? db.getSessionContactByPhone(sessionId, digits) : null;
+    const digits = extractPersonalDigitsForOptOut(recipient);
+    const contactRow = digits ? db.getSessionContactByPhone(sessionId, digits) : null;
     const isBlockedOrOptedOut =
-      digits && !digits.includes('@') && typeof db.isNumberOptedOutOrBlocked === 'function'
+      digits && typeof db.isNumberOptedOutOrBlocked === 'function'
         ? db.isNumberOptedOutOrBlocked(sessionId, digits)
         : Boolean(contactRow?.is_opted_out);
     if ((contactRow?.is_opted_out || isBlockedOrOptedOut) && db.parseStrictBoolean(req.body?.ignoreOptOut, false) !== true) {
@@ -555,10 +569,8 @@ async function sendBulkMessages(req, res) {
     const candidatePhones = [];
     for (const item of resolvedList) {
       const rawTarget = typeof item === 'string' ? item.trim() : String(item?.to || '').trim();
-      if (rawTarget && !rawTarget.includes('@')) {
-        const digits = normalizePhoneDigits(rawTarget);
-        if (digits) candidatePhones.push(digits);
-      }
+      const digits = extractPersonalDigitsForOptOut(rawTarget);
+      if (digits) candidatePhones.push(digits);
     }
     const contactsByPhone = db.getSessionContactsMapByPhones(sessionId, candidatePhones);
     const blockedPhonesSet =
@@ -567,7 +579,7 @@ async function sendBulkMessages(req, res) {
         : new Set();
     const groupsByJid = new Map(db.listSessionGroups(sessionId).map((g) => [g.id, g]));
 
-    const shouldCompose = compose !== false;
+    const shouldCompose = db.parseStrictBoolean(compose, true) !== false;
     const pendingItems = [];
     let skippedOptOut = 0;
 
@@ -576,9 +588,9 @@ async function sendBulkMessages(req, res) {
       const rawTarget = typeof item === 'string' ? item.trim() : String(item?.to || '').trim();
       if (!rawTarget) continue;
 
-      const normalizedDigits = !rawTarget.includes('@') ? normalizePhoneDigits(rawTarget) : rawTarget;
-      const storedContact = !normalizedDigits.includes('@') ? contactsByPhone.get(normalizedDigits) : null;
-      if (storedContact?.is_opted_out || (!normalizedDigits.includes('@') && blockedPhonesSet.has(normalizedDigits))) {
+      const normalizedDigits = extractPersonalDigitsForOptOut(rawTarget);
+      const storedContact = normalizedDigits ? contactsByPhone.get(normalizedDigits) : null;
+      if (storedContact?.is_opted_out || (normalizedDigits && blockedPhonesSet.has(normalizedDigits))) {
         skippedOptOut += 1;
         continue;
       }
@@ -706,8 +718,8 @@ async function sendBulkMessages(req, res) {
       ...(isViewOnce === true ? { isViewOnce: true } : {}),
       ...(sendVideoAsGif === true ? { sendVideoAsGif: true } : {}),
       simulateTyping,
-      respectQuietHours: Boolean(respectQuietHours),
-      bypassQuietHours: Boolean(bypassQuietHours),
+      respectQuietHours: db.parseStrictBoolean(respectQuietHours, false) === true,
+      bypassQuietHours: db.parseStrictBoolean(bypassQuietHours, false) === true,
       delayMs: delayParsed.value,
     }));
 
@@ -883,6 +895,18 @@ async function retryMessage(req, res) {
     const check = validateSessionReadyForQueue(session, Boolean(req.body?.forceQueue));
     if (!check.ok) {
       return res.status(check.code).json({ success: false, error: check.error });
+    }
+    const retryDigits = extractPersonalDigitsForOptOut(oldLog.target_number);
+    if (
+      retryDigits &&
+      typeof db.isNumberOptedOutOrBlocked === 'function' &&
+      db.isNumberOptedOutOrBlocked(oldLog.session_id, retryDigits) &&
+      db.parseStrictBoolean(req.body?.ignoreOptOut, false) !== true
+    ) {
+      return res.status(409).json({
+        success: false,
+        error: 'Kontak tujuan sedang dalam status Opt-Out / Blocklist',
+      });
     }
 
     const mediaItems =
@@ -1356,15 +1380,19 @@ async function reactMessage(req, res) {
     const sessionId = resolveSessionId(req);
     const waMessageId = String(req.body?.waMessageId || req.body?.wa_message_id || '').trim();
     const rawEmoji = req.body?.emoji !== undefined ? req.body.emoji : req.body?.reaction;
-    const emoji = rawEmoji !== undefined ? String(rawEmoji) : '👍';
+    const emoji = rawEmoji === undefined ? '👍' : rawEmoji === null ? '' : String(rawEmoji);
     if (!sessionId || !waMessageId) {
       return res.status(400).json({ success: false, error: 'session_id dan waMessageId wajib diisi' });
+    }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
     const result = await SessionManager.reactToMessage(sessionId, waMessageId, emoji);
     if (typeof db.updateMessageLogReaction === 'function') {
       const ownJid = SessionManager.clients?.get(sessionId)?.info?.wid?._serialized || null;
       const updated = db.updateMessageLogReaction({
         waMessageId,
+        sessionId,
         reactorJid: ownJid || req.auth?.actor || 'me',
         emoji,
       });
@@ -1442,6 +1470,9 @@ async function revokeMessage(req, res) {
     if (!sessionId || !waMessageId) {
       return res.status(400).json({ success: false, error: 'session_id dan waMessageId wajib diisi' });
     }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
     const result = await SessionManager.revokeMessage(sessionId, waMessageId, everyone);
     db.createAuditLog({
       actor: req.auth.actor || 'system',
@@ -1467,6 +1498,9 @@ async function editMessage(req, res) {
         error: 'session_id, waMessageId, dan isi pesan baru wajib diisi',
       });
     }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
     const result = await SessionManager.editMessage(sessionId, waMessageId, newContent);
     db.createAuditLog({
       actor: req.auth.actor || 'system',
@@ -1491,6 +1525,9 @@ async function forwardMessage(req, res) {
         success: false,
         error: 'session_id, waMessageId, dan nomor/JID tujuan (to) wajib diisi',
       });
+    }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
     const result = await SessionManager.forwardMessage(sessionId, waMessageId, targetNumber);
     db.createAuditLog({
@@ -1594,6 +1631,12 @@ async function updateConversationMeta(req, res) {
         const targetUser = db.getUserById(uid);
         if (!targetUser || !targetUser.is_active) {
           return res.status(404).json({ success: false, error: 'Operator tujuan tidak ditemukan atau nonaktif' });
+        }
+        if (targetUser.role !== 'admin' && !db.getUserSessionPermission(uid, sessionId)) {
+          return res.status(403).json({
+            success: false,
+            error: 'Pengguna tujuan tidak memiliki akses ke sesi WhatsApp ini',
+          });
         }
         patch.assigned_user_id = uid;
       }
@@ -1731,7 +1774,7 @@ async function starMessage(req, res) {
     if (logId && Number.isInteger(logId) && logId > 0) {
       targetLog = db.getMessageLogById(logId);
     } else if (waMessageId) {
-      targetLog = db.getMessageLogByWaId(waMessageId);
+      targetLog = db.getMessageLogByWaId(waMessageId, explicitSessionId || null);
     }
     if (!targetLog) {
       return res.status(404).json({ success: false, error: 'Log pesan tidak ditemukan' });

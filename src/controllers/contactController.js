@@ -859,6 +859,17 @@ async function mergeDuplicateContacts(req, res) {
   }
 }
 
+async function listBlockedContacts(req, res) {
+  try {
+    const { sessionId } = req.params;
+    if (!requireSessionOr404(sessionId, res)) return undefined;
+    const list = await SessionManager.getWaBlockedContacts(sessionId);
+    return res.json({ success: true, data: list });
+  } catch (err) {
+    return res.status(409).json({ success: false, error: err.message });
+  }
+}
+
 module.exports = {
   detectCsvDelimiter,
   parseFlexibleCsvText,
@@ -877,6 +888,7 @@ module.exports = {
   updateTag,
   deleteTag,
   getContactProfile,
+  listBlockedContacts,
   blockOrUnblockContact,
   getDuplicateContacts,
   mergeDuplicateContacts,

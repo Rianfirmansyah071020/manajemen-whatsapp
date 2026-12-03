@@ -265,6 +265,9 @@ async function updateUser(req, res) {
 async function deleteUser(req, res) {
   try {
     const userId = Number(req.params.userId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ success: false, error: 'userId tidak valid' });
+    }
     const existing = db.getUserById(userId);
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Pengguna tidak ditemukan' });
@@ -302,6 +305,12 @@ async function deleteUser(req, res) {
 async function updateUserSessions(req, res) {
   try {
     const userId = Number(req.params.userId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ success: false, error: 'userId tidak valid' });
+    }
+    if (!Array.isArray(req.body?.assignments)) {
+      return res.status(400).json({ success: false, error: 'assignments wajib berupa array' });
+    }
     const existing = db.getUserById(userId);
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Pengguna tidak ditemukan' });
@@ -348,12 +357,61 @@ async function unlockUser(req, res) {
   }
 }
 
+async function getUser(req, res) {
+  try {
+    const userId = Number(req.params.userId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ success: false, error: 'userId tidak valid' });
+    }
+    const existing = db.getUserWithSessionsById(userId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Pengguna tidak ditemukan' });
+    }
+    return res.json({ success: true, data: existing });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function resetUser2fa(req, res) {
+  try {
+    const userId = Number(req.params.userId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return res.status(400).json({ success: false, error: 'userId tidak valid' });
+    }
+    const existing = db.getUserById(userId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Pengguna tidak ditemukan' });
+    }
+    const updated = db.setUserTotpConfig(userId, {
+      enabled: false,
+      secretEnc: null,
+      recoveryCodesJson: '[]',
+    });
+    db.revokeAllUserAuthSessions(userId);
+    db.bumpUserTokenVersion(userId);
+    disconnectUserSockets(req, userId);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'user.reset_2fa',
+      target: existing.username,
+      detail: 'Admin menonaktifkan paksa 2FA pengguna',
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: updated, message: `2FA pengguna "${existing.username}" direset` });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 module.exports = {
   listUsers,
+  getUser,
   createUser,
   updateUser,
   deleteUser,
   updateUserSessions,
   unlockUser,
+  resetUser2fa,
   syncUserSocketRooms,
 };

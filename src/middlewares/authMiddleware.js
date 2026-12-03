@@ -280,6 +280,9 @@ function canAccessTemplate(auth, templateRow, { forWrite = false } = {}) {
       return templateRow.session_id !== null && templateRow.session_id === auth.sessionId;
     }
     if (auth.userId) {
+      if (templateRow.session_id && !db.getUserSessionPermission(auth.userId, templateRow.session_id)) {
+        return false;
+      }
       if (templateRow.owner_user_id === auth.userId) return true;
       if (templateRow.session_id && templateRow.owner_user_id === null) {
         return db.getUserSessionPermission(auth.userId, templateRow.session_id) === 'owner';
@@ -288,7 +291,7 @@ function canAccessTemplate(auth, templateRow, { forWrite = false } = {}) {
     return false;
   }
 
-  if (templateRow.is_shared) {
+  if (templateRow.is_shared && templateRow.session_id === null) {
     return true;
   }
 
@@ -475,8 +478,11 @@ function createApiRateLimiter(options = {}) {
   const windowMs = Number(options.windowMs ?? 60 * 1000);
   const limiter = new AuthService.SlidingRateLimiter(maxReq, windowMs);
   const scope = options.scope || 'api';
+  const useIpOnly = Boolean(options.useIpOnly);
   const middleware = (req, res, next) => {
-    const actorKey = resolveRateLimitActorKey(req, scope);
+    const actorKey = useIpOnly
+      ? `ip:${normalizeClientIp(req.ip) || 'local'}:${scope}`
+      : resolveRateLimitActorKey(req, scope);
     const verdict = limiter.checkAndHit(actorKey);
     if (Number.isFinite(maxReq) && maxReq > 0) {
       res.setHeader('X-RateLimit-Limit', String(maxReq));
@@ -531,7 +537,7 @@ function enforceSameOriginOnCookieAuth(req, res, next) {
     return next();
   }
   const authHeader = req.get('Authorization') || '';
-  if (authHeader.startsWith('Bearer ')) {
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
     return next();
   }
 

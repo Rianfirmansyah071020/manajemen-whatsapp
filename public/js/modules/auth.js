@@ -1,7 +1,7 @@
 import { STORAGE_KEY_API, state } from './state.js';
 import { byId, closeFloatingMenus, setTabActive, showToast } from './ui.js';
 import { apiFetch } from './api.js';
-import { getDashboardHashState, navigateRoute, switchView, updateAuthChrome } from './router.js';
+import { applyDashboardHashState, navigateRoute, switchView, updateAuthChrome } from './router.js';
 import { connectSocket, disconnectSocket } from './socket.js';
 
 let postAuthCallback = async () => {};
@@ -165,18 +165,7 @@ export async function bootstrapAuthAndLoad(onReset) {
       window.history.replaceState({ path: '/dashboard' }, '', '/dashboard');
     }
 
-    const hashState = state.currentRoute === '/dashboard' ? getDashboardHashState() : { view: '', sub: '' };
-    if (hashState.sub) {
-      if (hashState.view === 'riwayat' && ['main', 'inbox'].includes(hashState.sub)) {
-        state.activeRiwayatSubtab = hashState.sub;
-      } else if (hashState.view === 'kontak' && ['contacts', 'groups'].includes(hashState.sub)) {
-        state.activeKontakSubtab = hashState.sub;
-      } else if (hashState.view === 'otomasi' && ['templates', 'autoreply', 'tokens'].includes(hashState.sub)) {
-        state.activeOtomasiSubtab = hashState.sub;
-      } else if (hashState.view === 'sistem' && ['users', 'settings', 'metrics'].includes(hashState.sub)) {
-        state.activeSistemSubtab = hashState.sub;
-      }
-    }
+    const hashState = applyDashboardHashState();
 
     updateAuthChrome();
     connectSocket();
@@ -313,9 +302,10 @@ export function bindAuthEvents(onReset) {
         return;
       }
 
-      const originalBtnText = submitBtn.textContent;
+      const submitLabelEl = submitBtn.querySelector('span') || submitBtn;
+      const originalBtnText = submitLabelEl.textContent;
       submitBtn.disabled = true;
-      submitBtn.textContent = 'Mendaftarkan akun...';
+      submitLabelEl.textContent = 'Mendaftarkan akun...';
       try {
         localStorage.removeItem(STORAGE_KEY_API);
         state.apiKey = '';
@@ -339,7 +329,7 @@ export function bindAuthEvents(onReset) {
         showToast(msg, 'error');
       } finally {
         submitBtn.disabled = false;
-        submitBtn.textContent = originalBtnText;
+        submitLabelEl.textContent = originalBtnText;
       }
     });
   }

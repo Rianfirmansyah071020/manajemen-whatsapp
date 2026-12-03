@@ -443,6 +443,7 @@ function initDb(customPath) {
     CREATE INDEX IF NOT EXISTS idx_contacts_session ON session_contacts(session_id, name);
     CREATE INDEX IF NOT EXISTS idx_contacts_session_id_desc ON session_contacts(session_id, id DESC);
     CREATE INDEX IF NOT EXISTS idx_contacts_session_optout ON session_contacts(session_id, is_opted_out, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_contacts_opted_phone ON session_contacts(is_opted_out, phone_number);
     CREATE INDEX IF NOT EXISTS idx_tag_map_tag_contact ON session_contact_tag_map(tag_id, contact_id);
     CREATE INDEX IF NOT EXISTS idx_groups_session ON session_groups(session_id, name);
     CREATE INDEX IF NOT EXISTS idx_tags_session ON session_contact_tags(session_id, name);
@@ -452,6 +453,7 @@ function initDb(customPath) {
     CREATE INDEX IF NOT EXISTS idx_campaign_runs_created ON scheduled_campaign_runs(created_at);
     CREATE INDEX IF NOT EXISTS idx_autoreply_cd_exp ON auto_reply_cooldowns(expires_at);
     CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id, revoked_at, expires_at);
+    CREATE INDEX IF NOT EXISTS idx_auth_sessions_exp ON auth_sessions(expires_at);
     CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
     CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id, is_active);
     CREATE INDEX IF NOT EXISTS idx_api_keys_session ON api_keys(session_id, is_active);
@@ -658,11 +660,18 @@ function initDb(customPath) {
     );
     const migTx = db.transaction((rows) => {
       for (const r of rows) {
-        const plainApi = decryptSecret(r.api_key) || String(r.api_key || '');
+        const apiEncrypted = isEncryptedSecret(r.api_key);
+        const decApi = apiEncrypted ? decryptSecret(r.api_key) : String(r.api_key || '').trim();
+        const plainApi = apiEncrypted ? decApi : String(r.api_key || '');
         const keyHash = plainApi ? hmacSha256Hex(plainApi) : r.api_key_hash;
-        const encApi = plainApi ? encryptSecret(plainApi) : r.api_key;
-        const plainWh = r.webhook_secret ? decryptSecret(r.webhook_secret) || r.webhook_secret : null;
-        const encWh = plainWh ? encryptSecret(plainWh) : null;
+        const encApi = plainApi ? (apiEncrypted ? r.api_key : encryptSecret(plainApi)) : r.api_key;
+        const whEncrypted = r.webhook_secret ? isEncryptedSecret(r.webhook_secret) : false;
+        const decWh = r.webhook_secret ? (whEncrypted ? decryptSecret(r.webhook_secret) : r.webhook_secret) : null;
+        const encWh = r.webhook_secret
+          ? whEncrypted
+            ? r.webhook_secret
+            : encryptSecret(decWh)
+          : null;
         updSecret.run(encApi, keyHash, encWh, r.session_id);
       }
     });

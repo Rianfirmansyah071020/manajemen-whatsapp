@@ -349,10 +349,13 @@ function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr,
         requestBody: jsonReq({
           type: 'object',
           properties: {
-            content: { type: 'string' },
+            text: { type: 'string' },
+            message: { type: 'string' },
+            caption: { type: 'string' },
             mediaUrl: { type: 'string' },
             mediaBase64: { type: 'string' },
             backgroundColor: { type: 'string', example: '#0f766e' },
+            font: { type: 'integer' },
           },
         }),
         responses: createdRes('Status posted'),
@@ -373,8 +376,9 @@ function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr,
           type: 'object',
           properties: {
             displayName: { type: 'string' },
-            status: { type: 'string' },
+            aboutStatus: { type: 'string' },
             pictureBase64: { type: 'string' },
+            pictureMime: { type: 'string' },
             deletePicture: { type: 'boolean' },
           },
         }),
@@ -403,23 +407,29 @@ function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr,
     },
     '/api/sessions/{sessionId}/groups': {
       get: { summary: 'Daftar grup WhatsApp tersinkron', parameters: pagedParams([sidParam, qStr('q')]), responses: okRes('Paged groups') },
-      delete: {
-        summary: 'Hapus massal grup tersinkron',
-        parameters: [sidParam],
-        requestBody: jsonReq({ type: 'object', properties: { all: { type: 'boolean' }, groupIds: { type: 'array', items: { type: 'integer' } } } }, false),
-        responses: okRes('Groups deleted'),
-      },
-    },
-    '/api/sessions/{sessionId}/groups/create': {
       post: {
         summary: 'Buat grup WhatsApp baru secara aktif',
         parameters: [sidParam],
         requestBody: jsonReq({
           type: 'object',
-          required: ['title', 'participants'],
-          properties: { title: { type: 'string' }, participants: { type: 'array', items: { type: 'string' } } },
+          required: ['title'],
+          properties: {
+            title: { type: 'string' },
+            participants: { type: 'array', items: { type: 'string' } },
+            description: { type: 'string' },
+            adminsOnlySend: { type: 'boolean' },
+            adminsOnlyEdit: { type: 'boolean' },
+            adminsOnlyAdd: { type: 'boolean' },
+            membershipApproval: { type: 'boolean' },
+          },
         }),
         responses: createdRes('Group created'),
+      },
+      delete: {
+        summary: 'Hapus massal grup tersinkron',
+        parameters: [sidParam],
+        requestBody: jsonReq({ type: 'object', properties: { all: { type: 'boolean' }, groupIds: { type: 'array', items: { type: 'integer' } } } }, false),
+        responses: okRes('Groups deleted'),
       },
     },
     '/api/sessions/{sessionId}/groups/sync': {
@@ -434,27 +444,28 @@ function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr,
       },
     },
     '/api/sessions/{sessionId}/groups/{groupId}': {
-      delete: { summary: 'Hapus satu grup tersinkron dari database lokal', parameters: [sidParam, gidParam], responses: okRes('Group deleted') },
-    },
-    '/api/sessions/{sessionId}/groups/{groupId}/detail': {
-      get: { summary: 'Detail lengkap grup aktif WhatsApp (subjek, deskripsi, link invite, daftar anggota)', parameters: [sidParam, gidParam], responses: okRes('Group detail') },
-    },
-    '/api/sessions/{sessionId}/groups/{groupId}/settings': {
       patch: {
-        summary: 'Ubah subjek, deskripsi, atau setelan admin grup WhatsApp',
+        summary: 'Ubah subjek, deskripsi, foto, atau setelan admin grup WhatsApp',
         parameters: [sidParam, gidParam],
         requestBody: jsonReq({
           type: 'object',
           properties: {
             subject: { type: 'string' },
             description: { type: 'string' },
-            messagesAdminsOnly: { type: 'boolean' },
-            infoAdminsOnly: { type: 'boolean' },
-            addMembersAdminsOnly: { type: 'boolean' },
+            adminsOnlySend: { type: 'boolean' },
+            adminsOnlyEdit: { type: 'boolean' },
+            adminsOnlyAdd: { type: 'boolean' },
+            pictureBase64: { type: 'string' },
+            pictureMime: { type: 'string' },
+            deletePicture: { type: 'boolean' },
           },
         }),
         responses: okRes('Group settings updated'),
       },
+      delete: { summary: 'Hapus satu grup tersinkron dari database lokal', parameters: [sidParam, gidParam], responses: okRes('Group deleted') },
+    },
+    '/api/sessions/{sessionId}/groups/{groupId}/detail': {
+      get: { summary: 'Detail lengkap grup aktif WhatsApp (subjek, deskripsi, link invite, daftar anggota)', parameters: [sidParam, gidParam], responses: okRes('Group detail') },
     },
     '/api/sessions/{sessionId}/groups/{groupId}/participants': {
       post: {
@@ -471,7 +482,7 @@ function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr,
         responses: okRes('Participants modified'),
       },
     },
-    '/api/sessions/{sessionId}/groups/{groupId}/revoke-invite': {
+    '/api/sessions/{sessionId}/groups/{groupId}/invite/revoke': {
       post: { summary: 'Reset tautan undangan (invite link) grup WhatsApp', parameters: [sidParam, gidParam], responses: okRes('Invite revoked') },
     },
     '/api/sessions/{sessionId}/groups/{groupId}/requests': {
@@ -538,6 +549,9 @@ function buildContactPaths({ jsonReq, okRes, createdRes, csvRes, pagedParams, qS
     },
     '/api/sessions/{sessionId}/contacts/profile': {
       get: { summary: 'Ambil profil WhatsApp & status CRM/block kontak', parameters: [sidParam, qStr('peer')], responses: okRes('Contact profile') },
+    },
+    '/api/sessions/{sessionId}/contacts/blocked': {
+      get: { summary: 'Daftar kontak yang diblokir pada akun WhatsApp sesi ini', parameters: [sidParam], responses: okRes('Blocked contacts') },
     },
     '/api/sessions/{sessionId}/contacts/block': {
       post: {
@@ -665,7 +679,7 @@ function buildMessageInboxPaths({ jsonReq, okRes, createdRes, acceptedRes, csvRe
     '/api/messages/retry-bulk': {
       post: {
         summary: 'Kirim ulang massal pesan gagal (maks. 100 logId)',
-        requestBody: jsonReq({ type: 'object', properties: { logIds: { type: 'array', items: { type: 'integer' } }, session_id: { type: 'string' } } }),
+        requestBody: jsonReq({ type: 'object', required: ['logIds'], properties: { logIds: { type: 'array', items: { type: 'integer' } }, forceQueue: { type: 'boolean' }, respectQuietHours: { type: 'boolean' } } }),
         responses: acceptedRes('Queued'),
       },
     },
@@ -869,7 +883,7 @@ function buildAutomationPaths({ jsonReq, okRes, createdRes, pagedParams, qStr, q
         summary: 'Buat aturan auto-reply (smart/contains/exact/regex, priority, active_days, quote, fallback)',
         requestBody: jsonReq({
           type: 'object',
-          required: ['session_id', 'keyword', 'reply_text'],
+          required: ['session_id', 'reply_text'],
           properties: {
             session_id: { type: 'string' },
             keyword: { type: 'string' },
@@ -979,6 +993,7 @@ function buildSystemUserPaths({ jsonReq, okRes, createdRes, csvRes, binRes, page
       },
     },
     '/api/users/{userId}': {
+      get: { summary: 'Detail pengguna beserta sesi terhubung (admin)', parameters: [idParam('userId')], responses: okRes('User detail') },
       patch: { summary: 'Ubah akun pengguna (admin)', parameters: [idParam('userId')], requestBody: jsonReq({ type: 'object', additionalProperties: true }), responses: okRes('Updated') },
       delete: { summary: 'Hapus pengguna (admin)', parameters: [idParam('userId')], responses: okRes('Deleted') },
     },
@@ -992,6 +1007,9 @@ function buildSystemUserPaths({ jsonReq, okRes, createdRes, csvRes, binRes, page
     },
     '/api/users/{userId}/unlock': {
       post: { summary: 'Buka kunci akun pengguna yang terkunci lockout (admin)', parameters: [idParam('userId')], responses: okRes('Unlocked') },
+    },
+    '/api/users/{userId}/reset-2fa': {
+      post: { summary: 'Nonaktifkan paksa 2FA pengguna dan cabut seluruh sesi perangkatnya (admin)', parameters: [idParam('userId')], responses: okRes('2FA reset') },
     },
     '/api/system/metrics': {
       get: { summary: 'Metrik server, SQLite, penggunaan disk media/auth, BullMQ/Redis & grafik harian (admin)', responses: okRes('Metrics') },
@@ -1078,7 +1096,6 @@ function buildOpenApiSpec(origin = 'http://localhost:3000') {
             groupMentions: { type: 'array', items: { type: 'string' } },
             sendSeen: { type: 'boolean' },
             sendAudioAsVoice: { type: 'boolean' },
-            ptt: { type: 'boolean' },
             sendMediaAsDocument: { type: 'boolean' },
             sendMediaAsSticker: { type: 'boolean' },
             sendMediaAsHd: { type: 'boolean' },

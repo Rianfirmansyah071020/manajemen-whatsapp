@@ -156,6 +156,11 @@ function renderUsersList() {
           <div class="flex flex-wrap gap-2">
             <button type="button" data-user-edit="${u.id}" class="app-btn app-btn-xs app-btn-secondary"><i data-lucide="pencil" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Ubah</span></button>
             ${
+              u.totp_enabled
+                ? `<button type="button" data-user-reset-2fa="${u.id}" data-user-name="${escapeHtml(u.username)}" class="app-btn app-btn-xs app-btn-secondary"><i data-lucide="shield-off" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Reset 2FA</span></button>`
+                : ''
+            }
+            ${
               isLocked
                 ? `<button type="button" data-user-unlock="${u.id}" data-user-name="${escapeHtml(u.username)}" class="app-btn app-btn-xs app-btn-amber"><i data-lucide="unlock" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Buka Kunci</span></button>`
                 : ''
@@ -475,6 +480,25 @@ export function bindSystemEvents() {
           showToast(err.message, 'error');
         }
       });
+      return;
+    }
+    const reset2faBtn = e.target.closest('button[data-user-reset-2fa]');
+    if (reset2faBtn) {
+      const uid = reset2faBtn.dataset.userReset2fa;
+      const uname = reset2faBtn.dataset.userName;
+      openConfirmModal(
+        'Reset Autentikasi 2FA',
+        `Nonaktifkan 2FA (TOTP) akun "${uname}"? Pengguna harus mengaktifkan ulang jika diperlukan.`,
+        async () => {
+          try {
+            await apiFetch(`/api/users/${encodeURIComponent(uid)}/reset-2fa`, { method: 'POST' });
+            showToast(`2FA akun ${uname} di-reset`, 'success');
+            await loadUsersForAdmin(state.usersPagination.page);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        }
+      );
       return;
     }
     const delBtn = e.target.closest('button[data-user-delete]');

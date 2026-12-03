@@ -445,7 +445,20 @@ function updateSessionMeta(sessionId, fields = {}) {
       } else if (key === 'auto_reject_calls' || key === 'warmup_enabled') {
         params[key] = parseStrictBoolean(fields[key], false) === true ? 1 : 0;
       } else if (key === 'warmup_start_date') {
-        params[key] = normalizeWarmupStartDate(fields[key], false);
+        const normalizedStart = normalizeWarmupStartDate(fields[key], false);
+        if (normalizedStart) {
+          params[key] = normalizedStart;
+        } else {
+          // Only allow clearing warmup_start_date when warmup isn't active/being enabled.
+          const curWarm = db
+            .prepare('SELECT warmup_enabled, warmup_start_date FROM sessions WHERE session_id = ?')
+            .get(sessionId);
+          const nextWarmEnabled =
+            fields.warmup_enabled !== undefined
+              ? parseStrictBoolean(fields.warmup_enabled, false) === true
+              : Boolean(curWarm?.warmup_enabled);
+          params[key] = nextWarmEnabled ? curWarm?.warmup_start_date || getWibTodayDateStr() : null;
+        }
       } else if (key === 'webhook_events') {
         params[key] = serializeWebhookEvents(fields[key]);
       } else if (key === 'api_key') {
@@ -465,10 +478,10 @@ function updateSessionMeta(sessionId, fields = {}) {
   }
   if (
     parseStrictBoolean(fields.warmup_enabled, false) === true &&
-    fields.warmup_start_date === undefined
+    (fields.warmup_start_date === undefined || fields.warmup_start_date === null || fields.warmup_start_date === '')
   ) {
     const cur = db.prepare('SELECT warmup_start_date FROM sessions WHERE session_id = ?').get(sessionId);
-    if (!cur?.warmup_start_date) {
+    if (!cur?.warmup_start_date && params.warmup_start_date === undefined) {
       sets.push('warmup_start_date = @auto_warmup_start');
       params.auto_warmup_start = getWibTodayDateStr();
     }
@@ -504,9 +517,18 @@ function touchSessionActivity(sessionId) {
 
 function deleteSessionById(sessionId) {
   const db = getDb();
-  const result = db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
+  const escapedSid = escapeLikePattern(sessionId);
+  const tx = db.transaction(() => {
+    const result = db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
+    db.prepare(
+      "DELETE FROM auto_reply_cooldowns WHERE cooldown_key LIKE ? ESCAPE '\\' OR cooldown_key LIKE ? ESCAPE '\\'"
+    ).run(`${escapedSid}:%`, `call:${escapedSid}:%`);
+    return result.changes > 0;
+  });
+  const deleted = tx();
   invalidateGatewaySummaryStatsCache();
-  return result.changes > 0;
+  invalidateMessageTokenCache(sessionId);
+  return deleted;
 }
 
 
@@ -674,6 +696,7 @@ function deleteSessionGroupsBulk(sessionId, { all = false, groupIds = [], groupJ
 
 
 module.exports = {
+  hydrateSessionRow,
   setSessionManualPaused,
   createSession,
   getSessionById,

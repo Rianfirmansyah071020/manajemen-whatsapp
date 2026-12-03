@@ -242,8 +242,15 @@ function updateUser(id, fields = {}) {
 
 function deleteUser(id) {
   const db = getDb();
-  const res = db.prepare('DELETE FROM users WHERE id = ?').run(Number(id));
-  return res.changes > 0;
+  const uid = Number(id);
+  const tx = db.transaction(() => {
+    const res = db.prepare('DELETE FROM users WHERE id = ?').run(uid);
+    if (res.changes > 0) {
+      db.prepare('DELETE FROM inbox_read_state WHERE actor_key = ?').run(`user:${uid}`);
+    }
+    return res.changes > 0;
+  });
+  return tx();
 }
 
 
@@ -269,9 +276,18 @@ function touchUserLogin(id) {
 
 function recordFailedLogin(userId, { maxAttempts = 5, lockMinutes = 15 } = {}) {
   const db = getDb();
-  const row = db.prepare('SELECT id, failed_login_count FROM users WHERE id = ?').get(Number(userId));
+  const row = db
+    .prepare('SELECT id, failed_login_count, locked_until FROM users WHERE id = ?')
+    .get(Number(userId));
   if (!row) return null;
-  const nextCount = Number(row.failed_login_count || 0) + 1;
+  let baseCount = Number(row.failed_login_count || 0);
+  if (row.locked_until) {
+    const prevLockMs = Date.parse(`${String(row.locked_until).replace(' ', 'T')}Z`);
+    if (Number.isFinite(prevLockMs) && prevLockMs <= Date.now()) {
+      baseCount = 0;
+    }
+  }
+  const nextCount = baseCount + 1;
   let lockedUntil = null;
   if (nextCount >= Math.max(3, Number(maxAttempts) || 5)) {
     lockedUntil = new Date(Date.now() + Math.max(1, Number(lockMinutes) || 15) * 60_000)
@@ -536,6 +552,7 @@ function getSessionsForUser(userId, filters = {}) {
     params.status = filters.status;
   }
 
+  const { hydrateSessionRow } = require('./sessions');
   return db
     .prepare(
       `SELECT s.*, us.permission AS my_permission
@@ -544,7 +561,8 @@ function getSessionsForUser(userId, filters = {}) {
        WHERE ${clauses.join(' AND ')}
        ORDER BY s.created_at DESC, s.rowid DESC`
     )
-    .all(params);
+    .all(params)
+    .map(hydrateSessionRow);
 }
 
 

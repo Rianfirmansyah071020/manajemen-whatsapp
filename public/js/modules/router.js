@@ -495,6 +495,22 @@ export function getDashboardHashState() {
   }
 }
 
+export function applyDashboardHashState() {
+  const hashState = state.currentRoute === '/dashboard' ? getDashboardHashState() : { view: '', sub: '' };
+  if (hashState.sub) {
+    if (hashState.view === 'riwayat' && ['main', 'inbox'].includes(hashState.sub)) {
+      state.activeRiwayatSubtab = hashState.sub;
+    } else if (hashState.view === 'kontak' && ['contacts', 'groups'].includes(hashState.sub)) {
+      state.activeKontakSubtab = hashState.sub;
+    } else if (hashState.view === 'otomasi' && ['templates', 'autoreply', 'tokens'].includes(hashState.sub)) {
+      state.activeOtomasiSubtab = hashState.sub;
+    } else if (hashState.view === 'sistem' && ['users', 'settings', 'metrics'].includes(hashState.sub)) {
+      state.activeSistemSubtab = hashState.sub;
+    }
+  }
+  return hashState;
+}
+
 export function syncDashboardHash(viewId = state.activeView, subtab = '') {
   if (!state.authType || state.currentRoute !== '/dashboard') return;
   try {

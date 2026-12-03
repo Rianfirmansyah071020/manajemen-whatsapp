@@ -69,6 +69,7 @@ class SessionManager {
     this.numberIdCache = new Map();
     this.lidPhoneCache = new Map();
     this.gatewaySentWaIds = new Map();
+    this.apiEditedWaIds = new Map();
     this.inFlightInboundWaIds = new Set();
     this.activeOutboundSends = new Map();
     this.shuttingDown = false;
@@ -214,8 +215,10 @@ class SessionManager {
         throw err;
       }
       const buffer = await fs.promises.readFile(resolvedPath);
+      const inferredMime =
+        spec.mimetype || mediaStore.inferMimeFromFilename(spec.filename || resolvedPath) || 'application/octet-stream';
       return new MessageMedia(
-        spec.mimetype || 'application/octet-stream',
+        inferredMime,
         buffer.toString('base64'),
         spec.filename || path.basename(resolvedPath)
       );
@@ -393,8 +396,16 @@ class SessionManager {
           client.getContactById(raw),
           new Promise((resolve) => setTimeout(() => resolve(null), 2500)),
         ]);
-        const pn = normalizePhoneDigits(contact?.number || contact?.phoneNumber || '');
-        if (pn.length >= 8 && pn.length <= 16) {
+        const rawCandidate =
+          contact?.phoneNumber?.user ||
+          (typeof contact?.phoneNumber === 'string' ? contact.phoneNumber : '') ||
+          contact?.number ||
+          '';
+        const pn = normalizePhoneDigits(rawCandidate);
+        const rawLidUser = normalizePhoneDigits(raw.split('@')[0]);
+        const looksLikeFakeLidNumber =
+          Boolean(pn && rawLidUser && pn === rawLidUser && !contact?.phoneNumber?.user);
+        if (!looksLikeFakeLidNumber && pn.length >= 8 && pn.length <= 16) {
           if (this.lidPhoneCache.size >= 2000) this.lidPhoneCache.clear();
           this.lidPhoneCache.set(raw, { phone: pn, expiresAt: Date.now() + 30 * 60 * 1000 });
           return pn;
@@ -750,6 +761,7 @@ class SessionManager {
           this._handleInboundAutomation(sessionId, msg.from, msg.body || '', {
             resolvedPhone,
             isGroup,
+            senderJid: msg.author || null,
             quotedMessageId: waMessageId,
             hasText: Boolean(msg.body && String(msg.body).trim()),
             notifyName: msg._data?.notifyName || null,
@@ -842,7 +854,9 @@ class SessionManager {
       if (!this._isCurrentGeneration(sessionId, gen) || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
         return;
       }
-      const targetWaId = reaction?.msgId?._serialized || reaction?.msgId;
+      const rawMsgId = reaction?.msgId;
+      const targetWaId =
+        rawMsgId?._serialized || rawMsgId?.$1 || (typeof rawMsgId === 'string' ? rawMsgId : null);
       if (!targetWaId) return;
       const reactorJid = reaction?.senderId || reaction?.id?.participant || '';
       const emoji = reaction?.reaction || '';
@@ -867,7 +881,12 @@ class SessionManager {
       if (!this._isCurrentGeneration(sessionId, gen) || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
         return;
       }
-      const waMessageId = revokedMsg?.id?._serialized || _after?.id?._serialized || null;
+      const waMessageId =
+        revokedMsg?.id?._serialized ||
+        _after?.id?._serialized ||
+        _after?.protocolMessageKey?._serialized ||
+        _after?.protocolMessageKey?.$1 ||
+        null;
       if (!waMessageId) return;
       const updated = typeof db.markMessageLogRevoked === 'function' ? db.markMessageLogRevoked(waMessageId, sessionId) : null;
       if (updated) {
@@ -913,6 +932,16 @@ class SessionManager {
       if (updated) {
         this._emit('message:status', updated);
       }
+      const nowMs = Date.now();
+      for (const [k, exp] of this.apiEditedWaIds.entries()) {
+        if (exp <= nowMs) this.apiEditedWaIds.delete(k);
+      }
+      const apiEditKey = `${sessionId}:${waMessageId}`;
+      const skipWebhook = (this.apiEditedWaIds.get(apiEditKey) || 0) > nowMs;
+      if (skipWebhook) {
+        this.apiEditedWaIds.delete(apiEditKey);
+        return;
+      }
       const session = db.getSessionById(sessionId);
       if (session) {
         WebhookService.dispatch(session, 'message.edited', {
@@ -928,7 +957,10 @@ class SessionManager {
         return;
       }
       const parentMessageId =
-        vote?.parentMessage?.id?._serialized || vote?.parentMsgKey?._serialized || null;
+        vote?.parentMessage?.id?._serialized ||
+        vote?.parentMsgKey?._serialized ||
+        vote?.parentMsgKey?.$1 ||
+        null;
       const voterJid = vote?.voter || null;
       const selectedOptions = Array.isArray(vote?.selectedOptions) ? vote.selectedOptions : [];
       const interactedAtTs = vote?.interactedAtTs ?? vote?.interractedAtTs ?? null;
@@ -991,7 +1023,18 @@ class SessionManager {
       }
 
       const reasonStr = String(reason || 'UNKNOWN');
-      const isLogout = reasonStr.toUpperCase() === 'LOGOUT';
+      const upperReason = reasonStr.toUpperCase();
+      const isLogout = upperReason === 'LOGOUT' || upperReason === 'UNPAIRED' || upperReason === 'UNPAIRED_IDLE';
+      const terminalDisconnects = new Set([
+        'LOGOUT',
+        'UNPAIRED',
+        'UNPAIRED_IDLE',
+        'TOS_BLOCK',
+        'SMB_TOS_BLOCK',
+        'CONFLICT',
+        'DEPRECATED_VERSION',
+      ]);
+      const isTerminal = terminalDisconnects.has(upperReason);
       const nextStatus = isLogout ? 'logged_out' : 'disconnected';
 
       QueueService.pauseSessionQueue(sessionId, { auto: true }).catch(() => {});
@@ -1008,7 +1051,7 @@ class SessionManager {
       WebhookService.dispatch(session, 'session.disconnected', { reason: reasonStr }).catch(
         () => {}
       );
-      if (isLogout) {
+      if (isLogout || isTerminal) {
         WebhookService.dispatchAdminAlert('admin.session_logged_out', {
           severity: 'warning',
           session_id: sessionId,
@@ -1016,7 +1059,7 @@ class SessionManager {
         }).catch(() => {});
       }
 
-      if (!isLogout && (state.reconnectAttempts || 0) < maxReconnectRetries) {
+      if (!isTerminal && (state.reconnectAttempts || 0) < maxReconnectRetries) {
         this._scheduleReconnect(sessionId, gen, maxReconnectRetries);
       }
     });
@@ -1116,7 +1159,7 @@ class SessionManager {
         const replyLogPayload = {
           session_id: sessionId,
           direction: 'outbound',
-          target_number: !isLid && resolvedPhone ? resolvedPhone : fromJid,
+          target_number: storedTarget,
           message_type: 'text',
           content: replyText,
           status: 'queued',
@@ -1168,6 +1211,7 @@ class SessionManager {
     {
       resolvedPhone = null,
       isGroup = false,
+      senderJid = null,
       quotedMessageId = null,
       hasText = true,
       notifyName = null,
@@ -1222,6 +1266,7 @@ class SessionManager {
     return this._handleAutoReply(sessionId, fromJid, text, {
       resolvedPhone: phone,
       isGroup,
+      senderJid,
       quotedMessageId,
       hasText,
       notifyName,
@@ -1283,6 +1328,7 @@ class SessionManager {
     {
       resolvedPhone = null,
       isGroup = false,
+      senderJid = null,
       quotedMessageId = null,
       hasText = true,
       notifyName = null,
@@ -1295,7 +1341,7 @@ class SessionManager {
 
     const isLid = String(fromJid || '').endsWith('@lid');
     const phone = resolvedPhone || (!isGroup && !isLid ? normalizePhoneDigits(String(fromJid || '').split('@')[0]) : '');
-    const cooldownIdentity = phone || fromJid;
+    const cooldownIdentity = isGroup ? senderJid || phone || fromJid : phone || fromJid;
     const nowMs = Date.now();
 
     const normalRules = rules.filter((r) => !r.is_fallback);
@@ -1745,6 +1791,15 @@ class SessionManager {
     for (const k of Array.from(this.autoReplyCooldowns.keys())) {
       if (k.startsWith(`${sessionId}:`)) this.autoReplyCooldowns.delete(k);
     }
+    for (const k of Array.from(this.callReplyCooldowns.keys())) {
+      if (k.startsWith(`call:${sessionId}:`)) this.callReplyCooldowns.delete(k);
+    }
+    for (const k of Array.from(this.inFlightInboundWaIds.values())) {
+      if (String(k).startsWith(`${sessionId}:`)) this.inFlightInboundWaIds.delete(k);
+    }
+    for (const k of Array.from(this.apiEditedWaIds.keys())) {
+      if (k.startsWith(`${sessionId}:`)) this.apiEditedWaIds.delete(k);
+    }
     if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) {
       return false;
     }
@@ -2123,7 +2178,7 @@ class SessionManager {
     }
     await msg.delete(Boolean(everyone));
     if (typeof db.markMessageLogRevoked === 'function') {
-      const updated = db.markMessageLogRevoked(waMessageId);
+      const updated = db.markMessageLogRevoked(waMessageId, sessionId);
       if (updated) this._emit('message:status', updated);
     }
     return { waMessageId, revokedForEveryone: Boolean(everyone) };
@@ -2240,6 +2295,7 @@ class SessionManager {
       digits && typeof db.isGlobalBlocklisted === 'function' ? db.isGlobalBlocklisted(digits) : false;
 
     let avatarUrl = null;
+    let avatarDataUrl = null;
     let isWaBlocked = false;
     let waName = null;
     let waAbout = null;
@@ -2263,6 +2319,21 @@ class SessionManager {
     if (client && state.status === 'connected' && jid) {
       if (typeof client.getProfilePicUrl === 'function') {
         avatarUrl = (await raceNull(client.getProfilePicUrl(jid), 4000)) || null;
+        if (avatarUrl && /^https?:\/\//i.test(avatarUrl)) {
+          try {
+            const fetchedAvatar = await WebhookService._fetchBufferWithSsrfGuard(avatarUrl, {
+              maxBytes: 512 * 1024,
+              timeoutMs: 3500,
+              maxRedirects: 2,
+            });
+            const mime = String(fetchedAvatar?.mimetype || 'image/jpeg').split(';')[0].trim();
+            if (mime.startsWith('image/') && fetchedAvatar?.buffer?.length > 0) {
+              avatarDataUrl = `data:${mime};base64,${fetchedAvatar.buffer.toString('base64')}`;
+            }
+          } catch {
+            avatarDataUrl = null;
+          }
+        }
       }
       if (!isGroup && typeof client.getContactById === 'function') {
         const contactObj = await raceNull(client.getContactById(jid), 4000);
@@ -2285,6 +2356,7 @@ class SessionManager {
       isGloballyBlocked,
       isWaBlocked,
       avatarUrl,
+      avatarDataUrl,
       waName,
       waAbout,
     };
@@ -2359,6 +2431,7 @@ class SessionManager {
         ? db.markMessageLogEdited(waMessageId, cleanText, sessionId)
         : null;
     if (updated) this._emit('message:status', updated);
+    this.apiEditedWaIds.set(`${sessionId}:${waMessageId}`, Date.now() + 15_000);
     const session = db.getSessionById(sessionId);
     if (session) {
       WebhookService.dispatch(session, 'message.edited', {
@@ -2384,7 +2457,17 @@ class SessionManager {
       throw new Error('Pesan WhatsApp tidak ditemukan di cache sesi');
     }
     const { chatId } = await this._resolveRecipientChatId(sessionId, client, targetNumber);
-    await msg.forward(chatId);
+    this.activeOutboundSends.set(sessionId, (this.activeOutboundSends.get(sessionId) || 0) + 1);
+    let forwarded = null;
+    try {
+      forwarded = await msg.forward(chatId);
+    } finally {
+      const rem = (this.activeOutboundSends.get(sessionId) || 1) - 1;
+      if (rem <= 0) this.activeOutboundSends.delete(sessionId);
+      else this.activeOutboundSends.set(sessionId, rem);
+    }
+    const forwardedWaId = forwarded?.id?._serialized || null;
+    if (forwardedWaId) this._trackGatewaySentWaId(forwardedWaId);
     const preview = this._formatInboundPreview(msg) || '[Pesan Diteruskan]';
     const createdLog = db.createMessageLog({
       session_id: sessionId,
@@ -2393,12 +2476,17 @@ class SessionManager {
       message_type: msg.type || 'text',
       content: preview,
       status: 'sent',
+      wa_message_id: forwardedWaId,
       triggered_by: 'forward',
     });
     const updatedSession = db.incrementMessagesSent(sessionId);
-    if (updatedSession) this._emitSessionUpdated(updatedSession);
+    if (updatedSession) {
+      const { api_key: _ak, webhook_secret: _ws, ...safeSession } = updatedSession;
+      safeSession.webhook_secret_configured = Boolean(updatedSession.webhook_secret);
+      this._emit('session:updated', safeSession);
+    }
     this._emit('message:status', createdLog);
-    return { waMessageId, forwardedTo: chatId, log: createdLog };
+    return { waMessageId, forwardedWaId, forwardedTo: chatId, log: createdLog };
   }
 
   async requestPairingCode(sessionId, phoneNumber) {
@@ -2728,12 +2816,13 @@ class SessionManager {
         participantCount: participants.length,
       },
     ]);
+    const createdDt = chat.createdAt ? new Date(chat.createdAt) : null;
     return {
       id: chat.id?._serialized || groupId,
       name: chat.name || 'Grup WhatsApp',
       description: chat.description || chat.groupMetadata?.desc || '',
       owner: chat.owner?._serialized || chat.groupMetadata?.owner?._serialized || null,
-      createdAt: chat.createdAt ? new Date(chat.createdAt).toISOString() : null,
+      createdAt: createdDt && !Number.isNaN(createdDt.getTime()) ? createdDt.toISOString() : null,
       participantCount: participants.length,
       participants,
       settings: {
@@ -2773,7 +2862,15 @@ class SessionManager {
       results.pictureDeleted = await chat.deletePicture();
     } else if (pictureBase64 && typeof chat.setPicture === 'function') {
       const cleanB64 = String(pictureBase64).replace(/^data:[^;]+;base64,/, '').trim();
-      const media = new MessageMedia(pictureMime || 'image/jpeg', cleanB64, 'group-avatar.jpg');
+      const targetMime = mediaStore.sanitizeMimeType(pictureMime || 'image/jpeg') || 'image/jpeg';
+      if (!targetMime.startsWith('image/')) {
+        throw new Error('Foto grup harus berupa gambar (JPEG/PNG/WEBP)');
+      }
+      const picBuf = Buffer.from(cleanB64, 'base64');
+      if (mediaStore.verifyMagicBytes && !mediaStore.verifyMagicBytes(picBuf, targetMime).ok) {
+        throw new Error('Format isi gambar foto grup tidak valid');
+      }
+      const media = new MessageMedia(targetMime, cleanB64, 'group-avatar.jpg');
       results.pictureUpdated = await chat.setPicture(media);
     }
 
@@ -2879,9 +2976,10 @@ class SessionManager {
     const mediaSpecs = this._collectMediaSpecs(payload);
     const options = {};
     if (payload.backgroundColor || payload.font !== undefined) {
+      const parsedFont = payload.font !== undefined && Number.isFinite(Number(payload.font)) ? Number(payload.font) : undefined;
       options.extra = {
         ...(payload.backgroundColor ? { backgroundColor: String(payload.backgroundColor).trim() } : {}),
-        ...(payload.font !== undefined && Number.isFinite(Number(payload.font)) ? { font: Number(payload.font) } : {}),
+        ...(parsedFont !== undefined ? { fontStyle: parsedFont, font: parsedFont } : {}),
       };
     }
 
@@ -2959,7 +3057,15 @@ class SessionManager {
       result.pictureDeleted = await client.deleteProfilePicture();
     } else if (pictureBase64 && typeof client.setProfilePicture === 'function') {
       const cleanB64 = String(pictureBase64).replace(/^data:[^;]+;base64,/, '').trim();
-      const media = new MessageMedia(pictureMime || 'image/jpeg', cleanB64, 'profile.jpg');
+      const targetMime = mediaStore.sanitizeMimeType(pictureMime || 'image/jpeg') || 'image/jpeg';
+      if (!targetMime.startsWith('image/')) {
+        throw new Error('Foto profil harus berupa gambar (JPEG/PNG/WEBP)');
+      }
+      const picBuf = Buffer.from(cleanB64, 'base64');
+      if (mediaStore.verifyMagicBytes && !mediaStore.verifyMagicBytes(picBuf, targetMime).ok) {
+        throw new Error('Format isi gambar foto profil tidak valid');
+      }
+      const media = new MessageMedia(targetMime, cleanB64, 'profile.jpg');
       result.pictureUpdated = await client.setProfilePicture(media);
     }
     this._emitLog(sessionId, 'info', 'Profil akun WhatsApp diperbarui');
@@ -3005,6 +3111,12 @@ class SessionManager {
     }
     this.reconnectTimers.clear();
     this.numberIdCache.clear();
+    this.lidPhoneCache.clear();
+    this.callReplyCooldowns.clear();
+    this.autoReplyCooldowns.clear();
+    this.gatewaySentWaIds.clear();
+    this.apiEditedWaIds.clear();
+    this.inFlightInboundWaIds.clear();
 
     const activeIds = Array.from(this.clients.keys());
     const concurrency = 6;

@@ -491,13 +491,26 @@ export function updateSocketBadge(connected, labelText) {
   const badge = byId('socketStatusBadge');
   const textEl = byId('socketStatusText');
   const dotEl = byId('socketStatusDot');
-  if (!badge || !textEl) return;
+  const resolvedLabel = labelText || (connected ? 'Socket Aktif' : 'Socket Terputus');
 
-  const visibleCls = state.authType ? 'hidden sm:inline-flex' : 'hidden';
-  const toneCls = connected ? 'app-badge-emerald' : state.authType ? 'app-badge-danger' : 'app-badge-neutral';
-  badge.className = `${visibleCls} app-badge ${toneCls} shrink-0`;
-  if (dotEl) dotEl.classList.toggle('animate-pulse', Boolean(connected));
-  textEl.textContent = labelText || (connected ? 'Socket Aktif' : 'Socket Terputus');
+  if (badge && textEl) {
+    const visibleCls = state.authType ? 'hidden sm:inline-flex' : 'hidden';
+    const toneCls = connected ? 'app-badge-emerald' : state.authType ? 'app-badge-danger' : 'app-badge-neutral';
+    badge.className = `${visibleCls} app-badge ${toneCls} shrink-0`;
+    if (dotEl) dotEl.classList.toggle('animate-pulse', Boolean(connected));
+    textEl.textContent = resolvedLabel;
+  }
+
+  const mobBadge = byId('mobileSocketStatusBadge');
+  const mobText = byId('mobileSocketStatusText');
+  const mobDot = byId('mobileSocketStatusDot');
+  if (mobBadge && mobText) {
+    const mobVisibleCls = state.authType ? 'inline-flex' : 'hidden';
+    const mobToneCls = connected ? 'app-badge-emerald' : state.authType ? 'app-badge-danger' : 'app-badge-neutral';
+    mobBadge.className = `${mobVisibleCls} app-badge ${mobToneCls} w-full justify-center`;
+    if (mobDot) mobDot.classList.toggle('animate-pulse', Boolean(connected));
+    mobText.textContent = resolvedLabel;
+  }
 }
 
 export function applyMediaModeUi(modeEl, urlWrapEl, fileWrapEl) {

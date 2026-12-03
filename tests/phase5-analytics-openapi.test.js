@@ -158,7 +158,9 @@ test('Phase 5: Operational Analytics API (RBAC, Funnel, Top Auto-Reply, WIB Heat
     assert.equal(spec.openapi, '3.0.3');
     for (const p of [
       '/api/sessions/{sessionId}/stop',
-      '/api/sessions/{sessionId}/groups/create',
+      '/api/sessions/{sessionId}/groups',
+      '/api/sessions/{sessionId}/groups/{groupId}/invite/revoke',
+      '/api/sessions/{sessionId}/contacts/blocked',
       '/api/sessions/{sessionId}/status',
       '/api/sessions/{sessionId}/wa-profile',
       '/api/sessions/{sessionId}/contacts/profile',

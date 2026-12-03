@@ -185,6 +185,10 @@
         </button>
       </div>
       <nav id="mobileNavList" aria-label="Menu halaman mobile" class="space-y-1 flex-1"></nav>
+      <span id="mobileSocketStatusBadge" class="hidden app-badge app-badge-neutral w-full justify-center">
+        <span id="mobileSocketStatusDot" class="app-live-dot" aria-hidden="true"></span>
+        <span id="mobileSocketStatusText">Belum Masuk</span>
+      </span>
       <div id="mobileDrawerAccountBox" class="hidden pt-3 border-t border-[var(--border-subtle)] space-y-2 text-xs"></div>
     </div>
   </div>
@@ -1514,11 +1518,14 @@
 
                   <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end pt-1">
                     <div>
-                      <label for="bulkMediaMode" class="app-label">Lampiran Media</label>
+                      <label for="bulkMediaMode" class="app-label">Jenis Konten / Lampiran</label>
                       <select id="bulkMediaMode" class="app-input text-xs">
-                        <option value="none">Tanpa Lampiran</option>
+                        <option value="none">Teks Saja (Tanpa Lampiran)</option>
                         <option value="url">Gunakan URL Media</option>
                         <option value="file">Upload File (Maks 12MB)</option>
+                        <option value="location">Kirim Lokasi (Peta GPS)</option>
+                        <option value="poll">Kirim Polling Interaktif</option>
+                        <option value="event">Kirim Acara WhatsApp</option>
                       </select>
                     </div>
                     <div id="bulkMediaUrlWrap" class="hidden sm:col-span-2">
@@ -1529,6 +1536,70 @@
                       <label for="bulkMediaFile" class="app-label">Pilih File Lokal (bisa multi-file, maks. 10 file)</label>
                       <input id="bulkMediaFile" type="file" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv" class="app-input py-2 text-xs" />
                       <div id="bulkMediaPreview" class="hidden"></div>
+                    </div>
+                  </div>
+                  <div id="bulkLocationBox" class="hidden app-subcard p-3 space-y-2.5 text-xs">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label for="bulkLocLat" class="app-label">Latitude</label>
+                        <input id="bulkLocLat" type="number" step="any" placeholder="-0.6258" class="app-input font-mono text-xs" />
+                      </div>
+                      <div>
+                        <label for="bulkLocLng" class="app-label">Longitude</label>
+                        <input id="bulkLocLng" type="number" step="any" placeholder="100.1204" class="app-input font-mono text-xs" />
+                      </div>
+                    </div>
+                    <div>
+                      <label for="bulkLocName" class="app-label">Nama / Alamat Lokasi (opsional)</label>
+                      <input id="bulkLocName" type="text" placeholder="RSUD Pariaman - Gedung IGD" class="app-input text-xs" />
+                    </div>
+                  </div>
+                  <div id="bulkPollBox" class="hidden app-subcard p-3 space-y-2.5 text-xs">
+                    <div>
+                      <label for="bulkPollTitle" class="app-label">Pertanyaan Poll</label>
+                      <input id="bulkPollTitle" type="text" placeholder="Pilih jadwal pelayanan yang diharapkan:" class="app-input text-xs" />
+                    </div>
+                    <div>
+                      <label for="bulkPollOptions" class="app-label">Opsi Jawaban (1 per baris, min. 2 opsi)</label>
+                      <textarea id="bulkPollOptions" rows="3" placeholder="Pagi (08:00 WIB)&#10;Siang (13:00 WIB)" class="app-textarea text-xs"></textarea>
+                    </div>
+                    <label class="min-h-[36px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
+                      <input id="bulkPollMultiCheck" type="checkbox" class="app-checkbox" />
+                      <span>Izinkan pemilih mencentang lebih dari satu opsi</span>
+                    </label>
+                  </div>
+                  <div id="bulkEventBox" class="hidden app-subcard p-3 space-y-2.5 text-xs">
+                    <div>
+                      <label for="bulkEventName" class="app-label">Nama Acara WhatsApp</label>
+                      <input id="bulkEventName" type="text" placeholder="Sosialisasi Layanan Poli" class="app-input text-xs" />
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label for="bulkEventStart" class="app-label">Waktu Mulai (WIB)</label>
+                        <input id="bulkEventStart" type="datetime-local" class="app-input font-mono text-xs" />
+                      </div>
+                      <div>
+                        <label for="bulkEventEnd" class="app-label">Waktu Selesai (opsional)</label>
+                        <input id="bulkEventEnd" type="datetime-local" class="app-input font-mono text-xs" />
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label for="bulkEventLocation" class="app-label">Lokasi / Ruang</label>
+                        <input id="bulkEventLocation" type="text" placeholder="Aula Lt. 2" class="app-input text-xs" />
+                      </div>
+                      <div>
+                        <label for="bulkEventCallType" class="app-label">Tautan Panggilan WA</label>
+                        <select id="bulkEventCallType" class="app-input text-xs">
+                          <option value="none">Tanpa Panggilan</option>
+                          <option value="video">Video Call WA</option>
+                          <option value="voice">Voice Call WA</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label for="bulkEventDesc" class="app-label">Deskripsi Acara (opsional)</label>
+                      <input id="bulkEventDesc" type="text" placeholder="Agenda dan catatan singkat" class="app-input text-xs" />
                     </div>
                   </div>
                   <details id="bulkAdvancedDetails" class="app-subcard px-3.5 py-2.5 text-xs group">
@@ -1574,6 +1645,10 @@
                         <label class="min-h-[36px] inline-flex items-center gap-1.5 text-xs app-text-secondary cursor-pointer">
                           <input id="bulkViewOnceCheck" type="checkbox" class="app-checkbox" />
                           <span>ViewOnce</span>
+                        </label>
+                        <label class="min-h-[36px] inline-flex items-center gap-1.5 text-xs app-text-secondary cursor-pointer">
+                          <input id="bulkVideoAsGifCheck" type="checkbox" class="app-checkbox" />
+                          <span>Video sebagai GIF</span>
                         </label>
                       </div>
                       <div class="max-w-xs">
@@ -1826,6 +1901,13 @@
                       <label for="schedMediaFile" class="app-label">Pilih File Lokal (maks. 12MB)</label>
                       <input id="schedMediaFile" type="file" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv" class="app-input py-2 text-xs" />
                       <div id="schedMediaPreview" class="hidden"></div>
+                    </div>
+                    <div class="md:col-span-3 space-y-1">
+                      <p id="schedMediaKeepNote" class="hidden text-[11px] font-mono app-text-secondary"></p>
+                      <label id="schedClearMediaWrap" class="hidden min-h-[36px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
+                        <input id="schedClearMediaCheck" type="checkbox" class="app-checkbox" />
+                        <span>Hapus lampiran file tersimpan saat simpan</span>
+                      </label>
                     </div>
                     <div class="md:col-start-3 flex justify-end">
                       <button type="submit" id="btnSchedSubmit" class="app-btn app-btn-primary text-xs shrink-0">Jadwalkan Pesan</button>
@@ -2477,6 +2559,11 @@
                       <div id="arMediaPreview" class="hidden"></div>
                     </div>
                   </div>
+                  <p id="arMediaKeepNote" class="hidden text-[11px] font-mono app-text-secondary"></p>
+                  <label id="arClearMediaWrap" class="hidden min-h-[36px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
+                    <input id="arClearMediaCheck" type="checkbox" class="app-checkbox" />
+                    <span>Hapus lampiran media tersimpan</span>
+                  </label>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div>
@@ -2554,16 +2641,30 @@
                   </select>
                 </div>
               </div>
-              <form id="arSimulatorForm" class="app-subcard p-3 space-y-2" novalidate>
+              <form id="arSimulatorForm" class="app-subcard p-3 space-y-2.5" novalidate>
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="text-xs font-semibold app-text-primary inline-flex items-center gap-1.5">
                     <i data-lucide="sparkles" class="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
                     <span>Uji Konteks &amp; Simulasi Balasan</span>
                   </span>
-                  <label class="inline-flex items-center gap-1.5 text-[11px] app-text-secondary cursor-pointer">
-                    <input id="arTestIncludeDraftCheck" type="checkbox" checked class="app-checkbox" />
-                    <span>Ikutkan draft form di kiri</span>
-                  </label>
+                  <div class="flex flex-wrap items-center gap-3">
+                    <label class="inline-flex items-center gap-1.5 text-[11px] app-text-secondary cursor-pointer">
+                      <input id="arTestIncludeDraftCheck" type="checkbox" checked class="app-checkbox" />
+                      <span>Ikutkan draft form di kiri</span>
+                    </label>
+                    <label class="inline-flex items-center gap-1.5 text-[11px] app-text-secondary cursor-pointer">
+                      <input id="arTestOnlyDraftCheck" type="checkbox" class="app-checkbox" />
+                      <span>Hanya uji draft</span>
+                    </label>
+                    <label class="inline-flex items-center gap-1.5 text-[11px] app-text-secondary cursor-pointer">
+                      <input id="arTestIsGroupCheck" type="checkbox" class="app-checkbox" />
+                      <span>Simulasi chat grup</span>
+                    </label>
+                  </div>
+                </div>
+                <div>
+                  <label for="arTestContextInput" class="app-label">Konteks Chat Sebelumnya (opsional, 1 pesan per baris)</label>
+                  <textarea id="arTestContextInput" rows="2" placeholder="Misal baris 1: mau tanya jadwal poli&#10;Baris berikutnya dibaca sebagai riwayat percakapan sebelumnya" class="app-textarea text-xs"></textarea>
                 </div>
                 <div class="flex flex-col sm:flex-row gap-2">
                   <label for="arTestInput" class="sr-only">Contoh pesan masuk untuk diuji</label>
@@ -2573,7 +2674,7 @@
                     <span>Uji Pesan</span>
                   </button>
                 </div>
-                <div id="arTestResultBox" class="hidden text-xs rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1"></div>
+                <div id="arTestResultBox" class="hidden text-xs rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1.5"></div>
               </form>
               <div id="autoRepliesListContainer" class="space-y-2.5"></div>
               <div id="autoRepliesPaginationBar"></div>
@@ -3478,11 +3579,25 @@
           <input id="createGroupDesc" type="text" placeholder="Grup komunikasi internal layanan" class="app-input text-xs" />
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <label class="inline-flex items-center gap-1.5 cursor-pointer">
-            <input id="createGroupAdminsSendCheck" type="checkbox" class="app-checkbox" />
-            <span>Hanya Admin yang dapat mengirim pesan</span>
-          </label>
-          <button type="submit" id="btnCreateGroupSubmit" class="app-btn app-btn-sm app-btn-primary">Buat Grup di WhatsApp</button>
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input id="createGroupAdminsSendCheck" type="checkbox" class="app-checkbox" />
+              <span>Hanya Admin kirim pesan</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input id="createGroupAdminsEditCheck" type="checkbox" class="app-checkbox" />
+              <span>Hanya Admin edit info</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input id="createGroupAdminsAddCheck" type="checkbox" class="app-checkbox" />
+              <span>Hanya Admin tambah anggota</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input id="createGroupApprovalCheck" type="checkbox" class="app-checkbox" />
+              <span>Persetujuan Admin saat gabung</span>
+            </label>
+          </div>
+          <button type="submit" id="btnCreateGroupSubmit" class="app-btn app-btn-sm app-btn-primary shrink-0">Buat Grup di WhatsApp</button>
         </div>
       </form>
       <div id="groupDetailDrawer" class="hidden app-subcard p-3.5 space-y-3 text-xs border border-[var(--brand-primary)]/40">
@@ -3835,11 +3950,11 @@
           <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
         </button>
       </div>
-      <div class="flex gap-1.5 border-b border-[var(--border-subtle)] pb-2">
-        <button type="button" id="tabWaStatusStory" class="app-btn app-btn-xs app-btn-primary">Status (Story)</button>
-        <button type="button" id="tabWaProfileEdit" class="app-btn app-btn-xs app-btn-secondary">Profil Akun WA</button>
+      <div role="tablist" aria-label="Tab Status dan Profil WhatsApp" class="flex gap-1.5 border-b border-[var(--border-subtle)] pb-2">
+        <button type="button" id="tabWaStatusStory" role="tab" aria-selected="true" aria-controls="waStatusPane" tabindex="0" class="app-btn app-btn-xs app-btn-primary">Status (Story)</button>
+        <button type="button" id="tabWaProfileEdit" role="tab" aria-selected="false" aria-controls="waProfileForm" tabindex="-1" class="app-btn app-btn-xs app-btn-secondary">Profil Akun WA</button>
       </div>
-      <div id="waStatusPane" class="space-y-3">
+      <div id="waStatusPane" role="tabpanel" aria-labelledby="tabWaStatusStory" class="space-y-3">
         <form id="waStatusPostForm" class="app-subcard p-3.5 space-y-2.5 text-xs" novalidate>
           <div>
             <label for="waStatusTextInput" class="app-label">Teks / Caption Status</label>
@@ -3869,7 +3984,7 @@
         </div>
         <div id="waStatusListContainer" class="app-scroll-thin max-h-44 overflow-y-auto space-y-2 text-xs"></div>
       </div>
-      <form id="waProfileForm" class="hidden space-y-3 text-xs" novalidate>
+      <form id="waProfileForm" role="tabpanel" aria-labelledby="tabWaProfileEdit" class="hidden space-y-3 text-xs" novalidate>
         <div>
           <label for="waProfileDisplayName" class="app-label">Nama Tampilan WhatsApp (Pushname)</label>
           <input id="waProfileDisplayName" type="text" placeholder="Misal: RSUD Pariaman Info" class="app-input text-xs" />
@@ -3890,8 +4005,8 @@
     </div>
   </div>
 
-  <div id="inboxContactModal" role="dialog" aria-modal="true" aria-labelledby="inboxProfileTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4">
-    <div class="app-surface-elevated rounded-2xl border border-[var(--border-control)] max-w-md w-full p-5 space-y-4">
+  <div id="inboxContactModal" role="dialog" aria-modal="true" aria-labelledby="inboxProfileTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
+    <div class="app-modal-panel app-surface-elevated rounded-2xl border border-[var(--border-control)] max-w-md w-full p-5 space-y-4 my-auto">
       <div class="flex items-start justify-between gap-3">
         <div class="flex items-center gap-3 min-w-0">
           <img id="inboxProfileAvatar" src="" alt="Foto profil kontak" class="hidden w-12 h-12 rounded-full object-cover border border-[var(--border-subtle)] shrink-0" />
@@ -3933,8 +4048,8 @@
     </div>
   </div>
 
-  <div id="duplicateContactsModal" role="dialog" aria-modal="true" aria-labelledby="duplicateContactsModalTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4">
-    <div class="app-surface-elevated rounded-2xl border border-[var(--border-control)] max-w-2xl w-full p-5 space-y-4">
+  <div id="duplicateContactsModal" role="dialog" aria-modal="true" aria-labelledby="duplicateContactsModalTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
+    <div class="app-modal-panel app-surface-elevated rounded-2xl border border-[var(--border-control)] max-w-2xl w-full p-5 space-y-4 my-auto">
       <div class="flex items-center justify-between gap-2">
         <div>
           <h3 id="duplicateContactsModalTitle" class="text-base font-bold app-text-primary">Deteksi &amp; Gabungkan Kontak Duplikat</h3>

@@ -148,7 +148,7 @@ function upsertSessionContact({
   name = '',
   notes = null,
   custom_fields = {},
-  is_opted_out = false,
+  is_opted_out = undefined,
   source = 'manual',
   tagIds = null,
 }) {
@@ -461,8 +461,10 @@ function deleteSessionContactsBulk(
       params.opted_out = optedOut === true || optedOut === 'true' || optedOut === '1' ? 1 : 0;
     }
     if (q && String(q).trim()) {
-      clauses.push('(c.phone_number LIKE @q OR c.name LIKE @q OR c.notes LIKE @q OR c.custom_fields_json LIKE @q)');
-      params.q = `%${String(q).trim()}%`;
+      clauses.push(
+        "(c.phone_number LIKE @q ESCAPE '\\' OR c.name LIKE @q ESCAPE '\\' OR c.notes LIKE @q ESCAPE '\\' OR c.custom_fields_json LIKE @q ESCAPE '\\')"
+      );
+      params.q = `%${escapeLikePattern(String(q).trim())}%`;
     }
 
     if (clauses.length === 1 && !joinSql) {
@@ -613,8 +615,8 @@ function bulkActionSessionContacts(sessionId, { contactIds = [], action, tagId =
         'INSERT OR IGNORE INTO session_contact_tag_map (contact_id, tag_id) VALUES (?, ?)'
       );
       for (const cid of validIds) {
-        ins.run(cid, tagRow.id);
-        affectedCount += 1;
+        const res = ins.run(cid, tagRow.id);
+        affectedCount += Number(res.changes || 0);
       }
       return;
     }

@@ -641,9 +641,9 @@ function getDirectoryDiskUsage(dirPath) {
 
 function getGatewayDiskMetrics() {
   const mediaStat = getDirectoryDiskUsage(getMediaBaseDir());
-  const authDir = process.env.WWEBJS_AUTH_PATH || path.join(process.cwd(), '.wwebjs_auth');
+  const authDir = process.env.WA_AUTH_PATH || process.env.WWEBJS_AUTH_PATH || path.join(process.cwd(), '.wwebjs_auth');
   const cacheDir = process.env.WWEBJS_CACHE_PATH || path.join(process.cwd(), '.wwebjs_cache');
-  const logDir = process.env.FILE_LOG_DIR || path.join(process.cwd(), 'logs');
+  const logDir = process.env.LOG_DIR || process.env.FILE_LOG_DIR || path.join(process.cwd(), 'logs');
   const authStat = getDirectoryDiskUsage(authDir);
   const cacheStat = getDirectoryDiskUsage(cacheDir);
   const logStat = getDirectoryDiskUsage(logDir);
@@ -699,7 +699,7 @@ function enforceMediaDiskLimit(maxMb = 0, protectedRefs = new Set(), options = {
     return { removed: 0, freedBytes: 0, remainingBytes: totalBytes };
   }
 
-  // Delete unreferenced oldest files first, then fall back to oldest referenced files past grace window.
+  // Delete unreferenced oldest files first, never delete DB-referenced files unless allowDeleteProtected is true.
   candidates.sort((a, b) => {
     if (a.isProtected !== b.isProtected) return a.isProtected ? 1 : -1;
     return a.mtimeMs - b.mtimeMs;
@@ -709,7 +709,10 @@ function enforceMediaDiskLimit(maxMb = 0, protectedRefs = new Set(), options = {
   let freedBytes = 0;
   for (const item of candidates) {
     if (totalBytes <= limitBytes) break;
-    if (item.isProtected && now - item.mtimeMs < orphanGraceMs && !options.allowDeleteProtected) {
+    if (item.isProtected && !options.allowDeleteProtected) {
+      continue;
+    }
+    if (!item.isProtected && now - item.mtimeMs < orphanGraceMs && !options.ignoreGrace) {
       continue;
     }
     try {

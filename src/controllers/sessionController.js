@@ -193,6 +193,7 @@ async function createSession(req, res) {
       assigned_user_ids,
     } = req.body || {};
 
+    const autoStartEnabled = db.parseStrictBoolean(autoStart, true) === true;
     const cleanId = String(session_id || '').trim();
     const cleanName = String(account_name || '').trim();
     const cleanCategory = String(category || 'general').trim() || 'general';
@@ -258,19 +259,25 @@ async function createSession(req, res) {
       });
     }
 
+    let parsedMinDelay = null;
     if (queue_min_delay_ms !== null && queue_min_delay_ms !== undefined && queue_min_delay_ms !== '') {
       const numMin = Number(queue_min_delay_ms);
       if (!Number.isFinite(numMin) || numMin < 500) {
         return res.status(400).json({ success: false, error: 'queue_min_delay_ms minimal 500 ms' });
       }
-      if (queue_max_delay_ms !== null && queue_max_delay_ms !== undefined && queue_max_delay_ms !== '') {
-        const numMax = Number(queue_max_delay_ms);
-        if (!Number.isFinite(numMax) || numMax < numMin) {
-          return res.status(400).json({
-            success: false,
-            error: 'queue_max_delay_ms harus lebih besar atau sama dengan queue_min_delay_ms',
-          });
-        }
+      parsedMinDelay = Math.floor(numMin);
+    }
+    if (queue_max_delay_ms !== null && queue_max_delay_ms !== undefined && queue_max_delay_ms !== '') {
+      const numMax = Number(queue_max_delay_ms);
+      const minBound = parsedMinDelay !== null ? parsedMinDelay : 500;
+      if (!Number.isFinite(numMax) || numMax < minBound) {
+        return res.status(400).json({
+          success: false,
+          error:
+            parsedMinDelay !== null
+              ? 'queue_max_delay_ms harus lebih besar atau sama dengan queue_min_delay_ms'
+              : 'queue_max_delay_ms minimal 500 ms',
+        });
       }
     }
 
@@ -319,10 +326,10 @@ async function createSession(req, res) {
           warmup_daily_increment,
           warmup_max_limit,
           api_key: finalApiKey,
-          status: autoStart ? 'connecting' : 'disconnected',
+          status: autoStartEnabled ? 'connecting' : 'disconnected',
           created_by_user_id: req.auth.userId || null,
         });
-        if (req.auth.type === 'user') {
+        if (req.auth.userId && !req.auth.sessionId) {
           db.assignUserToSession({
             user_id: req.auth.userId,
             session_id: cleanId,
@@ -345,19 +352,19 @@ async function createSession(req, res) {
       throw txErr;
     }
 
-    if (req.auth.type === 'user') {
+    if (req.auth.userId && !req.auth.sessionId) {
       syncUserSocketRooms(req.auth.userId);
     }
     for (const uid of assignUserIds) {
       syncUserSocketRooms(uid);
     }
 
-    if (autoStart) {
+    if (autoStartEnabled) {
       try {
         await SessionManager.startSession(cleanId);
       } catch (startErr) {
         db.deleteSessionById(cleanId);
-        if (req.auth.type === 'user') syncUserSocketRooms(req.auth.userId);
+        if (req.auth.userId && !req.auth.sessionId) syncUserSocketRooms(req.auth.userId);
         for (const uid of assignUserIds) syncUserSocketRooms(uid);
         const statusCode = /batas maksimum/i.test(startErr.message || '') ? 409 : 500;
         return res.status(statusCode).json({ success: false, error: startErr.message });
@@ -517,6 +524,17 @@ async function updateSession(req, res) {
         }
         patch.queue_max_delay_ms = Math.floor(maxD);
       }
+    } else if (
+      patch.queue_min_delay_ms !== undefined &&
+      patch.queue_min_delay_ms !== null &&
+      existing.queue_max_delay_ms !== null &&
+      existing.queue_max_delay_ms !== undefined &&
+      patch.queue_min_delay_ms > Number(existing.queue_max_delay_ms)
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: `queue_min_delay_ms tidak boleh melebihi queue_max_delay_ms (${existing.queue_max_delay_ms} ms)`,
+      });
     }
     if (quiet_hours_respect_override !== undefined) {
       patch.quiet_hours_respect_override = quiet_hours_respect_override;
@@ -568,7 +586,8 @@ async function updateSession(req, res) {
     });
 
     if (SessionManager.io) {
-      const { api_key: _ak, ...safeSocketView } = rawView;
+      const { api_key: _ak, webhook_secret: _ws, ...safeSocketView } = rawView;
+      safeSocketView.webhook_secret_configured = Boolean(rawView.webhook_secret || rawView.webhook_secret_configured);
       SessionManager.io.to('master').to(`session:${sessionId}`).emit('session:updated', safeSocketView);
     }
 
@@ -600,6 +619,9 @@ async function startSession(req, res) {
       data: redactSessionForAuth(view, req.auth),
     });
   } catch (err) {
+    if (/batas maksimum/i.test(err?.message || '')) {
+      return res.status(409).json({ success: false, error: err.message });
+    }
     return sendServerError(res, err);
   }
 }
@@ -621,6 +643,7 @@ async function stopSession(req, res) {
       ip_address: req.ip || null,
     });
     const view = SessionManager.getSessionView(updated, queueStats.queues);
+    if (req.sessionPermission) view.my_permission = req.sessionPermission;
     return res.json({
       success: true,
       data: redactSessionForAuth(view, req.auth),
@@ -647,6 +670,7 @@ async function logoutSession(req, res) {
       ip_address: req.ip || null,
     });
     const view = SessionManager.getSessionView(updated, queueStats.queues);
+    if (req.sessionPermission) view.my_permission = req.sessionPermission;
     return res.json({
       success: true,
       data: redactSessionForAuth(view, req.auth),
@@ -1123,7 +1147,7 @@ async function postSessionStatus(req, res) {
     }
     newlyCreatedRefs = mediaResolution.newlyCreatedRefs || [];
     const result = await SessionManager.postWhatsAppStatus(sessionId, {
-      text: body.text || body.message,
+      text: body.text || body.message || body.content,
       caption: body.caption,
       backgroundColor: body.backgroundColor,
       font: body.font,
@@ -1172,10 +1196,10 @@ async function updateSessionWaProfile(req, res) {
     const body = req.body || {};
     const result = await SessionManager.updateWhatsAppProfile(sessionId, {
       displayName: body.displayName,
-      aboutStatus: body.aboutStatus,
+      aboutStatus: body.aboutStatus !== undefined ? body.aboutStatus : body.status,
       pictureBase64: body.pictureBase64,
       pictureMime: body.pictureMime,
-      deletePicture: body.deletePicture === true,
+      deletePicture: db.parseStrictBoolean(body.deletePicture, false) === true,
     });
     db.createAuditLog({
       actor: req.auth.actor || 'system',

@@ -85,6 +85,7 @@ router.delete('/:sessionId/access/:userId', requireAdmin, canManageAccess, sessi
 // Per-session contact & tag isolation routes (RBAC operator/owner/admin/session-key enforced)
 router.get('/:sessionId/contacts', canReadContacts, authorizeSessionParam('sessionId'), contactController.listContacts);
 router.get('/:sessionId/contacts/profile', canReadContacts, authorizeSessionParam('sessionId'), contactController.getContactProfile);
+router.get('/:sessionId/contacts/blocked', canReadContacts, authorizeSessionParam('sessionId'), contactController.listBlockedContacts);
 router.get('/:sessionId/contacts/duplicates', canReadContacts, authorizeSessionParam('sessionId'), contactController.getDuplicateContacts);
 router.post('/:sessionId/contacts/merge', canWriteContacts, authorizeSessionParam('sessionId'), contactController.mergeDuplicateContacts);
 router.post('/:sessionId/contacts/block', canWriteContacts, authorizeSessionParam('sessionId'), contactController.blockOrUnblockContact);

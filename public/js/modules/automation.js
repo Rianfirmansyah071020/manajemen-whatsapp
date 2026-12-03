@@ -563,6 +563,7 @@ function updateAutoReplyMatchHelp() {
 
 export function resetAutoReplyForm() {
   byId('arFormId').value = '';
+  if (byId('autoReplyForm')) delete byId('autoReplyForm').dataset.preservedMediaUrl;
   byId('arEditBanner').classList.add('hidden');
   byId('btnAutoReplySubmit').textContent = 'Tambah Aturan';
   const matchSel = byId('arMatchTypeSelect');
@@ -573,11 +574,21 @@ export function resetAutoReplyForm() {
   byId('arKeywordInput').value = '';
   byId('arReplyInput').value = '';
   byId('arMediaUrlInput').value = '';
-  if (byId('arMediaMode')) byId('arMediaMode').value = 'url';
+  if (byId('arMediaMode')) {
+    byId('arMediaMode').value = 'url';
+    window.LiveSelect?.syncSelect(byId('arMediaMode'));
+  }
   if (byId('arMediaFileInput')) byId('arMediaFileInput').value = '';
   state.uploadedMedia.autoreply = [];
   byId('arMediaUrlWrap')?.classList.remove('hidden');
   byId('arMediaFileWrap')?.classList.add('hidden');
+  const arKeepNote = byId('arMediaKeepNote');
+  if (arKeepNote) {
+    arKeepNote.textContent = '';
+    arKeepNote.classList.add('hidden');
+  }
+  byId('arClearMediaWrap')?.classList.add('hidden');
+  if (byId('arClearMediaCheck')) byId('arClearMediaCheck').checked = false;
   renderMediaPreviewBox(byId('arMediaPreview'), []);
   byId('arActiveStartInput').value = '';
   byId('arActiveEndInput').value = '';
@@ -611,9 +622,41 @@ export function startEditAutoReply(ruleId) {
   updateAutoReplyMatchHelp();
   byId('arKeywordInput').value = rule.keyword || '';
   byId('arReplyInput').value = rule.reply_text || '';
-  byId('arMediaUrlInput').value = rule.media_url && !String(rule.media_url).startsWith('local://') ? rule.media_url : '';
+  const isLocalMedia = Boolean(rule.media_url && String(rule.media_url).startsWith('local://'));
+  const arModeEl = byId('arMediaMode');
+  if (arModeEl) {
+    arModeEl.value = 'url';
+    window.LiveSelect?.syncSelect(arModeEl);
+  }
+  byId('arMediaUrlWrap')?.classList.remove('hidden');
+  byId('arMediaFileWrap')?.classList.add('hidden');
+  state.uploadedMedia.autoreply = [];
+  if (byId('arMediaFileInput')) byId('arMediaFileInput').value = '';
+  renderMediaPreviewBox(byId('arMediaPreview'), []);
+  byId('arMediaUrlInput').value = rule.media_url && !isLocalMedia ? rule.media_url : '';
   const formEl = byId('autoReplyForm');
   if (formEl) formEl.dataset.preservedMediaUrl = rule.media_url || '';
+  const arKeepNote = byId('arMediaKeepNote');
+  if (byId('arClearMediaCheck')) byId('arClearMediaCheck').checked = false;
+  if (isLocalMedia) {
+    if (arKeepNote) {
+      arKeepNote.textContent = 'Lampiran file lokal tersimpan tetap dipakai kecuali Anda unggah file baru atau centang hapus lampiran.';
+      arKeepNote.classList.remove('hidden');
+    }
+    byId('arClearMediaWrap')?.classList.remove('hidden');
+  } else if (rule.media_url) {
+    if (arKeepNote) {
+      arKeepNote.textContent = '';
+      arKeepNote.classList.add('hidden');
+    }
+    byId('arClearMediaWrap')?.classList.remove('hidden');
+  } else {
+    if (arKeepNote) {
+      arKeepNote.textContent = '';
+      arKeepNote.classList.add('hidden');
+    }
+    byId('arClearMediaWrap')?.classList.add('hidden');
+  }
   byId('arActiveStartInput').value = rule.active_start || '';
   byId('arActiveEndInput').value = rule.active_end || '';
   byId('arCooldownInput').value = String(rule.cooldown_seconds ?? 0);
@@ -1133,19 +1176,31 @@ function resetTemplateFormFields() {
       return;
     }
     const includeDraft = Boolean(byId('arTestIncludeDraftCheck')?.checked);
+    const onlyDraft = Boolean(byId('arTestOnlyDraftCheck')?.checked);
+    const isGroup = Boolean(byId('arTestIsGroupCheck')?.checked);
+    const contextMessages = String(byId('arTestContextInput')?.value || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 6);
     const draftKw = byId('arKeywordInput')?.value.trim() || '';
     const draftFallback = Boolean(byId('arIsFallbackCheck')?.checked);
+    const rawDraftPriority = String(byId('arPriorityInput')?.value ?? '').trim();
+    const draftPriority = rawDraftPriority === '' ? 100 : Number(rawDraftPriority);
     const payload = {
       session_id: sessionId,
       message,
+      is_group: isGroup,
+      only_draft: onlyDraft,
+      ...(contextMessages.length > 0 ? { context_messages: contextMessages } : {}),
     };
-    if (includeDraft && (draftKw || draftFallback)) {
+    if ((includeDraft || onlyDraft) && (draftKw || draftFallback)) {
       payload.draft_rule = {
         id: byId('arFormId')?.value.trim() || undefined,
         keyword: draftKw || '*',
         match_type: byId('arMatchTypeSelect')?.value || 'smart',
         reply_text: byId('arReplyInput')?.value.trim() || '(Contoh balasan draft)',
-        priority: Number(byId('arPriorityInput')?.value || 100),
+        priority: Number.isFinite(draftPriority) ? draftPriority : 100,
         active_days: Array.from(document.querySelectorAll('input[name="arActiveDay"]:checked')).map((cb) => Number(cb.value)),
         active_start: byId('arActiveStartInput')?.value.trim() || null,
         active_end: byId('arActiveEndInput')?.value.trim() || null,
@@ -1167,6 +1222,23 @@ function resetTemplateFormFields() {
       });
       const data = res.data || {};
       if (!resultBox) return;
+      const candidateList = Array.isArray(data.candidates) ? data.candidates : [];
+      const candidatesHtml =
+        candidateList.length > 0
+          ? `<div class="pt-1.5 border-t border-[var(--border-subtle)] space-y-1">
+               <p class="text-[11px] font-semibold app-text-muted">Kandidat Aturan Terdekat (${candidateList.length}):</p>
+               ${candidateList
+                 .map((c) => {
+                   const cMeta = AUTO_REPLY_MATCH_META[c.match_type] || { label: c.match_type };
+                   const cPct = Math.round(Number(c.score ?? 1) * 100);
+                   return `<div class="text-[11px] flex flex-wrap items-center justify-between gap-2 app-text-secondary">
+                     <span class="truncate">"${escapeHtml(c.keyword)}" (${escapeHtml(cMeta.label)})${c.isDraft ? ' [Draft]' : ''}</span>
+                     <span class="font-mono shrink-0">${cPct}% | Prioritas ${Number(c.priority ?? 100)}</span>
+                   </div>`;
+                 })
+                 .join('')}
+             </div>`
+          : '';
       if (data.matched && data.rule) {
         const matchMeta = AUTO_REPLY_MATCH_META[data.rule.match_type] || { label: data.rule.match_type };
         const scorePct = Math.round(Number(data.matchDetails?.score ?? 1) * 100);
@@ -1178,6 +1250,7 @@ function resetTemplateFormFields() {
           </div>
           ${data.matchDetails?.reason ? `<p class="text-[11px] app-text-muted">${escapeHtml(data.matchDetails.reason)}</p>` : ''}
           <p class="p-2 rounded-md bg-[var(--bg-subtle)] app-text-primary break-words">${escapeHtml(data.renderedReply || '')}</p>
+          ${candidatesHtml}
         `;
       } else {
         resultBox.innerHTML = `
@@ -1185,6 +1258,7 @@ function resetTemplateFormFields() {
             <span class="app-badge app-badge-amber">Tidak ada aturan cocok</span>
           </div>
           <p class="text-[11px] app-text-muted">Tip: gunakan tipe pencocokan Cerdas (Pahami Konteks) atau cek jadwal/hari aktif aturan.</p>
+          ${candidatesHtml}
         `;
       }
     } catch (err) {
@@ -1201,12 +1275,19 @@ function resetTemplateFormFields() {
     const editId = byId('arFormId').value.trim();
     const arMode = byId('arMediaMode')?.value || 'url';
     const uploadedAr = Array.isArray(state.uploadedMedia.autoreply) ? state.uploadedMedia.autoreply[0] : null;
+    if (arMode === 'file' && !uploadedAr) {
+      return showToast('Unggah file lampiran auto-reply terlebih dahulu atau ganti mode ke URL / Teks.', 'warn');
+    }
+    const rawArPriority = String(byId('arPriorityInput')?.value ?? '').trim();
+    const arPriority = rawArPriority === '' ? 100 : Number(rawArPriority);
+    const clearMediaChecked = Boolean(editId && byId('arClearMediaCheck')?.checked);
     const bodyPayload = {
       match_type: byId('arMatchTypeSelect').value,
       keyword: byId('arKeywordInput').value.trim(),
       reply_text: byId('arReplyInput').value.trim(),
-      media_url: arMode === 'url' ? byId('arMediaUrlInput').value.trim() || null : undefined,
-      ...(arMode === 'file' && uploadedAr
+      media_url: clearMediaChecked ? null : arMode === 'url' ? byId('arMediaUrlInput').value.trim() || null : undefined,
+      ...(clearMediaChecked ? { clearMedia: true } : {}),
+      ...(!clearMediaChecked && arMode === 'file' && uploadedAr
         ? {
             mediaBase64: uploadedAr.base64,
             mimetype: uploadedAr.mimetype,
@@ -1216,7 +1297,7 @@ function resetTemplateFormFields() {
       active_start: byId('arActiveStartInput').value.trim() || null,
       active_end: byId('arActiveEndInput').value.trim() || null,
       cooldown_seconds: Number(byId('arCooldownInput').value || 0),
-      priority: Number(byId('arPriorityInput')?.value || 100),
+      priority: Number.isFinite(arPriority) ? arPriority : 100,
       active_days: Array.from(document.querySelectorAll('input[name="arActiveDay"]:checked')).map((cb) => Number(cb.value)),
       reply_as_quote: byId('arReplyQuoteCheck') ? Boolean(byId('arReplyQuoteCheck').checked) : true,
       allow_groups: byId('arAllowGroupsCheck') ? Boolean(byId('arAllowGroupsCheck').checked) : false,
@@ -1228,7 +1309,7 @@ function resetTemplateFormFields() {
     try {
       if (editId) {
         const preservedUrl = byId('autoReplyForm')?.dataset.preservedMediaUrl || '';
-        if (arMode === 'url' && !bodyPayload.media_url && preservedUrl.startsWith('local://') && !uploadedAr) {
+        if (!clearMediaChecked && arMode === 'url' && !bodyPayload.media_url && preservedUrl.startsWith('local://') && !uploadedAr) {
           delete bodyPayload.media_url;
         }
         await apiFetch(`/api/auto-replies/${encodeURIComponent(editId)}`, {

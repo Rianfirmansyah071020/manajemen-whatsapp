@@ -106,6 +106,17 @@ async function completeLoginAfterTotpCheck(req, res, userRow, rateKey, supplied2
     const totpCheck = verifyUserTotpOrRecovery(userRow, supplied2faCode);
     if (!totpCheck.ok) {
       loginLimiter.recordFailure(rateKey);
+      db.recordFailedLogin(userRow.id, {
+        maxAttempts: AuthService.MAX_LOGIN_FAILURES,
+        lockMinutes: AuthService.ACCOUNT_LOCK_MINUTES,
+      });
+      db.createAuditLog({
+        actor: `anonymous:${userRow.username}`,
+        action: 'auth.login_failed',
+        target: userRow.username,
+        detail: 'Kode verifikasi 2FA tidak valid',
+        ip_address: req.ip || null,
+      });
       return res.status(401).json({
         success: false,
         error: 'Kode verifikasi 2FA / recovery code tidak valid',
@@ -655,11 +666,24 @@ async function changePassword(req, res) {
 
     const currentPassword = String(req.body?.currentPassword || '');
     const newPassword = String(req.body?.newPassword || '');
+    const confirmPassword = req.body?.confirmPassword;
 
     if (!currentPassword || currentPassword.length > AuthService.MAX_PASSWORD_LENGTH) {
       return res.status(400).json({
         success: false,
         error: 'Password saat ini wajib diisi',
+      });
+    }
+    if (confirmPassword !== undefined && newPassword !== String(confirmPassword)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Konfirmasi password baru tidak cocok',
+      });
+    }
+    if (newPassword === currentPassword) {
+      return res.status(400).json({
+        success: false,
+        error: 'Password baru tidak boleh sama dengan password saat ini',
       });
     }
     const pwdCheck = AuthService.validatePasswordStrength(newPassword, req.auth.username);
@@ -676,6 +700,16 @@ async function changePassword(req, res) {
         success: false,
         error: 'Password saat ini tidak cocok',
       });
+    }
+    if (userRow.totp_enabled && userRow.totp_secret_enc) {
+      const mfaCode = String(req.body?.totpCode || req.body?.code || req.body?.recoveryCode || '').trim();
+      const mfaCheck = verifyUserTotpOrRecovery(userRow, mfaCode);
+      if (!mfaCheck.ok) {
+        return res.status(401).json({
+          success: false,
+          error: 'Akun mengaktifkan 2FA; sertakan kode Authenticator atau recovery code yang valid',
+        });
+      }
     }
 
     db.updateUser(req.auth.userId, {
@@ -758,6 +792,17 @@ async function verify2faLogin(req, res) {
     if (!userRow.totp_enabled || !userRow.totp_secret_enc) {
       return res.status(400).json({ success: false, error: '2FA belum aktif pada akun ini' });
     }
+    if (userRow.locked_until) {
+      const lockedUntilMs = Date.parse(`${String(userRow.locked_until).replace(' ', 'T')}Z`);
+      if (Number.isFinite(lockedUntilMs) && lockedUntilMs > Date.now()) {
+        const retrySec = Math.max(1, Math.ceil((lockedUntilMs - Date.now()) / 1000));
+        res.setHeader('Retry-After', String(retrySec));
+        return res.status(429).json({
+          success: false,
+          error: `Akun dikunci sementara karena terlalu banyak percobaan gagal. Coba lagi dalam ${retrySec} detik.`,
+        });
+      }
+    }
     const rateKey = `${req.ip || 'local'}:2fa:${userRow.username.toLowerCase()}`;
     const check = loginLimiter.check(rateKey);
     if (!check.allowed) {
@@ -770,6 +815,17 @@ async function verify2faLogin(req, res) {
     const verified = verifyUserTotpOrRecovery(userRow, code);
     if (!verified.ok) {
       loginLimiter.recordFailure(rateKey);
+      db.recordFailedLogin(userRow.id, {
+        maxAttempts: AuthService.MAX_LOGIN_FAILURES,
+        lockMinutes: AuthService.ACCOUNT_LOCK_MINUTES,
+      });
+      db.createAuditLog({
+        actor: `anonymous:${userRow.username}`,
+        action: 'auth.login_failed',
+        target: userRow.username,
+        detail: 'Kode 2FA tidak valid saat verify-login',
+        ip_address: req.ip || null,
+      });
       return res.status(401).json({ success: false, error: 'Kode Authenticator atau recovery code salah' });
     }
     loginLimiter.clear(rateKey);
@@ -791,6 +847,19 @@ async function setup2fa(req, res) {
   try {
     if (!req.auth || req.auth.type !== 'user') {
       return res.status(400).json({ success: false, error: '2FA hanya tersedia untuk akun pengguna login' });
+    }
+    const userRow = db.getUserAuthById(req.auth.userId);
+    if (userRow?.totp_enabled && userRow?.totp_secret_enc) {
+      const currentPwd = String(req.body?.currentPassword || '');
+      const currentCode = String(req.body?.currentTotpCode || req.body?.totpCode || req.body?.code || '').trim();
+      const pwdOk = currentPwd ? await AuthService.verifyPasswordAsync(currentPwd, userRow.password_hash) : false;
+      const totpOk = currentCode ? verifyUserTotpOrRecovery(userRow, currentCode).ok : false;
+      if (!pwdOk && !totpOk) {
+        return res.status(401).json({
+          success: false,
+          error: '2FA sudah aktif. Masukkan password saat ini atau kode 2FA aktif untuk mengganti konfigurasi.',
+        });
+      }
     }
     const secret = cryptoStore.generateTotpSecret(20);
     const otpauthUri = cryptoStore.buildOtpAuthUri({
@@ -818,6 +887,19 @@ async function enable2fa(req, res) {
   try {
     if (!req.auth || req.auth.type !== 'user') {
       return res.status(400).json({ success: false, error: '2FA hanya tersedia untuk akun pengguna login' });
+    }
+    const userRow = db.getUserAuthById(req.auth.userId);
+    if (userRow?.totp_enabled && userRow?.totp_secret_enc) {
+      const currentPwd = String(req.body?.currentPassword || '');
+      const currentCode = String(req.body?.currentTotpCode || '').trim();
+      const pwdOk = currentPwd ? await AuthService.verifyPasswordAsync(currentPwd, userRow.password_hash) : false;
+      const totpOk = currentCode ? verifyUserTotpOrRecovery(userRow, currentCode).ok : false;
+      if (!pwdOk && !totpOk) {
+        return res.status(401).json({
+          success: false,
+          error: '2FA sudah aktif. Verifikasi dengan password saat ini atau currentTotpCode diperlukan.',
+        });
+      }
     }
     const setupToken = String(req.body?.setupToken || '').trim();
     const code = String(req.body?.code || req.body?.totpCode || '').trim();

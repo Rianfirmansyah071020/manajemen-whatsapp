@@ -73,7 +73,7 @@ function buildTemplateVisibilityClause(
   params = {}
 ) {
   if (isAdmin) return null;
-  const visibility = ['is_shared = 1'];
+  const visibility = ['(session_id IS NULL AND is_shared = 1)'];
   if (userId) {
     visibility.push('owner_user_id = @uid');
     params.uid = Number(userId);
@@ -457,6 +457,7 @@ function getRecentPeerContextMessages(sessionId, peerKey, { excludeLogId = null,
        FROM message_logs
        WHERE session_id = @session_id
          AND peer_key = @peer_key
+         AND direction = 'inbound'
          AND message_type IN ('text', 'chat')
          AND content IS NOT NULL
          AND TRIM(content) != ''

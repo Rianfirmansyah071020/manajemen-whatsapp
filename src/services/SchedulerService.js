@@ -44,6 +44,7 @@ class SchedulerService {
   constructor() {
     this.timer = null;
     this.running = false;
+    this.shuttingDown = false;
     this.lastPruneAt = 0;
   }
 
@@ -145,8 +146,10 @@ class SchedulerService {
         if (!normalizedTarget || (!isJid && normalizedTarget.length < 8)) continue;
         if (seen.has(normalizedTarget)) continue;
 
-        const existing = !isJid ? existingDirectMap.get(normalizedTarget) || null : null;
-        if (existing?.is_opted_out || (!isJid && blockedDirectSet.has(normalizedTarget))) continue;
+        const isPersonalJid = isJid && (rawTarget.endsWith('@c.us') || rawTarget.endsWith('@s.whatsapp.net'));
+        const lookupDigits = isPersonalJid ? normalizePhoneDigits(rawTarget.split('@')[0]) : !isJid ? normalizedTarget : '';
+        const existing = lookupDigits ? existingDirectMap.get(lookupDigits) || null : null;
+        if (existing?.is_opted_out || (lookupDigits && blockedDirectSet.has(lookupDigits))) continue;
 
         seen.add(normalizedTarget);
         const syncedGroup = normalizedTarget.endsWith('@g.us') ? groupMap.get(normalizedTarget) : null;
@@ -180,8 +183,11 @@ class SchedulerService {
         typeof rawItem === 'string'
           ? rawItem
           : rawItem.phone_number || rawItem.to || rawItem.nomor || rawItem.phone || '';
-      if (rawPhone && !rawPhone.includes('@')) {
-        const digits = normalizePhoneDigits(rawPhone);
+      const trimmedRaw = String(rawPhone || '').trim();
+      const isPersonalJid = trimmedRaw.endsWith('@c.us') || trimmedRaw.endsWith('@s.whatsapp.net');
+      if (trimmedRaw && (!trimmedRaw.includes('@') || isPersonalJid)) {
+        const bare = isPersonalJid ? trimmedRaw.split('@')[0] : trimmedRaw;
+        const digits = normalizePhoneDigits(bare);
         if (digits.length >= 8) candidatePhones.push(digits);
       }
     }
@@ -198,11 +204,14 @@ class SchedulerService {
         typeof rawItem === 'string'
           ? rawItem
           : rawItem.phone_number || rawItem.to || rawItem.nomor || rawItem.phone || '';
-      const digits = rawPhone.includes('@') ? String(rawPhone).trim() : normalizePhoneDigits(rawPhone);
+      const trimmedRaw = String(rawPhone || '').trim();
+      const digits = trimmedRaw.includes('@') ? trimmedRaw : normalizePhoneDigits(trimmedRaw);
       if (!digits || digits.length < 8 || seenCsv.has(digits)) continue;
 
-      const existing = !digits.includes('@') ? existingContactsMap.get(digits) || null : null;
-      if (existing?.is_opted_out || (!digits.includes('@') && blockedCsvSet.has(digits))) continue;
+      const isPersonalJid = digits.endsWith('@c.us') || digits.endsWith('@s.whatsapp.net');
+      const lookupDigits = isPersonalJid ? normalizePhoneDigits(digits.split('@')[0]) : !digits.includes('@') ? digits : '';
+      const existing = lookupDigits ? existingContactsMap.get(lookupDigits) || null : null;
+      if (existing?.is_opted_out || (lookupDigits && blockedCsvSet.has(lookupDigits))) continue;
 
       seenCsv.add(digits);
       const rowVars = typeof rawItem === 'object' && rawItem ? { ...rawItem } : {};
@@ -235,19 +244,24 @@ class SchedulerService {
     const inQuietHours = quietEnabled && MessageComposer.isWithinQuietHours(quietStart, quietEnd);
 
     for (const campaign of dueList) {
-      if (inQuietHours && campaign.quiet_hours_respect) {
-        if (campaign.first_due_at) {
-          db.updateScheduledCampaign(campaign.id, { first_due_at: null });
-        }
-        continue;
-      }
-
+      if (this.shuttingDown) break;
       const session = db.getSessionById(campaign.session_id);
       if (!session) {
         db.updateScheduledCampaign(campaign.id, {
           status: 'failed',
           error_message: 'Sesi tidak ditemukan',
         });
+        continue;
+      }
+
+      const respectQuiet =
+        session.quiet_hours_respect_override !== null && session.quiet_hours_respect_override !== undefined
+          ? Boolean(session.quiet_hours_respect_override)
+          : Boolean(campaign.quiet_hours_respect);
+      if (inQuietHours && respectQuiet) {
+        if (campaign.first_due_at) {
+          db.updateScheduledCampaign(campaign.id, { first_due_at: null });
+        }
         continue;
       }
 
@@ -316,7 +330,7 @@ class SchedulerService {
 
       const executableTargets =
         dailyLimit > 0 ? remainingTargets.slice(0, remainingDaily) : remainingTargets;
-      const remainingAfterBatch = Math.max(0, remainingTargets.length - executableTargets.length);
+      let remainingAfterBatch = Math.max(0, remainingTargets.length - executableTargets.length);
 
       if (executableTargets.length === 0) {
         const nextRun =
@@ -403,6 +417,10 @@ class SchedulerService {
       const chunkSize = 250;
 
       for (let offset = 0; offset < executableTargets.length; offset += chunkSize) {
+        if (this.shuttingDown) {
+          haltedByOperator = true;
+          break;
+        }
         if (offset > 0) {
           const latestCampaign = db.getScheduledCampaignById(campaign.id);
           if (!latestCampaign || latestCampaign.status !== 'running') {
@@ -443,15 +461,46 @@ class SchedulerService {
           });
         }
 
-        const insertedLogs = db.createMessageLogsBulk(logEntries);
+        let insertedLogs = [];
+        let activeComposedList = composedList;
+        let hitConcurrentQuotaExhaustion = false;
+        if (typeof db.reserveDailyQuotaAndInsertLogs === 'function' && dailyLimit > 0) {
+          let resv = db.reserveDailyQuotaAndInsertLogs({
+            sessionId: campaign.session_id,
+            dailyLimit,
+            requestedCount: logEntries.length,
+            entries: logEntries,
+          });
+          if (!resv.ok && resv.remaining > 0) {
+            const allowedEntries = logEntries.slice(0, resv.remaining);
+            activeComposedList = composedList.slice(0, resv.remaining);
+            remainingAfterBatch += executableTargets.length - (offset + resv.remaining);
+            hitConcurrentQuotaExhaustion = true;
+            resv = db.reserveDailyQuotaAndInsertLogs({
+              sessionId: campaign.session_id,
+              dailyLimit,
+              requestedCount: allowedEntries.length,
+              entries: allowedEntries,
+            });
+          } else if (!resv.ok) {
+            remainingAfterBatch += executableTargets.length - offset;
+            hitConcurrentQuotaExhaustion = true;
+          }
+          if (!resv.ok) {
+            break;
+          }
+          insertedLogs = resv.inserted;
+        } else {
+          insertedLogs = db.createMessageLogsBulk(logEntries);
+        }
         const campaignSendOpts =
           campaign.send_options && typeof campaign.send_options === 'object' ? campaign.send_options : {};
         const enqueuePayloads = insertedLogs.map((logRow, i) => ({
           logId: logRow.id,
           campaignId: campaign.id,
-          to: composedList[i].target.phone_number,
-          message: composedList[i].composed,
-          respectQuietHours: Boolean(campaign.quiet_hours_respect),
+          to: activeComposedList[i].target.phone_number,
+          message: activeComposedList[i].composed,
+          respectQuietHours: respectQuiet,
           ...campaignSendOpts,
           ...(hasMedia
             ? {
@@ -463,7 +512,7 @@ class SchedulerService {
                     }
                   : { mediaUrl: effectiveMediaUrl }),
                 mediaItems: campaignMediaItems,
-                caption: composedList[i].composed,
+                caption: activeComposedList[i].composed,
               }
             : {}),
         }));
@@ -471,13 +520,13 @@ class SchedulerService {
         const runEntries = [];
         try {
           await QueueService.enqueueBulk(campaign.session_id, enqueuePayloads);
-          for (let i = 0; i < composedList.length; i += 1) {
+          for (let i = 0; i < activeComposedList.length; i += 1) {
             runEntries.push({
               campaign_id: campaign.id,
               batch_id: batchId,
-              target_number: composedList[i].target.phone_number,
-              contact_name: composedList[i].target.name || null,
-              rendered_message: composedList[i].composed,
+              target_number: activeComposedList[i].target.phone_number,
+              contact_name: activeComposedList[i].target.name || null,
+              rendered_message: activeComposedList[i].composed,
               log_id: insertedLogs[i]?.id || null,
               status: 'queued',
             });
@@ -488,13 +537,13 @@ class SchedulerService {
             insertedLogs.map((row) => row.id),
             err.message
           );
-          for (let i = 0; i < composedList.length; i += 1) {
+          for (let i = 0; i < activeComposedList.length; i += 1) {
             runEntries.push({
               campaign_id: campaign.id,
               batch_id: batchId,
-              target_number: composedList[i].target.phone_number,
-              contact_name: composedList[i].target.name || null,
-              rendered_message: composedList[i].composed,
+              target_number: activeComposedList[i].target.phone_number,
+              contact_name: activeComposedList[i].target.name || null,
+              rendered_message: activeComposedList[i].composed,
               log_id: insertedLogs[i]?.id || null,
               status: 'failed',
               error_message: err.message,
@@ -507,6 +556,7 @@ class SchedulerService {
           dispatched_count: priorDispatched + dispatchedThisRun,
           failed_count: priorFailed + failedThisRun,
         });
+        if (hitConcurrentQuotaExhaustion) break;
       }
 
       const freshAfterChunks = db.getScheduledCampaignById(campaign.id);
@@ -519,18 +569,21 @@ class SchedulerService {
         continue;
       }
 
-      if (remainingAfterBatch > 0 && dispatchedThisRun > 0) {
+      if (remainingAfterBatch > 0) {
         db.updateScheduledCampaign(campaign.id, {
           status: 'pending',
           next_run_at: getNextWibResetUtcSql(),
           recurrence_anchor_at: anchorAt,
           active_batch_id: batchId,
-          last_run_at: nowSqliteUtc(),
+          last_run_at: dispatchedThisRun > 0 ? nowSqliteUtc() : campaign.last_run_at,
           first_due_at: null,
           total_targets: allTargets.length,
           dispatched_count: priorDispatched + dispatchedThisRun,
           failed_count: priorFailed + failedThisRun,
-          error_message: `Sebagian dikirim (${dispatchedThisRun}), sisa ${remainingAfterBatch} menunggu reset kuota harian`,
+          error_message:
+            dispatchedThisRun > 0
+              ? `Sebagian dikirim (${dispatchedThisRun}), sisa ${remainingAfterBatch} menunggu reset kuota harian`
+              : `Menunggu kuota harian reset (${dailyLimit}/${dailyLimit})`,
         });
         campaignsProcessed += 1;
         continue;
@@ -542,7 +595,8 @@ class SchedulerService {
               advancePast: new Date(),
             })
           : null;
-      const allFailedOnce = campaign.recurrence === 'once' && dispatchedThisRun === 0 && failedThisRun > 0;
+      const allFailedRun = dispatchedThisRun === 0 && failedThisRun > 0;
+      const allFailedOnce = campaign.recurrence === 'once' && allFailedRun;
 
       db.updateScheduledCampaign(campaign.id, {
         status: allFailedOnce ? 'failed' : nextRun ? 'pending' : 'completed',
@@ -552,9 +606,10 @@ class SchedulerService {
         last_run_at: nowSqliteUtc(),
         first_due_at: null,
         total_targets: allTargets.length,
-        dispatched_count: priorDispatched + dispatchedThisRun,
-        failed_count: priorFailed + failedThisRun,
-        error_message: allFailedOnce ? 'Gagal memasukkan target ke antrean pengiriman' : null,
+        dispatched_count:
+          campaign.recurrence !== 'once' ? dispatchedThisRun : priorDispatched + dispatchedThisRun,
+        failed_count: campaign.recurrence !== 'once' ? failedThisRun : priorFailed + failedThisRun,
+        error_message: allFailedRun ? 'Gagal memasukkan target ke antrean pengiriman' : null,
       });
       campaignsProcessed += 1;
     }
@@ -577,6 +632,7 @@ class SchedulerService {
       const dueList = db.getDueScheduledMessages(200);
       const quotaExhaustedSessions = new Set();
       for (const item of dueList) {
+        if (this.shuttingDown) break;
         if (quotaExhaustedSessions.has(item.session_id)) continue;
 
         let logEntry = null;
@@ -730,7 +786,7 @@ class SchedulerService {
             logId: logEntry.id,
             to: item.target_number,
             message: composed,
-            respectQuietHours: true,
+            respectQuietHours: session.quiet_hours_respect_override !== false,
             ...schedSendOpts,
             ...(schedMediaItems.length > 0
               ? {
@@ -827,6 +883,7 @@ class SchedulerService {
   }
 
   start(intervalMs = 15000) {
+    this.shuttingDown = false;
     if (this.timer) return;
     try {
       if (typeof db.recoverInterruptedCampaigns === 'function') {
@@ -854,10 +911,15 @@ class SchedulerService {
   }
 
   async stopAndDrain(timeoutMs = 5000) {
+    this.shuttingDown = true;
     this.stop();
-    const deadline = Date.now() + Math.max(200, Number(timeoutMs) || 5000);
-    while (this.running && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    try {
+      const deadline = Date.now() + Math.max(200, Number(timeoutMs) || 5000);
+      while (this.running && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    } finally {
+      this.shuttingDown = false;
     }
   }
 }

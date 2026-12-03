@@ -143,9 +143,10 @@ class WebhookService {
       const hextets = this._normalizeIpv6Hextets(ip);
       if (!hextets) return true;
       const allZeroFirst7 = hextets.slice(0, 7).every((x) => x === 0);
-      // Block :: (unspecified), fe80::/10 (link-local), and fd00:ec2::254 (AWS IPv6 IMDS).
+      // Block :: (unspecified), fe80::/10 (link-local), ff00::/8 (multicast), and fd00:ec2::254 (AWS IPv6 IMDS).
       if (allZeroFirst7 && hextets[7] === 0) return true;
       if ((hextets[0] & 0xffc0) === 0xfe80) return true;
+      if ((hextets[0] & 0xff00) === 0xff00) return true;
       if (
         hextets[0] === 0xfd00 &&
         hextets[1] === 0x0ec2 &&
@@ -157,6 +158,9 @@ class WebhookService {
       if (blockPrivate) {
         if (allZeroFirst7 && hextets[7] === 1) return true; // ::1
         if ((hextets[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+        if (hextets[0] === 0x0064 && hextets[1] === 0xff9b) return true; // 64:ff9b::/96 NAT64
+        if (hextets[0] === 0x2002) return true; // 2002::/16 6to4
+        if (hextets[0] === 0x2001 && hextets[1] === 0x0000) return true; // 2001::/32 Teredo
       }
       return false;
     }
@@ -289,7 +293,13 @@ class WebhookService {
           method,
           headers,
           lookup: resolvedRecord
-            ? (_hostname, _opts, cb) => cb(null, resolvedRecord.address, resolvedRecord.family || 4)
+            ? (_hostname, opts, cb) => {
+                const family = resolvedRecord.family || (net.isIPv6(resolvedRecord.address) ? 6 : 4);
+                if (opts && opts.all) {
+                  return cb(null, [{ address: resolvedRecord.address, family }]);
+                }
+                return cb(null, resolvedRecord.address, family);
+              }
             : undefined,
         },
         (res) => {
@@ -806,8 +816,15 @@ class WebhookService {
       data,
     };
     const rawBody = JSON.stringify(payload);
+    const configuredSecret =
+      typeof db.getGatewaySetting === 'function' ? db.getGatewaySetting('admin_alert_webhook_secret', '') : '';
     const secret = String(
-      process.env.AUTH_TOKEN_SECRET || process.env.MASTER_API_KEY || ''
+      configuredSecret ||
+        process.env.ADMIN_ALERT_WEBHOOK_SECRET ||
+        process.env.WEBHOOK_SECRET ||
+        process.env.AUTH_TOKEN_SECRET ||
+        process.env.MASTER_API_KEY ||
+        ''
     ).trim();
     const signature = secret ? this.buildSignature(rawBody, secret) : '';
     const controller = new AbortController();

@@ -556,16 +556,22 @@ export function bindContactEvents() {
     if (sendBtn) {
       const sid = byId('contactsSessionSelect')?.value || '';
       const singleSess = byId('singleSessionSelect');
-      if (sid && singleSess && Array.from(singleSess.options).some((o) => o.value === sid)) {
-        singleSess.value = sid;
-        window.LiveSelect?.syncSelect(singleSess);
+      if (sid && singleSess) {
+        const hasConnectedOpt = Array.from(singleSess.options).some((o) => o.value === sid);
+        if (hasConnectedOpt) {
+          singleSess.value = sid;
+          window.LiveSelect?.syncSelect(singleSess);
+        } else {
+          showToast('Sesi ini sedang tidak terhubung untuk mengirim pesan', 'warning');
+          return;
+        }
       }
+      switchView('kirim');
       applySinglePickedTarget({
         kind: 'group',
         target: sendBtn.dataset.manageGroupSend,
         name: sendBtn.dataset.manageGroupName || sendBtn.dataset.manageGroupSend,
       });
-      switchView('kirim');
       return;
     }
     const delBtn = e.target.closest('button[data-manage-group-del]');

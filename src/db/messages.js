@@ -229,26 +229,36 @@ const ACK_STATUS_RANK = {
 function findMessageLogRowByWaId(db, waMessageId, sessionId = null) {
   const cleanWaId = String(waMessageId || '').trim();
   if (!cleanWaId) return null;
-  const mediaPat = `%${escapeLikePattern(cleanWaId)}%`;
   if (sessionId) {
+    const sid = String(sessionId);
+    const exact =
+      db
+        .prepare('SELECT * FROM message_logs WHERE session_id = ? AND wa_message_id = ? ORDER BY id DESC LIMIT 1')
+        .get(sid, cleanWaId) || null;
+    if (exact) return exact;
+    const mediaPat = `%${escapeLikePattern(cleanWaId)}%`;
     return (
       db
         .prepare(
           `SELECT * FROM message_logs
-           WHERE session_id = ? AND (wa_message_id = ? OR media_ids_json LIKE ? ESCAPE '\\')
+           WHERE session_id = ? AND media_ids_json LIKE ? ESCAPE '\\'
            ORDER BY id DESC LIMIT 1`
         )
-        .get(String(sessionId), cleanWaId, mediaPat) || null
+        .get(sid, mediaPat) || null
     );
   }
+  const exactGlobal =
+    db.prepare('SELECT * FROM message_logs WHERE wa_message_id = ? ORDER BY id DESC LIMIT 1').get(cleanWaId) || null;
+  if (exactGlobal) return exactGlobal;
+  const mediaPat = `%${escapeLikePattern(cleanWaId)}%`;
   return (
     db
       .prepare(
         `SELECT * FROM message_logs
-         WHERE wa_message_id = ? OR media_ids_json LIKE ? ESCAPE '\\'
+         WHERE media_ids_json LIKE ? ESCAPE '\\'
          ORDER BY id DESC LIMIT 1`
       )
-      .get(cleanWaId, mediaPat) || null
+      .get(mediaPat) || null
   );
 }
 
@@ -748,10 +758,14 @@ function countThisHourOutboundMessages(sessionId, { excludeLogId = null } = {}) 
 
 function reserveDailyQuotaAndInsertLogs({ sessionId, dailyLimit = 0, requestedCount = 1, entries = [] }) {
   const db = getDb();
+  const effectiveCount =
+    Array.isArray(entries) && entries.length > 0
+      ? Math.max(Math.floor(Number(requestedCount) || 0), entries.length)
+      : Math.max(0, Math.floor(Number(requestedCount) || 0));
   const tx = db.transaction(() => {
     const usedToday = countTodayOutboundMessages(sessionId);
     const limit = Number(dailyLimit || 0);
-    if (limit > 0 && usedToday + requestedCount > limit) {
+    if (limit > 0 && usedToday + effectiveCount > limit) {
       return {
         ok: false,
         usedToday,
@@ -765,11 +779,11 @@ function reserveDailyQuotaAndInsertLogs({ sessionId, dailyLimit = 0, requestedCo
       ok: true,
       usedToday,
       limit,
-      remaining: limit > 0 ? Math.max(0, limit - usedToday - requestedCount) : null,
+      remaining: limit > 0 ? Math.max(0, limit - usedToday - effectiveCount) : null,
       inserted,
     };
   });
-  return tx();
+  return tx.immediate();
 }
 
 
@@ -1354,7 +1368,7 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
          COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'played' THEN 1 ELSE 0 END), 0) AS played,
          COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
          COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0) AS totalInbound,
-         COALESCE(SUM(CASE WHEN direction = 'outbound' AND triggered_by = 'auto_reply' THEN 1 ELSE 0 END), 0) AS autoRepliesTriggered
+         COALESCE(SUM(CASE WHEN direction = 'outbound' AND (triggered_by = 'auto_reply' OR triggered_by LIKE 'autoreply:%') THEN 1 ELSE 0 END), 0) AS autoRepliesTriggered
        FROM message_logs
        WHERE created_at >= @startUtc ${msgScopeSql}`
     )
@@ -1422,7 +1436,7 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
       .prepare(
         `SELECT session_id, COUNT(*) AS cnt
          FROM message_logs
-         WHERE direction = 'outbound' AND status IN ('queued', 'processing', 'sent', 'delivered', 'read', 'played')
+         WHERE direction = 'outbound' AND status IN ('processing', 'sent', 'delivered', 'read', 'played')
            AND created_at >= @hourAgoUtc ${msgScopeSql}
          GROUP BY session_id`
       )

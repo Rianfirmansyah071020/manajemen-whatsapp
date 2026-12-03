@@ -12,11 +12,13 @@ const loginIpLimiter = createApiRateLimiter({
   scope: 'auth-login-ip',
   maxRequests: Number(process.env.LOGIN_IP_RATE_LIMIT_MAX || 40),
   windowMs: 5 * 60 * 1000,
+  useIpOnly: true,
 });
 const registerIpLimiter = createApiRateLimiter({
   scope: 'auth-register-ip',
   maxRequests: Number(process.env.REGISTER_IP_RATE_LIMIT_MAX || 25),
   windowMs: 10 * 60 * 1000,
+  useIpOnly: true,
 });
 
 router.post('/login', loginIpLimiter, authController.login);

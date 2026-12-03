@@ -52,6 +52,7 @@ class QueueService {
     this.bullSharedQueueConnection = null;
     this.activeBullControllers = new Map();
     this.quietResumeTimers = new Map();
+    this.autoPauseReasons = new Map();
     this.manualPaused = new Set();
     this.memoryQueues = new Map();
     this.bullPaused = new Set();
@@ -127,7 +128,10 @@ class QueueService {
 
   emitSessionUpdated(sessionRow) {
     if (!sessionRow) return;
-    const { api_key: _omittedApiKey, ...safeSession } = sessionRow;
+    const { api_key: _omittedApiKey, webhook_secret: _omittedWhSecret, ...safeSession } = sessionRow;
+    safeSession.webhook_secret_configured = Boolean(
+      sessionRow.webhook_secret || sessionRow.webhook_secret_configured
+    );
     this.emitEvent('session:updated', safeSession);
   }
 
@@ -233,6 +237,7 @@ class QueueService {
             const targetDelay = Number(result?.delayMs || 15000);
             if (result?.deferredUntilQuietEnd) {
               this.bullPaused.add(sessionId);
+              this.autoPauseReasons.set(sessionId, 'quiet_hours');
               await queue.pause().catch(() => {});
               this._scheduleQuietHoursAutoResume(sessionId, targetDelay);
               this.emitLog(
@@ -242,6 +247,7 @@ class QueueService {
               );
             } else if (result?.deferredByHourlyCap) {
               this.bullPaused.add(sessionId);
+              this.autoPauseReasons.set(sessionId, 'hourly_cap');
               await queue.pause().catch(() => {});
               this._scheduleQuietHoursAutoResume(sessionId, targetDelay, { minWaitMs: 5000 });
               this.emitLog(
@@ -316,13 +322,19 @@ class QueueService {
 
   _ensureMemoryQueue(sessionId) {
     if (!this.memoryQueues.has(sessionId)) {
+      const dbReady = typeof db.isDbOpen !== 'function' || db.isDbOpen();
+      const sRow = dbReady && typeof db.getSessionById === 'function' ? db.getSessionById(sessionId) : null;
+      const persistedManualPaused = Boolean(sRow?.queue_manual_paused);
+      if (persistedManualPaused) {
+        this.manualPaused.add(sessionId);
+      }
       this.memoryQueues.set(sessionId, {
         items: [],
         activeJob: null,
         completed: 0,
         failed: 0,
         running: false,
-        paused: false,
+        paused: persistedManualPaused || this.manualPaused.has(sessionId),
         stopped: false,
         drainGeneration: 0,
         sleepController: null,
@@ -472,6 +484,7 @@ class QueueService {
                   memQueue.items.unshift(job);
                   memQueue.paused = true;
                   requeuedOnPause = true;
+                  this.autoPauseReasons.set(sessionId, result.deferredByHourlyCap ? 'hourly_cap' : 'quiet_hours');
                   this._scheduleQuietHoursAutoResume(
                     sessionId,
                     result.delayMs,
@@ -635,7 +648,7 @@ class QueueService {
     if (dbReady && respectQuiet && !payload.bypassQuietHours) {
       const quietEnabled = db.getGatewaySetting('quiet_hours_enabled', 'false') === 'true';
       if (quietEnabled) {
-        const quietStart = db.getGatewaySetting('quiet_hours_start', '22:00');
+        const quietStart = db.getGatewaySetting('quiet_hours_start', '21:00');
         const quietEnd = db.getGatewaySetting('quiet_hours_end', '07:00');
         if (MessageComposer.isWithinQuietHours(quietStart, quietEnd)) {
           const delayMs = MessageComposer.getQuietHoursResumeDelayMs(quietStart, quietEnd);
@@ -743,12 +756,15 @@ class QueueService {
     return result;
   }
 
-  async pauseSessionQueue(sessionId, { auto = false } = {}) {
+  async pauseSessionQueue(sessionId, { auto = false, reason = null } = {}) {
     if (!auto) {
       this.manualPaused.add(sessionId);
+      this.autoPauseReasons.delete(sessionId);
       if (typeof db.isDbOpen !== 'function' || db.isDbOpen()) {
         db.setSessionManualPaused?.(sessionId, true);
       }
+    } else {
+      this.autoPauseReasons.set(sessionId, reason || 'disconnect');
     }
     this._clearQuietResumeTimer(sessionId);
     if (this.getMode() === 'bullmq') {
@@ -780,11 +796,18 @@ class QueueService {
         (typeof db.isDbOpen !== 'function' || db.isDbOpen()) &&
         typeof db.getSessionById === 'function' &&
         Boolean(db.getSessionById(sessionId)?.queue_manual_paused);
-      if (this.manualPaused.has(sessionId) || persistedPaused) {
-        this.manualPaused.add(sessionId);
+      const autoReason = this.autoPauseReasons.get(sessionId);
+      if (
+        this.manualPaused.has(sessionId) ||
+        persistedPaused ||
+        autoReason === 'quiet_hours' ||
+        autoReason === 'hourly_cap'
+      ) {
+        if (persistedPaused) this.manualPaused.add(sessionId);
         return this.getStats(sessionId);
       }
     }
+    this.autoPauseReasons.delete(sessionId);
     this.manualPaused.delete(sessionId);
     if (typeof db.isDbOpen !== 'function' || db.isDbOpen()) {
       db.setSessionManualPaused?.(sessionId, false);
@@ -981,6 +1004,7 @@ class QueueService {
     this.sessionSentBatchCount.delete(sessionId);
     this.bullPaused.delete(sessionId);
     this.manualPaused.delete(sessionId);
+    this.autoPauseReasons.delete(sessionId);
     this._clearQuietResumeTimer(sessionId);
     for (const ctrl of this.activeBullControllers.values()) {
       if (ctrl.sessionId === sessionId) {
@@ -993,7 +1017,7 @@ class QueueService {
     if (memQueue) {
       const pendingLogIds = [];
       if (reconcileMemoryReason) {
-        if (memQueue.activeJob?.data?.logId) {
+        if (memQueue.activeJob?.data?.logId && !memQueue.activeJob.sendingStarted) {
           pendingLogIds.push(memQueue.activeJob.data.logId);
         }
         for (const item of memQueue.items || []) {
@@ -1068,7 +1092,7 @@ class QueueService {
   async getStats(targetSessionId = null) {
     const mode = this.getMode();
     const queues = {};
-    const totals = { waiting: 0, active: 0, completed: 0, failed: 0 };
+    const totals = { waiting: 0, active: 0, completed: 0, failed: 0, paused: 0 };
 
     if (mode === 'bullmq') {
       const entries = targetSessionId
@@ -1089,6 +1113,7 @@ class QueueService {
           const active = counts.active || 0;
           const completed = counts.completed || 0;
           const failed = counts.failed || 0;
+          const pausedJobs = paused ? Math.max(counts.paused || 0, waiting) : counts.paused || 0;
           queues[sid] = {
             waiting,
             active,
@@ -1101,6 +1126,7 @@ class QueueService {
           totals.active += active;
           totals.completed += completed;
           totals.failed += failed;
+          totals.paused += pausedJobs;
         } catch {
           queues[sid] = { waiting: 0, active: 0, completed: 0, failed: 0, isProcessing: false };
         }
@@ -1113,18 +1139,20 @@ class QueueService {
       for (const [sid, mq] of entries) {
         const waiting = mq.items.length;
         const active = mq.activeJob ? 1 : 0;
+        const isPaused = Boolean(mq.paused);
         queues[sid] = {
           waiting,
           active,
           completed: mq.completed,
           failed: mq.failed,
           isProcessing: mq.running,
-          paused: Boolean(mq.paused),
+          paused: isPaused,
         };
         totals.waiting += waiting;
         totals.active += active;
         totals.completed += mq.completed;
         totals.failed += mq.failed;
+        totals.paused += isPaused ? waiting : 0;
       }
     }
 

@@ -94,7 +94,7 @@ function createApp(options = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'same-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
     if (req.secure || process.env.COOKIE_SECURE === 'true') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
@@ -114,6 +114,10 @@ function createApp(options = {}) {
       '/api/messages/send',
       '/api/messages/send-bulk',
       '/api/sessions/:sessionId/contacts/import',
+      '/api/sessions/:sessionId/contacts/import-dry-run',
+      '/api/sessions/:sessionId/status',
+      '/api/sessions/:sessionId/wa-profile',
+      '/api/sessions/:sessionId/groups/:groupId',
       '/api/auto-replies',
       '/api/auto-replies/:id',
       '/api/schedules',
@@ -234,9 +238,14 @@ function createApp(options = {}) {
   });
 
   const sanitizeSocketPayload = (payload) => {
-    if (payload && typeof payload === 'object' && !Array.isArray(payload) && 'api_key' in payload) {
-      const { api_key: _ak, ...safe } = payload;
-      return safe;
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      if ('api_key' in payload || 'webhook_secret' in payload) {
+        const { api_key: _ak, webhook_secret: _ws, ...safe } = payload;
+        if ('webhook_secret' in payload && safe.webhook_secret_configured === undefined) {
+          safe.webhook_secret_configured = Boolean(payload.webhook_secret);
+        }
+        return safe;
+      }
     }
     return payload;
   };
@@ -384,8 +393,11 @@ function createApp(options = {}) {
         cookieHeader: req.headers.cookie,
         clientIp: req.ip || null,
       });
-      if (!resolved.ok || !isAdminOrMaster(resolved.auth)) {
+      if (!resolved.ok) {
         return res.status(401).type('text/plain').send('Unauthorized');
+      }
+      if (!isAdminOrMaster(resolved.auth) || !hasApiScope(resolved.auth, 'admin:system')) {
+        return res.status(403).type('text/plain').send('Forbidden');
       }
     }
     const mem = process.memoryUsage();
@@ -468,7 +480,7 @@ function createApp(options = {}) {
       uptimeSeconds: Math.floor(process.uptime()),
       queueMode: QueueService.getMode(),
     };
-    if (!resolved.ok || !isAdminOrMaster(resolved.auth)) {
+    if (!resolved.ok || !isAdminOrMaster(resolved.auth) || !hasApiScope(resolved.auth, 'admin:system')) {
       return res.json(basePayload);
     }
 

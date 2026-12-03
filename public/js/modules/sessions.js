@@ -862,9 +862,17 @@ export function renderLiveLogs() {
 export function renderDbLogs() {
   const pane = byId('dbLogsPane');
   if (!pane) return;
-  const filtered = state.logSessionFilter
-    ? state.dbLogs.filter((l) => l.session_id === state.logSessionFilter)
-    : state.dbLogs;
+  const searchQ = String(state.liveLogFilter?.q || '')
+    .trim()
+    .toLowerCase();
+  const filtered = state.dbLogs.filter((l) => {
+    if (state.logSessionFilter && l.session_id !== state.logSessionFilter) return false;
+    if (searchQ) {
+      const hay = `${l.session_id || ''} ${l.target_number || ''} ${l.content || ''} ${l.triggered_by || ''} ${l.error_message || ''} ${l.status || ''}`.toLowerCase();
+      if (!hay.includes(searchQ)) return false;
+    }
+    return true;
+  });
 
   if (filtered.length === 0) {
     pane.innerHTML =
@@ -972,9 +980,11 @@ export function patchSessionActivityUi(logRow) {
   }
 
   const esc = window.CSS && CSS.escape ? CSS.escape(s.session_id) : s.session_id.replace(/"/g, '\\"');
-  const dailyLimit = Number(s.daily_limit || 0);
+  const rawDailyLimit = Number(s.daily_limit || 0);
+  const dailyLimit = Number(s.effective_daily_limit ?? rawDailyLimit);
+  const hourlyLimit = Number(s.hourly_limit || 0);
   const todaySent = Number(s.today_messages_sent ?? 0);
-  const sentLabel = `Hari ini: ${todaySent}${dailyLimit > 0 ? `/${dailyLimit}` : ''} | Total: ${Number(s.messages_sent || 0)}`;
+  const sentLabel = `Hari ini: ${todaySent}${dailyLimit > 0 ? `/${dailyLimit}` : ''}${hourlyLimit > 0 ? ` (${hourlyLimit}/jam)` : ''} | Total: ${Number(s.messages_sent || 0)}`;
   document.querySelectorAll(`[data-session-sent="${esc}"]`).forEach((el) => {
     el.textContent = sentLabel;
   });
@@ -1221,6 +1231,56 @@ export async function openGroupsModal(sessionId) {
 
 let activeGroupDetailTarget = { sessionId: '', groupId: '' };
 
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const resStr = String(reader.result || '');
+      const b64 = resStr.includes(',') ? resStr.split(',')[1] : resStr;
+      resolve({ base64: b64, mimetype: file.type || 'application/octet-stream', filename: file.name });
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function loadGroupJoinRequests(sessionId, groupId) {
+  const box = byId('groupJoinRequestsBox');
+  if (!box || !sessionId || !groupId) return;
+  box.innerHTML = '<p class="text-xs app-text-muted">Memuat permintaan gabung...</p>';
+  try {
+    const res = await apiFetch(
+      `/api/sessions/${encodeURIComponent(sessionId)}/groups/${encodeURIComponent(groupId)}/requests`
+    );
+    const items = Array.isArray(res.data) ? res.data : [];
+    if (items.length === 0) {
+      box.innerHTML = '<p class="text-xs app-text-muted">Tidak ada permintaan gabung tertunda.</p>';
+      return;
+    }
+    box.innerHTML = `
+      <div class="flex flex-wrap gap-1.5 pb-1.5 border-b border-[var(--border-subtle)]">
+        <button type="button" data-grp-req-action="approve" data-grp-req-all="true" class="app-btn app-btn-xs app-btn-primary">Setujui Semua (${items.length})</button>
+        <button type="button" data-grp-req-action="reject" data-grp-req-all="true" class="app-btn app-btn-xs app-btn-danger">Tolak Semua</button>
+      </div>
+      ${items
+        .map(
+          (r) => `
+            <div class="flex items-center justify-between gap-2 py-1 border-b border-[var(--border-subtle)] last:border-b-0">
+              <span class="font-mono text-xs app-text-primary truncate">${escapeHtml(r.user || r.id)}</span>
+              <div class="flex gap-1 shrink-0">
+                <button type="button" data-grp-req-action="approve" data-grp-req-id="${escapeHtml(r.id)}" class="app-btn app-btn-xs app-btn-primary">Setujui</button>
+                <button type="button" data-grp-req-action="reject" data-grp-req-id="${escapeHtml(r.id)}" class="app-btn app-btn-xs app-btn-danger">Tolak</button>
+              </div>
+            </div>
+          `
+        )
+        .join('')}
+    `;
+  } catch (err) {
+    box.innerHTML = `<p class="text-xs app-text-muted">${escapeHtml(err.message || 'Permintaan gabung tidak tersedia.')}</p>`;
+  }
+}
+
 function renderGroupDetailDrawer(detail) {
   const bodyEl = byId('groupDetailBody');
   const titleEl = byId('groupDetailTitle');
@@ -1260,7 +1320,7 @@ function renderGroupDetailDrawer(detail) {
         <input data-grp-field="description" type="text" value="${escapeHtml(detail.description || '')}" class="app-input text-xs" />
       </div>
     </div>
-    <div class="flex flex-wrap gap-3 text-xs">
+    <div class="flex flex-wrap items-center gap-3 text-xs">
       <label class="inline-flex items-center gap-1.5 cursor-pointer">
         <input data-grp-field="adminsOnlySend" type="checkbox" ${detail.settings?.adminsOnlySend ? 'checked' : ''} class="app-checkbox" />
         <span>Hanya Admin Kirim Pesan</span>
@@ -1269,7 +1329,18 @@ function renderGroupDetailDrawer(detail) {
         <input data-grp-field="adminsOnlyEdit" type="checkbox" ${detail.settings?.adminsOnlyEdit ? 'checked' : ''} class="app-checkbox" />
         <span>Hanya Admin Edit Info</span>
       </label>
+      <label class="inline-flex items-center gap-1.5 cursor-pointer">
+        <input data-grp-field="adminsOnlyAdd" type="checkbox" ${detail.settings?.adminsOnlyAdd ? 'checked' : ''} class="app-checkbox" />
+        <span>Hanya Admin Tambah Anggota</span>
+      </label>
       <button type="button" data-grp-save-info="true" class="app-btn app-btn-xs app-btn-primary ml-auto">Simpan Info Grup</button>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+      <div class="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+        <input data-grp-field="pictureFile" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Pilih foto grup" class="app-input text-xs max-w-[220px]" />
+        <button type="button" data-grp-upload-pic="true" class="app-btn app-btn-xs app-btn-secondary">Ubah Foto Grup</button>
+      </div>
+      <button type="button" data-grp-delete-pic="true" class="app-btn app-btn-xs app-btn-danger shrink-0">Hapus Foto Grup</button>
     </div>
     <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
       <div class="min-w-0 flex-1">
@@ -1291,6 +1362,13 @@ function renderGroupDetailDrawer(detail) {
         ${participantsHtml}
       </div>
     </div>
+    <div class="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-semibold app-text-primary">Permintaan Gabung Grup</span>
+        <button type="button" data-grp-load-requests="true" class="app-btn app-btn-xs app-btn-secondary">Muat Ulang</button>
+      </div>
+      <div id="groupJoinRequestsBox" class="max-h-36 overflow-y-auto app-scroll-thin rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 space-y-1 text-xs"></div>
+    </div>
   `;
 }
 
@@ -1307,6 +1385,7 @@ async function openGroupDetailDrawer(sessionId, groupId) {
       `/api/sessions/${encodeURIComponent(sessionId)}/groups/${encodeURIComponent(groupId)}/detail`
     );
     renderGroupDetailDrawer(res.data || {});
+    loadGroupJoinRequests(sessionId, groupId);
   } catch (err) {
     if (bodyEl) {
       bodyEl.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-3">Gagal memuat detail grup: ${escapeHtml(err.message)}</p>`;
@@ -1357,8 +1436,16 @@ function switchWaStatusProfileTab(tab = 'status') {
   const showStatus = tab === 'status';
   statusPane?.classList.toggle('hidden', !showStatus);
   profForm?.classList.toggle('hidden', showStatus);
-  if (tabS) tabS.className = `app-btn app-btn-xs ${showStatus ? 'app-btn-primary' : 'app-btn-secondary'}`;
-  if (tabP) tabP.className = `app-btn app-btn-xs ${!showStatus ? 'app-btn-primary' : 'app-btn-secondary'}`;
+  if (tabS) {
+    tabS.className = `app-btn app-btn-xs ${showStatus ? 'app-btn-primary' : 'app-btn-secondary'}`;
+    tabS.setAttribute('aria-selected', showStatus ? 'true' : 'false');
+    tabS.setAttribute('tabindex', showStatus ? '0' : '-1');
+  }
+  if (tabP) {
+    tabP.className = `app-btn app-btn-xs ${!showStatus ? 'app-btn-primary' : 'app-btn-secondary'}`;
+    tabP.setAttribute('aria-selected', !showStatus ? 'true' : 'false');
+    tabP.setAttribute('tabindex', !showStatus ? '0' : '-1');
+  }
 }
 
 export async function openWaStatusProfileModal(sessionId) {
@@ -2033,11 +2120,13 @@ export function bindSessionEvents() {
       setTabActive([tabLive, tabDb], (b) => b === tabLive);
       livePane?.classList.remove('hidden');
       dbPane?.classList.add('hidden');
+      byId('liveLogLevelFilter')?.classList.remove('hidden');
     });
     tabDb.addEventListener('click', () => {
       setTabActive([tabLive, tabDb], (b) => b === tabDb);
       dbPane?.classList.remove('hidden');
       livePane?.classList.add('hidden');
+      byId('liveLogLevelFilter')?.classList.add('hidden');
       loadDbLogs();
     });
   }
@@ -2056,6 +2145,7 @@ export function bindSessionEvents() {
   const debouncedLiveLogSearch = debounce(() => {
     state.liveLogFilter.q = byId('liveLogSearchInput')?.value || '';
     renderLiveLogs();
+    renderDbLogs();
   }, 150);
   byId('liveLogSearchInput')?.addEventListener('input', debouncedLiveLogSearch);
 
@@ -2158,11 +2248,20 @@ export function bindSessionEvents() {
     }
     const useBtn = e.target.closest('button[data-group-use]');
     if (useBtn) {
+      const targetSid = useBtn.dataset.groupSession || '';
+      const singleSelect = byId('singleSessionSelect');
+      if (targetSid && singleSelect) {
+        const hasConnectedOpt = Array.from(singleSelect.options).some((o) => o.value === targetSid);
+        if (!hasConnectedOpt) {
+          showToast('Sesi grup ini sedang tidak terhubung untuk mengirim pesan.', 'warning');
+          return;
+        }
+        singleSelect.value = targetSid;
+        window.LiveSelect?.syncSelect(singleSelect);
+      }
       closeModal('groupsModal');
       switchView('kirim');
-      const singleSelect = byId('singleSessionSelect');
       const singleInput = byId('singleTargetInput');
-      if (singleSelect) singleSelect.value = useBtn.dataset.groupSession;
       if (singleInput) singleInput.value = useBtn.dataset.groupUse;
       callbacks.applySinglePickedTarget?.({
         kind: 'group',
@@ -2216,6 +2315,9 @@ export function bindSessionEvents() {
     const participants = byId('createGroupParticipants')?.value.trim() || '';
     const description = byId('createGroupDesc')?.value.trim() || '';
     const adminsOnlySend = Boolean(byId('createGroupAdminsSendCheck')?.checked);
+    const adminsOnlyEdit = Boolean(byId('createGroupAdminsEditCheck')?.checked);
+    const adminsOnlyAdd = Boolean(byId('createGroupAdminsAddCheck')?.checked);
+    const membershipApproval = Boolean(byId('createGroupApprovalCheck')?.checked);
     if (!sid || !title) {
       return showToast('Nama grup wajib diisi.', 'warn');
     }
@@ -2224,12 +2326,24 @@ export function bindSessionEvents() {
     try {
       await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups`, {
         method: 'POST',
-        body: JSON.stringify({ title, participants, description, adminsOnlySend }),
+        body: JSON.stringify({
+          title,
+          participants,
+          description,
+          adminsOnlySend,
+          adminsOnlyEdit,
+          adminsOnlyAdd,
+          membershipApproval,
+        }),
       });
       showToast(`Grup "${title}" berhasil dibuat`, 'success');
       if (byId('createGroupTitle')) byId('createGroupTitle').value = '';
       if (byId('createGroupParticipants')) byId('createGroupParticipants').value = '';
       if (byId('createGroupDesc')) byId('createGroupDesc').value = '';
+      if (byId('createGroupAdminsSendCheck')) byId('createGroupAdminsSendCheck').checked = false;
+      if (byId('createGroupAdminsEditCheck')) byId('createGroupAdminsEditCheck').checked = false;
+      if (byId('createGroupAdminsAddCheck')) byId('createGroupAdminsAddCheck').checked = false;
+      if (byId('createGroupApprovalCheck')) byId('createGroupApprovalCheck').checked = false;
       byId('createGroupPanel')?.classList.add('hidden');
       await fetchGroupsModalPage(1);
     } catch (err) {
@@ -2255,11 +2369,12 @@ export function bindSessionEvents() {
       const description = bodyEl?.querySelector('input[data-grp-field="description"]')?.value || '';
       const adminsOnlySend = Boolean(bodyEl?.querySelector('input[data-grp-field="adminsOnlySend"]')?.checked);
       const adminsOnlyEdit = Boolean(bodyEl?.querySelector('input[data-grp-field="adminsOnlyEdit"]')?.checked);
+      const adminsOnlyAdd = Boolean(bodyEl?.querySelector('input[data-grp-field="adminsOnlyAdd"]')?.checked);
       saveBtn.disabled = true;
       try {
         await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups/${encodeURIComponent(gid)}`, {
           method: 'PATCH',
-          body: JSON.stringify({ subject, description, adminsOnlySend, adminsOnlyEdit }),
+          body: JSON.stringify({ subject, description, adminsOnlySend, adminsOnlyEdit, adminsOnlyAdd }),
         });
         showToast('Pengaturan grup diperbarui', 'success');
         await openGroupDetailDrawer(sid, gid);
@@ -2267,6 +2382,74 @@ export function bindSessionEvents() {
         showToast(err.message, 'error');
       } finally {
         saveBtn.disabled = false;
+      }
+      return;
+    }
+
+    const uploadPicBtn = e.target.closest('button[data-grp-upload-pic]');
+    if (uploadPicBtn) {
+      const picInput = bodyEl?.querySelector('input[data-grp-field="pictureFile"]');
+      const picFile = picInput?.files?.[0];
+      if (!picFile) {
+        return showToast('Pilih file foto grup terlebih dahulu.', 'warn');
+      }
+      uploadPicBtn.disabled = true;
+      try {
+        const f = await readFileAsBase64(picFile);
+        await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups/${encodeURIComponent(gid)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ pictureBase64: f.base64, pictureMime: f.mimetype }),
+        });
+        showToast('Foto grup berhasil diperbarui', 'success');
+        await openGroupDetailDrawer(sid, gid);
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        uploadPicBtn.disabled = false;
+      }
+      return;
+    }
+
+    const delPicBtn = e.target.closest('button[data-grp-delete-pic]');
+    if (delPicBtn) {
+      delPicBtn.disabled = true;
+      try {
+        await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups/${encodeURIComponent(gid)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ deletePicture: true }),
+        });
+        showToast('Foto grup dihapus', 'info');
+        await openGroupDetailDrawer(sid, gid);
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        delPicBtn.disabled = false;
+      }
+      return;
+    }
+
+    const loadReqBtn = e.target.closest('button[data-grp-load-requests]');
+    if (loadReqBtn) {
+      return loadGroupJoinRequests(sid, gid);
+    }
+
+    const reqActionBtn = e.target.closest('button[data-grp-req-action]');
+    if (reqActionBtn) {
+      const action = reqActionBtn.dataset.grpReqAction;
+      const isAll = reqActionBtn.dataset.grpReqAll === 'true';
+      const requesterIds = !isAll && reqActionBtn.dataset.grpReqId ? [reqActionBtn.dataset.grpReqId] : [];
+      reqActionBtn.disabled = true;
+      try {
+        await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/groups/${encodeURIComponent(gid)}/requests/resolve`, {
+          method: 'POST',
+          body: JSON.stringify({ action, requesterIds }),
+        });
+        showToast(`Permintaan gabung ${action === 'reject' ? 'ditolak' : 'disetujui'}`, 'success');
+        await openGroupDetailDrawer(sid, gid);
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        reqActionBtn.disabled = false;
       }
       return;
     }
@@ -2355,18 +2538,6 @@ export function bindSessionEvents() {
   byId('btnRefreshWaStatusList')?.addEventListener('click', () => {
     if (activeWaStatusSessionId) loadWaStatusList(activeWaStatusSessionId);
   });
-
-  const readFileAsBase64 = (file) =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const resStr = String(reader.result || '');
-        const b64 = resStr.includes(',') ? resStr.split(',')[1] : resStr;
-        resolve({ base64: b64, mimetype: file.type || 'application/octet-stream', filename: file.name });
-      };
-      reader.onerror = () => reject(new Error('Gagal membaca file'));
-      reader.readAsDataURL(file);
-    });
 
   byId('waStatusPostForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2532,16 +2703,23 @@ export function bindSessionEvents() {
     );
     const totalEventCheckboxes = document.querySelectorAll('input[name="sessionWebhookEvent"]').length;
     const webhook_events = checkedEvents.length === totalEventCheckboxes ? [] : checkedEvents;
-    const queue_min_delay_ms = Math.max(0, Number(byId('inputQueueMinDelayMs')?.value || 0));
-    const queue_max_delay_ms = Math.max(0, Number(byId('inputQueueMaxDelayMs')?.value || 0));
+    const rawMinDelay = String(byId('inputQueueMinDelayMs')?.value ?? '').trim();
+    const rawMaxDelay = String(byId('inputQueueMaxDelayMs')?.value ?? '').trim();
+    const minDelayNum = rawMinDelay === '' ? 0 : Number(rawMinDelay);
+    const maxDelayNum = rawMaxDelay === '' ? 0 : Number(rawMaxDelay);
+    const queue_min_delay_ms = Number.isFinite(minDelayNum) && minDelayNum > 0 ? Math.floor(minDelayNum) : null;
+    const queue_max_delay_ms = Number.isFinite(maxDelayNum) && maxDelayNum > 0 ? Math.floor(maxDelayNum) : null;
     const quietRaw = byId('inputQuietHoursOverride')?.value || '';
     const quiet_hours_respect_override = quietRaw === '' ? null : quietRaw === 'true';
     const auto_reject_calls = Boolean(byId('inputAutoRejectCalls')?.checked);
     const call_reject_message = byId('inputCallRejectMessage')?.value?.trim() || null;
     const warmup_enabled = Boolean(byId('inputWarmupEnabled')?.checked);
-    const warmup_initial_limit = Math.max(1, Number(byId('inputWarmupInitial')?.value || 20));
-    const warmup_daily_increment = Math.max(0, Number(byId('inputWarmupIncrement')?.value || 20));
-    const warmup_max_limit = Math.max(0, Number(byId('inputWarmupMax')?.value || 500));
+    const rawWarmupInit = String(byId('inputWarmupInitial')?.value ?? '').trim();
+    const rawWarmupInc = String(byId('inputWarmupIncrement')?.value ?? '').trim();
+    const rawWarmupMax = String(byId('inputWarmupMax')?.value ?? '').trim();
+    const warmup_initial_limit = rawWarmupInit === '' ? 20 : Math.max(1, Number(rawWarmupInit));
+    const warmup_daily_increment = rawWarmupInc === '' ? 20 : Math.max(0, Number(rawWarmupInc));
+    const warmup_max_limit = rawWarmupMax === '' ? 500 : Math.max(0, Number(rawWarmupMax));
     const warmup_start_date = byId('inputWarmupStartDate')?.value || null;
 
     if (!account_name || (mode === 'create' && !/^[a-zA-Z0-9_-]{2,64}$/.test(session_id))) {

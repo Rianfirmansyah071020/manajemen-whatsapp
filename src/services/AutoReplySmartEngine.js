@@ -249,6 +249,27 @@ function stemIndonesian(word) {
   return base.length >= 3 ? base : w;
 }
 
+function buildStemVariants(rawWord, baseStem) {
+  const variants = new Set([baseStem]);
+  const w = String(rawWord || '').toLowerCase();
+  const stripSuf = (s) => {
+    for (const suf of ['kan', 'an', 'i']) {
+      if (s.length - suf.length >= 4 && s.endsWith(suf)) {
+        return s.slice(0, -suf.length);
+      }
+    }
+    return s;
+  };
+  if (/^(?:pem|mem)[aeiou]/.test(w)) {
+    variants.add(stripSuf(`p${w.slice(3)}`));
+  } else if (/^(?:pen|men)[aeiou]/.test(w)) {
+    variants.add(stripSuf(`t${w.slice(3)}`));
+  } else if (/^(?:peng|meng)[aeiou]/.test(w)) {
+    variants.add(stripSuf(`k${w.slice(4)}`));
+  }
+  return Array.from(variants).filter((v) => v.length >= 3);
+}
+
 function buildTokenProfile(rawToken) {
   const raw = String(rawToken || '').trim().toLowerCase();
   const squeezedRaw = squeezeRepeats(raw);
@@ -256,9 +277,10 @@ function buildTokenProfile(rawToken) {
   const squeezed = squeezeRepeats(canonical);
   const stem = stemIndonesian(canonical);
   const squeezedStem = squeezeRepeats(stem);
+  const stemVariants = buildStemVariants(canonical, stem);
 
   const conceptGroups = new Set();
-  for (const probe of new Set([raw, squeezedRaw, canonical, squeezed, stem, squeezedStem])) {
+  for (const probe of new Set([raw, squeezedRaw, canonical, squeezed, stem, squeezedStem, ...stemVariants])) {
     const groups = TERM_TO_CONCEPT_GROUPS.get(probe);
     if (groups) {
       for (const g of groups) conceptGroups.add(g);
@@ -272,6 +294,7 @@ function buildTokenProfile(rawToken) {
     squeezed,
     stem,
     squeezedStem,
+    stemVariants,
     conceptGroups,
   };
 }
@@ -323,6 +346,13 @@ function scoreTokenMatch(kwTok, msgTok) {
     return { score: 0.97, kind: 'elongation' };
   }
   if (kwTok.stem.length >= 3 && kwTok.stem === msgTok.stem) {
+    return { score: 0.92, kind: 'stem' };
+  }
+  if (
+    Array.isArray(kwTok.stemVariants) &&
+    Array.isArray(msgTok.stemVariants) &&
+    kwTok.stemVariants.some((sv) => msgTok.stemVariants.includes(sv))
+  ) {
     return { score: 0.92, kind: 'stem' };
   }
   if (kwTok.squeezedStem.length >= 3 && kwTok.squeezedStem === msgTok.squeezedStem) {

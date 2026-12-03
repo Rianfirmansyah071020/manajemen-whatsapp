@@ -146,14 +146,21 @@ function validateAndBuildMessageTokenPayload(req, { existing = null } = {}) {
     out.session_id = sid;
   }
 
+  if (req.auth?.type === 'apikey' && req.auth.role === 'session' && !out.session_id && (!existing || !existing.session_id)) {
+    out.session_id = req.auth.sessionId;
+  }
   const effectiveSessionId = out.session_id !== undefined ? out.session_id : existing?.session_id || null;
   if (isCreate) {
     const wantShared = db.parseStrictBoolean(body.is_shared, false) === true;
     out.is_shared = isAdminOrMaster(req.auth) ? wantShared : Boolean(effectiveSessionId && wantShared);
-  } else if (body.is_shared !== undefined) {
-    const nextShared = db.parseStrictBoolean(body.is_shared, existing.is_shared);
-    if (isAdminOrMaster(req.auth) || effectiveSessionId) {
-      out.is_shared = Boolean(nextShared);
+  } else {
+    if (!isAdminOrMaster(req.auth) && !effectiveSessionId) {
+      out.is_shared = false;
+    } else if (body.is_shared !== undefined) {
+      const nextShared = db.parseStrictBoolean(body.is_shared, existing.is_shared);
+      if (isAdminOrMaster(req.auth) || effectiveSessionId) {
+        out.is_shared = Boolean(nextShared);
+      }
     }
   }
 
@@ -286,7 +293,9 @@ async function createTemplate(req, res) {
     const title = String(req.body?.title || '').trim();
     const category = String(req.body?.category || 'umum').trim() || 'umum';
     const body = String(req.body?.body || '').trim();
-    const session_id = req.body?.session_id ? String(req.body.session_id).trim() : null;
+    const rawSessionId = req.body?.session_id ? String(req.body.session_id).trim() : null;
+    const session_id =
+      rawSessionId || (req.auth?.type === 'apikey' && req.auth.role === 'session' ? req.auth.sessionId : null);
     const variants = Array.isArray(req.body?.variants) ? req.body.variants : [];
     const wantShared =
       isAdminOrMaster(req.auth) && db.parseStrictBoolean(req.body?.is_shared, false) === true;
@@ -616,7 +625,9 @@ async function createAutoReply(req, res) {
     const active_start = body.active_start ? String(body.active_start).trim() : null;
     const active_end = body.active_end ? String(body.active_end).trim() : null;
     const cooldown_seconds = Math.max(0, Math.floor(Number(body.cooldown_seconds) || 0));
-    const priority = body.priority !== undefined && body.priority !== '' ? Math.floor(Number(body.priority) || 100) : 100;
+    const parsedPriority =
+      body.priority !== undefined && body.priority !== '' && body.priority !== null ? Number(body.priority) : NaN;
+    const priority = Number.isFinite(parsedPriority) ? Math.floor(parsedPriority) : 100;
     const active_days = body.active_days ?? null;
     const reply_as_quote = body.reply_as_quote === undefined ? true : db.parseStrictBoolean(body.reply_as_quote, true);
     const allow_groups = db.parseStrictBoolean(body.allow_groups, false) === true;
@@ -721,7 +732,8 @@ async function updateAutoReply(req, res) {
       }
     }
     if (body.priority !== undefined) {
-      patch.priority = body.priority === '' || body.priority === null ? 100 : Math.floor(Number(body.priority) || 100);
+      const parsedPrio = body.priority === '' || body.priority === null ? NaN : Number(body.priority);
+      patch.priority = Number.isFinite(parsedPrio) ? Math.floor(parsedPrio) : 100;
     }
     if (body.active_days !== undefined) {
       patch.active_days = body.active_days;
@@ -1161,7 +1173,18 @@ async function updateSchedule(req, res) {
       return res.status(400).json({ success: false, error: 'Isi pesan atau lampiran media wajib ada' });
     }
 
-    if (req.body?.send_options !== undefined || req.body?.sendMediaAsDocument !== undefined || req.body?.sendMediaAsSticker !== undefined || req.body?.sendAudioAsVoice !== undefined || req.body?.sendMediaAsHd !== undefined || req.body?.isViewOnce !== undefined || req.body?.sendVideoAsGif !== undefined) {
+    if (
+      req.body?.send_options !== undefined ||
+      req.body?.sendMediaAsDocument !== undefined ||
+      req.body?.sendMediaAsSticker !== undefined ||
+      req.body?.sendAudioAsVoice !== undefined ||
+      req.body?.sendMediaAsHd !== undefined ||
+      req.body?.isViewOnce !== undefined ||
+      req.body?.sendVideoAsGif !== undefined ||
+      req.body?.location !== undefined ||
+      req.body?.poll !== undefined ||
+      req.body?.event !== undefined
+    ) {
       patch.send_options = extractRichSendOptions(req.body);
     }
 
@@ -1361,7 +1384,7 @@ async function createCampaign(req, res) {
       ? req.body.recurrence
       : 'once';
     const scheduled_at = normalizeScheduleDate(req.body?.scheduled_at);
-    const quiet_hours_respect = req.body?.quiet_hours_respect !== false;
+    const quiet_hours_respect = db.parseStrictBoolean(req.body?.quiet_hours_respect, true) !== false;
 
     if (!session_id || !scheduled_at) {
       return res.status(400).json({
@@ -1677,6 +1700,7 @@ async function updateCampaign(req, res) {
       }
       patch.scheduled_at = normalized;
       patch.next_run_at = normalized;
+      patch.active_batch_id = null;
       if (['completed', 'failed', 'cancelled'].includes(existing.status)) {
         patch.status = 'pending';
         patch.error_message = null;
@@ -1727,6 +1751,20 @@ async function updateCampaign(req, res) {
       }
     }
 
+    const nextSendOpts =
+      req.body?.send_options !== undefined ||
+      req.body?.sendMediaAsDocument !== undefined ||
+      req.body?.sendMediaAsSticker !== undefined ||
+      req.body?.sendAudioAsVoice !== undefined ||
+      req.body?.sendMediaAsHd !== undefined ||
+      req.body?.isViewOnce !== undefined ||
+      req.body?.sendVideoAsGif !== undefined ||
+      req.body?.location !== undefined ||
+      req.body?.poll !== undefined ||
+      req.body?.event !== undefined
+        ? extractRichSendOptions(req.body)
+        : existing.send_options || {};
+    const effectiveHasRich = Boolean(nextSendOpts?.location || nextSendOpts?.poll || nextSendOpts?.event);
     const effectiveBody =
       patch.message_body !== undefined ? patch.message_body : String(existing.message_body || '').trim();
     const effectiveHasMedia =
@@ -1734,13 +1772,13 @@ async function updateCampaign(req, res) {
         ? patch.media_items.length > 0
         : (Array.isArray(existing.media_items) && existing.media_items.length > 0) ||
           Boolean(existing.media_url || existing.media_base64);
-    if (!effectiveBody && !effectiveHasMedia) {
+    if (!effectiveBody && !effectiveHasMedia && !effectiveHasRich) {
       mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
       return res.status(400).json({ success: false, error: 'Isi pesan campaign tidak boleh kosong tanpa media' });
     }
 
     if (req.body?.quiet_hours_respect !== undefined) {
-      patch.quiet_hours_respect = Boolean(req.body.quiet_hours_respect);
+      patch.quiet_hours_respect = db.parseStrictBoolean(req.body.quiet_hours_respect, existing.quiet_hours_respect) === true;
     }
     if (req.body?.tag_id !== undefined) {
       const nextTagId = req.body.tag_id ? Number(req.body.tag_id) : null;
@@ -1810,7 +1848,18 @@ async function updateCampaign(req, res) {
       }
     }
 
-    if (req.body?.send_options !== undefined || req.body?.sendMediaAsDocument !== undefined || req.body?.sendMediaAsSticker !== undefined || req.body?.sendAudioAsVoice !== undefined || req.body?.sendMediaAsHd !== undefined || req.body?.isViewOnce !== undefined || req.body?.sendVideoAsGif !== undefined) {
+    if (
+      req.body?.send_options !== undefined ||
+      req.body?.sendMediaAsDocument !== undefined ||
+      req.body?.sendMediaAsSticker !== undefined ||
+      req.body?.sendAudioAsVoice !== undefined ||
+      req.body?.sendMediaAsHd !== undefined ||
+      req.body?.isViewOnce !== undefined ||
+      req.body?.sendVideoAsGif !== undefined ||
+      req.body?.location !== undefined ||
+      req.body?.poll !== undefined ||
+      req.body?.event !== undefined
+    ) {
       patch.send_options = extractRichSendOptions(req.body);
     }
 
@@ -1846,7 +1895,15 @@ async function cloneCampaign(req, res) {
     if (!hasSessionAccess(req.auth, source.session_id)) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
-    const scheduledAt = normalizeScheduleDate(req.body?.scheduled_at) || new Date(Date.now() + 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+    let scheduledAt;
+    if (req.body?.scheduled_at !== undefined && req.body?.scheduled_at !== null && req.body?.scheduled_at !== '') {
+      scheduledAt = normalizeScheduleDate(req.body.scheduled_at);
+      if (!scheduledAt) {
+        return res.status(400).json({ success: false, error: 'Format tanggal scheduled_at tidak valid' });
+      }
+    } else {
+      scheduledAt = new Date(Date.now() + 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+    }
     const nextTitle = String(req.body?.title || `${source.title} (Salinan)`).trim().slice(0, 120);
     const cloned = db.createScheduledCampaign({
       session_id: source.session_id,

@@ -56,6 +56,35 @@ test('Clean page routes, public self-registration, privilege safety, quota enfor
       assert.equal(html.includes('cdn.tailwindcss.com'), false);
     }
 
+    // 1b. Auth vector assets & compiled CSS classes are served cleanly
+    for (const assetPath of ['/images/auth-illustration.svg', '/images/auth-corner-cards.svg']) {
+      const assetRes = await fetch(`${baseUrl}${assetPath}`);
+      assert.equal(assetRes.status, 200, `${assetPath} returns 200`);
+      assert.match(assetRes.headers.get('content-type') || '', /svg/i);
+      const svgText = await assetRes.text();
+      assert.ok(svgText.includes('<svg'), `${assetPath} contains valid SVG root`);
+    }
+    const cssBuilt = fs.readFileSync(path.join(__dirname, '..', 'public', 'vendor', 'tailwind.min.css'), 'utf8');
+    for (const cls of ['.app-auth-stage', '.app-auth-input', '.app-auth-btn-white', 'html.dark .app-auth-stage']) {
+      assert.ok(cssBuilt.includes(cls), `Compiled CSS bundle includes ${cls}`);
+    }
+    const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    for (const requiredId of [
+      'tabLoginCredentials',
+      'tabLoginApiKey',
+      'loginCredentialsForm',
+      'authForm',
+      'login2faBox',
+      'registerForm',
+      'regPolicyInfo',
+      'regClosedNotice',
+      'btnForgotPasswordNote',
+    ]) {
+      assert.ok(indexHtml.includes(`id="${requiredId}"`), `index.html preserves #${requiredId}`);
+    }
+    assert.ok(indexHtml.includes('/images/auth-illustration.svg'));
+    assert.ok(indexHtml.includes('/images/auth-corner-cards.svg'));
+
     // 2. Unauthenticated status exposes registration policy safely
     const initStatusRes = await fetch(`${baseUrl}/api/auth/status`);
     assert.equal(initStatusRes.status, 200);

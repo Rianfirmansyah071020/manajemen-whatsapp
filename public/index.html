@@ -22,23 +22,25 @@
   </a>
 
   <!-- Adaptive Top Command Bar -->
-  <header class="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--header-glass)] backdrop-blur-xl">
-    <div class="max-w-[1520px] mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
-      <div class="flex items-center gap-2.5 min-w-0">
+  <header id="mainHeader" class="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--header-glass)] backdrop-blur-xl">
+    <div id="headerInnerContainer" class="max-w-[1520px] mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
+      <div class="flex items-center gap-2.5 min-w-0 flex-1">
         <button
           type="button"
           id="btnMobileMenu"
           aria-expanded="false"
           aria-controls="mobileNavDrawer"
+          aria-label="Buka menu navigasi"
           class="md:hidden app-btn app-btn-sm app-btn-secondary shrink-0 px-2.5"
         >
           <i data-lucide="menu" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-          <span>Menu</span>
+          <span class="hidden sm:inline">Menu</span>
         </button>
 
         <a
           href="/"
           data-route="/"
+          id="headerPublicBrandLink"
           class="flex items-center gap-2.5 min-w-0 min-h-[44px] rounded-xl pr-1.5 group"
         >
           <div
@@ -62,9 +64,18 @@
             ></span>
           </div>
         </a>
+
+        <div id="headerDashboardHero" class="hidden min-w-0 flex-1">
+          <p id="headerBreadcrumbPath" class="text-xs font-medium app-text-muted truncate">
+            Halaman / Dasbor &amp; Akun
+          </p>
+          <h1 id="workspacePageTitle" class="text-xl sm:text-2xl lg:text-[26px] font-bold tracking-tight app-text-primary leading-tight truncate">
+            Dasbor &amp; Akun
+          </h1>
+        </div>
       </div>
 
-      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <div id="headerRightControls" class="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <nav id="publicNavLinks" aria-label="Navigasi publik" class="hidden md:flex items-center gap-1">
           <a
             href="/"
@@ -114,66 +125,80 @@
           </a>
         </nav>
 
-        <span
-          id="socketStatusBadge"
-          class="hidden app-badge app-badge-neutral shrink-0"
-        >
-          <span id="socketStatusDot" class="app-live-dot" aria-hidden="true"></span>
-          <span id="socketStatusText">Belum Masuk</span>
-        </span>
+        <div id="headerPillWrap" class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div id="dashboardQuickSearchWrap" class="hidden relative w-36 2xl:w-52">
+            <label for="dashboardQuickSearchInput" class="sr-only">Cari cepat di menu aktif</label>
+            <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+            <input
+              id="dashboardQuickSearchInput"
+              type="search"
+              placeholder="Cari cepat..."
+              class="app-input app-input-pill pl-9 text-xs"
+            />
+          </div>
 
-        <a
-          href="/dashboard"
-          data-route="/dashboard"
-          id="btnOpenDashboard"
-          class="hidden app-btn app-btn-primary text-xs sm:text-sm"
-        >
-          <i data-lucide="layout-grid" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-          <span>Buka Konsol</span>
-        </a>
+          <span
+            id="socketStatusBadge"
+            title="Status koneksi real-time Socket.IO"
+            class="hidden app-badge app-badge-neutral shrink-0 px-2.5 2xl:px-3"
+          >
+            <span id="socketStatusDot" class="app-live-dot" aria-hidden="true"></span>
+            <span id="socketStatusText" class="hidden 2xl:inline">Belum Masuk</span>
+          </span>
 
-        <button
-          type="button"
-          id="btnNewSession"
-          aria-label="Tambah akun WhatsApp"
-          class="hidden app-btn app-btn-primary text-xs sm:text-sm"
-        >
-          <i data-lucide="plus" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-          <span id="btnNewSessionLabel" class="hidden sm:inline">Tambah Akun</span>
-        </button>
+          <a
+            href="/dashboard"
+            data-route="/dashboard"
+            id="btnOpenDashboard"
+            class="hidden app-btn app-btn-primary text-xs sm:text-sm"
+          >
+            <i data-lucide="layout-grid" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+            <span>Buka Konsol</span>
+          </a>
 
-        <button
-          type="button"
-          id="btnProfileModal"
-          aria-label="Profil dan keamanan akun"
-          class="hidden app-btn app-btn-secondary text-xs sm:text-sm pl-2 pr-3"
-        >
-          <span id="authAvatarInitial" class="w-6 h-6 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-[11px] shrink-0" aria-hidden="true">AK</span>
-          <span id="authRoleLabel" class="hidden md:inline max-w-[140px] truncate">Akun</span>
-        </button>
+          <button
+            type="button"
+            id="btnNewSession"
+            aria-label="Tambah akun WhatsApp"
+            class="hidden app-btn app-btn-primary text-xs sm:text-sm rounded-full"
+          >
+            <i data-lucide="plus" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+            <span id="btnNewSessionLabel" class="hidden sm:inline">Tambah Akun</span>
+          </button>
 
-        <button
-          type="button"
-          id="btnThemeToggle"
-          aria-label="Ubah tema terang atau gelap"
-          title="Ubah tema terang atau gelap"
-          class="app-btn app-btn-secondary px-0 w-11 shrink-0"
-        >
-          <i data-lucide="moon" id="themeIconMoon" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-          <i data-lucide="sun" id="themeIconSun" class="w-4 h-4 shrink-0 hidden" aria-hidden="true"></i>
-          <span class="sr-only" id="themeToggleText">Mode Gelap</span>
-        </button>
+          <button
+            type="button"
+            id="btnThemeToggle"
+            aria-label="Ubah tema terang atau gelap"
+            title="Ubah tema terang atau gelap"
+            class="app-btn app-btn-secondary app-btn-circle shrink-0"
+          >
+            <i data-lucide="moon" id="themeIconMoon" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+            <i data-lucide="sun" id="themeIconSun" class="w-4 h-4 shrink-0 hidden" aria-hidden="true"></i>
+            <span class="sr-only" id="themeToggleText">Mode Gelap</span>
+          </button>
 
-        <button
-          type="button"
-          id="btnLogoutAuth"
-          aria-label="Keluar dari konsol"
-          title="Keluar dari konsol"
-          class="hidden app-btn app-btn-ghost hover:bg-[var(--danger-surface)] hover:text-[var(--danger-text)] text-xs sm:text-sm"
-        >
-          <i data-lucide="log-out" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-          <span class="hidden sm:inline">Keluar</span>
-        </button>
+          <button
+            type="button"
+            id="btnLogoutAuth"
+            aria-label="Keluar dari konsol"
+            title="Keluar dari konsol"
+            class="hidden app-btn app-btn-ghost rounded-full hover:bg-[var(--danger-surface)] hover:text-[var(--danger-text)] text-xs sm:text-sm px-2.5 2xl:px-3.5"
+          >
+            <i data-lucide="log-out" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+            <span class="hidden 2xl:inline">Keluar</span>
+          </button>
+
+          <button
+            type="button"
+            id="btnProfileModal"
+            aria-label="Profil dan keamanan akun"
+            class="hidden app-btn app-btn-secondary rounded-full text-xs sm:text-sm pl-1.5 pr-1.5 2xl:pr-3"
+          >
+            <span id="authAvatarInitial" class="w-8 h-8 rounded-full bg-[var(--brand-primary)] text-[var(--brand-ink)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">AK</span>
+            <span id="authRoleLabel" class="hidden 2xl:inline max-w-[140px] truncate">Akun</span>
+          </button>
+        </div>
       </div>
     </div>
   </header>
@@ -916,341 +941,456 @@
     <!-- PUBLIC VIEW: LOGIN (/login) -->
     <section
       id="loginView"
-      class="hidden max-w-4xl mx-auto my-4 sm:my-10 app-card overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch"
+      class="hidden min-h-[calc(100vh-4rem)] app-auth-stage flex flex-col justify-center"
       aria-label="Masuk ke dashboard gateway"
     >
-      <div class="lg:col-span-5 bg-[var(--brand-surface)] border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] p-6 sm:p-8 flex flex-col justify-between gap-6">
-        <div class="space-y-3">
-          <span class="app-badge app-badge-emerald text-[11px]">
-            <i data-lucide="shield-check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-            <span>Akses Terproteksi</span>
-          </span>
-          <h1 class="text-2xl font-bold tracking-tight app-text-primary">
-            Masuk ke Konsol Gateway
+      <div class="app-auth-wave app-auth-wave-glow" aria-hidden="true"></div>
+      <div class="app-auth-wave app-auth-wave-primary" aria-hidden="true"></div>
+
+      <div class="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-0 sm:pt-10 lg:pt-10 lg:pb-0 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[auto_1fr] gap-8 lg:gap-x-12 lg:gap-y-4 items-center flex-1">
+        <!-- Top-Left Greeting -->
+        <div class="lg:col-span-7 lg:row-start-1 space-y-2.5">
+          <h1 class="text-3xl sm:text-4xl lg:text-[44px] font-light tracking-tight leading-tight text-white">
+            Selamat Datang Kembali!
           </h1>
-          <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-            Gunakan akun Admin atau Operator unit Anda untuk mengelola sesi WhatsApp, antrean pengiriman, dan kotak masuk percakapan.
+          <p class="text-sm sm:text-base text-white/85 max-w-xl leading-relaxed">
+            Masuk ke konsol multi-sesi untuk mengelola perangkat WhatsApp, antrean pengiriman, dan percakapan tim layanan.
           </p>
         </div>
-        <div class="space-y-2.5 text-xs app-text-secondary border-t border-[var(--brand-border-soft)] pt-4">
-          <p class="font-bold app-text-primary">Dua jalur autentikasi tersedia:</p>
-          <p class="flex items-start gap-2">
-            <i data-lucide="check-circle-2" class="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" aria-hidden="true"></i>
-            <span>Username &amp; Password untuk operator harian dan administrator.</span>
-          </p>
-          <p class="flex items-start gap-2">
-            <i data-lucide="check-circle-2" class="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" aria-hidden="true"></i>
-            <span>Header <code class="font-mono font-semibold">X-API-Key</code> untuk akses langsung menggunakan Master Key atau Session Key.</span>
-          </p>
-        </div>
-      </div>
 
-      <div class="lg:col-span-7 p-6 sm:p-8 space-y-5">
-        <div class="app-tab-tray w-full grid grid-cols-2" role="tablist" aria-label="Metode autentikasi">
-          <button
-            type="button"
-            role="tab"
-            id="tabLoginCredentials"
-            aria-selected="true"
-            aria-controls="loginCredentialsForm"
-            class="app-tab is-active text-xs"
-          >
-            Username &amp; Password
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="tabLoginApiKey"
-            aria-selected="false"
-            aria-controls="authForm"
-            class="app-tab text-xs"
-          >
-            Pakai X-API-Key
-          </button>
-        </div>
+        <!-- Right Column: Transparent Minimal Form -->
+        <div class="lg:col-span-5 lg:col-start-8 lg:row-start-1 lg:row-span-2 lg:self-center pb-4 lg:pb-12 w-full max-w-md mx-auto lg:mx-0 space-y-5">
+          <div class="space-y-3">
+            <h2 class="text-2xl sm:text-[28px] font-normal tracking-tight text-white">
+              Masuk
+            </h2>
 
-        <form id="loginCredentialsForm" role="tabpanel" aria-labelledby="tabLoginCredentials" class="space-y-4" novalidate>
-          <div>
-            <label for="loginUsername" class="app-label">Username</label>
-            <input
-              id="loginUsername"
-              type="text"
-              required
-              autocomplete="username"
-              placeholder="Masukkan username"
-              class="app-input"
-            />
-          </div>
-
-          <div>
-            <label for="loginPassword" class="app-label">Password</label>
-            <div class="relative">
-              <input
-                id="loginPassword"
-                type="password"
-                required
-                autocomplete="current-password"
-                placeholder="Masukkan password"
-                class="app-input pr-20"
-              />
+            <div class="app-auth-tab-tray w-full" role="tablist" aria-label="Metode autentikasi">
               <button
                 type="button"
-                id="btnToggleLoginPassword"
-                aria-label="Tampilkan atau sembunyikan password"
-                aria-pressed="false"
-                class="absolute right-0 top-0 min-h-[44px] min-w-[44px] px-3 text-xs font-semibold app-text-secondary hover:app-text-primary rounded-r-[0.625rem]"
+                role="tab"
+                id="tabLoginCredentials"
+                aria-selected="true"
+                aria-controls="loginCredentialsForm"
+                class="app-auth-tab is-active"
               >
-                Lihat
+                Username &amp; Password
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tabLoginApiKey"
+                aria-selected="false"
+                aria-controls="authForm"
+                class="app-auth-tab"
+              >
+                Pakai X-API-Key
               </button>
             </div>
           </div>
 
-          <div id="login2faBox" class="hidden app-subcard p-3.5 space-y-2.5 border border-[var(--brand-border-soft)]">
-            <p class="text-xs font-bold app-text-primary">Verifikasi Dua Faktor (2FA Authenticator)</p>
-            <p id="login2faUserNote" class="text-[11px] app-text-muted"></p>
+          <form id="loginCredentialsForm" role="tabpanel" aria-labelledby="tabLoginCredentials" class="space-y-3.5" novalidate>
             <div>
-              <label for="login2faCodeInput" class="app-label">Kode 6-digit Authenticator atau Kode Pemulihan</label>
-              <input id="login2faCodeInput" type="text" autocomplete="one-time-code" placeholder="123456 atau XXXX-XXXX" class="app-input font-mono text-sm" />
+              <label for="loginUsername" class="sr-only">Username</label>
+              <div class="app-auth-input-wrap">
+                <span class="app-auth-input-icon" aria-hidden="true">
+                  <i data-lucide="user" class="w-4 h-4"></i>
+                </span>
+                <input
+                  id="loginUsername"
+                  type="text"
+                  required
+                  autocomplete="username"
+                  placeholder="Username"
+                  class="app-auth-input"
+                />
+              </div>
             </div>
-            <button type="button" id="btnCancel2faLogin" class="app-btn app-btn-xs app-btn-secondary">Ganti Akun Login</button>
-          </div>
 
-          <p id="loginCredentialsError" class="hidden app-alert-danger px-3 py-2 text-xs font-medium" role="alert"></p>
+            <div>
+              <label for="loginPassword" class="sr-only">Password</label>
+              <div class="app-auth-input-wrap">
+                <span class="app-auth-input-icon" aria-hidden="true">
+                  <i data-lucide="lock" class="w-4 h-4"></i>
+                </span>
+                <input
+                  id="loginPassword"
+                  type="password"
+                  required
+                  autocomplete="current-password"
+                  placeholder="Password"
+                  class="app-auth-input app-auth-input-has-toggle"
+                />
+                <button
+                  type="button"
+                  id="btnToggleLoginPassword"
+                  data-icon-toggle="true"
+                  aria-label="Tampilkan password"
+                  aria-pressed="false"
+                  class="app-auth-eye-btn"
+                >
+                  <span data-eye-open><i data-lucide="eye" class="w-4 h-4" aria-hidden="true"></i></span>
+                  <span data-eye-off class="hidden"><i data-lucide="eye-off" class="w-4 h-4" aria-hidden="true"></i></span>
+                </button>
+              </div>
+            </div>
 
-          <button
-            type="submit"
-            id="btnLoginSubmit"
-            class="app-btn app-btn-primary w-full text-sm"
-          >
-            <i data-lucide="log-in" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-            <span>Masuk ke Dashboard</span>
-          </button>
-        </form>
-
-        <form id="authForm" role="tabpanel" aria-labelledby="tabLoginApiKey" class="hidden space-y-4" novalidate>
-          <p class="text-xs app-text-secondary">
-            Gunakan <code class="font-mono font-semibold">MASTER_API_KEY</code> dari file <code class="font-mono">.env</code> atau kunci sesi per akun (<code class="font-mono">wa_sk_...</code>).
-          </p>
-          <div>
-            <label for="inputApiKey" class="app-label">X-API-Key</label>
-            <div class="relative">
-              <input
-                id="inputApiKey"
-                type="password"
-                required
-                autocomplete="off"
-                placeholder="Tempel API key di sini"
-                class="app-input font-mono pr-20"
-              />
+            <div class="flex items-center justify-end gap-3">
               <button
                 type="button"
-                id="btnToggleKeyVisibility"
-                aria-label="Tampilkan atau sembunyikan API key"
-                aria-pressed="false"
-                class="absolute right-0 top-0 min-h-[44px] min-w-[44px] px-3 text-xs font-semibold app-text-secondary hover:app-text-primary rounded-r-[0.625rem]"
+                id="btnForgotPasswordNote"
+                class="app-auth-link text-xs"
               >
-                Lihat
+                Lupa Password?
               </button>
             </div>
-          </div>
-          <p id="authFormError" class="hidden app-alert-danger px-3 py-2 text-xs font-medium" role="alert"></p>
-          <button
-            type="submit"
-            class="app-btn app-btn-primary w-full text-sm"
-          >
-            <i data-lucide="key-round" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-            <span>Hubungkan dengan API Key</span>
-          </button>
-        </form>
 
-        <div class="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs app-text-muted">
-          <a href="/register" data-route="/register" id="linkLoginToRegister" class="min-h-[44px] inline-flex items-center font-semibold text-[var(--brand-surface-text)] hover:underline">
-            Belum punya akun? Daftar Akun Pengguna
-          </a>
-          <a href="/" data-route="/" class="min-h-[44px] inline-flex items-center font-medium app-text-primary hover:underline">
-            Kembali ke Beranda
-          </a>
+            <div id="login2faBox" class="hidden app-card p-4 space-y-2.5 border-[var(--brand-border-soft)]">
+              <p class="text-xs font-bold app-text-primary">Verifikasi Dua Faktor (2FA Authenticator)</p>
+              <p id="login2faUserNote" class="text-[11px] app-text-muted"></p>
+              <div>
+                <label for="login2faCodeInput" class="app-label">Kode 6-digit Authenticator atau Kode Pemulihan</label>
+                <input id="login2faCodeInput" type="text" autocomplete="one-time-code" placeholder="123456 atau XXXX-XXXX" class="app-input font-mono text-sm" />
+              </div>
+              <button type="button" id="btnCancel2faLogin" class="app-btn app-btn-xs app-btn-secondary">Ganti Akun Login</button>
+            </div>
+
+            <p id="loginCredentialsError" class="hidden app-alert-danger px-3.5 py-2.5 text-xs font-medium shadow-sm" role="alert"></p>
+
+            <div class="pt-1">
+              <button
+                type="submit"
+                id="btnLoginSubmit"
+                class="app-auth-btn-white w-full sm:w-auto sm:min-w-[164px]"
+              >
+                <i data-lucide="log-in" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                <span>Masuk</span>
+              </button>
+            </div>
+          </form>
+
+          <form id="authForm" role="tabpanel" aria-labelledby="tabLoginApiKey" class="hidden space-y-3.5" novalidate>
+            <p class="text-xs leading-relaxed text-white/90">
+              Gunakan <code class="font-mono font-semibold text-white">MASTER_API_KEY</code> dari file <code class="font-mono text-white">.env</code> atau kunci sesi per akun (<code class="font-mono text-white">wa_sk_...</code>).
+            </p>
+            <div>
+              <label for="inputApiKey" class="sr-only">X-API-Key</label>
+              <div class="app-auth-input-wrap">
+                <span class="app-auth-input-icon" aria-hidden="true">
+                  <i data-lucide="key-round" class="w-4 h-4"></i>
+                </span>
+                <input
+                  id="inputApiKey"
+                  type="password"
+                  required
+                  autocomplete="off"
+                  placeholder="Tempel X-API-Key di sini"
+                  class="app-auth-input app-auth-input-has-toggle font-mono"
+                />
+                <button
+                  type="button"
+                  id="btnToggleKeyVisibility"
+                  data-icon-toggle="true"
+                  aria-label="Tampilkan API key"
+                  aria-pressed="false"
+                  class="app-auth-eye-btn"
+                >
+                  <span data-eye-open><i data-lucide="eye" class="w-4 h-4" aria-hidden="true"></i></span>
+                  <span data-eye-off class="hidden"><i data-lucide="eye-off" class="w-4 h-4" aria-hidden="true"></i></span>
+                </button>
+              </div>
+            </div>
+            <p id="authFormError" class="hidden app-alert-danger px-3.5 py-2.5 text-xs font-medium shadow-sm" role="alert"></p>
+            <div class="pt-1">
+              <button
+                type="submit"
+                class="app-auth-btn-white w-full sm:w-auto sm:min-w-[196px]"
+              >
+                <i data-lucide="key-round" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                <span>Hubungkan API Key</span>
+              </button>
+            </div>
+          </form>
+
+          <div class="pt-1 flex flex-wrap items-center justify-start gap-6">
+            <a href="/register" data-route="/register" id="linkLoginToRegister" class="app-auth-link font-semibold">
+              atau Daftar Akun
+            </a>
+            <a href="/" data-route="/" class="app-auth-link opacity-85 hover:opacity-100">
+              Kembali ke Beranda
+            </a>
+          </div>
+        </div>
+
+        <!-- Bottom-Left Editorial Vector Illustration -->
+        <div class="lg:col-span-7 lg:row-start-2 lg:self-end pt-2 lg:pt-4">
+          <img
+            src="/images/auth-illustration.svg"
+            alt="Ilustrasi akses konsol gateway WhatsApp"
+            class="w-full max-w-sm sm:max-w-md lg:max-w-[540px] h-auto mx-auto lg:mx-0 block select-none"
+          />
         </div>
       </div>
+
+      <!-- Subtle Corner Mini Cards matching Reference -->
+      <img
+        src="/images/auth-corner-cards.svg"
+        alt=""
+        aria-hidden="true"
+        class="hidden lg:block pointer-events-none select-none absolute bottom-0 right-2 w-44 xl:w-52 z-0 opacity-95"
+      />
     </section>
 
     <!-- PUBLIC VIEW: REGISTER (/register) -->
     <section
       id="registerView"
-      class="hidden max-w-4xl mx-auto my-4 sm:my-10 app-card overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch"
+      class="hidden min-h-[calc(100vh-4rem)] app-auth-stage flex flex-col justify-center"
       aria-label="Registrasi pengguna biasa"
     >
-      <div class="lg:col-span-5 bg-[var(--brand-surface)] border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] p-6 sm:p-8 flex flex-col justify-between gap-6">
-        <div class="space-y-3">
-          <span class="app-badge app-badge-emerald text-[11px]">
-            <i data-lucide="user-plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-            <span>Pendaftaran Mandiri</span>
-          </span>
-          <h1 class="text-2xl font-bold tracking-tight app-text-primary">
-            Daftar Akun Pengguna Biasa
+      <div class="app-auth-wave app-auth-wave-glow" aria-hidden="true"></div>
+      <div class="app-auth-wave app-auth-wave-primary" aria-hidden="true"></div>
+
+      <div class="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-0 sm:pt-10 lg:pt-10 lg:pb-0 grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[auto_1fr] gap-8 lg:gap-x-12 lg:gap-y-4 items-center flex-1">
+        <!-- Top-Left Greeting + Active Registration Policy -->
+        <div class="lg:col-span-7 lg:row-start-1 space-y-3">
+          <h1 class="text-3xl sm:text-4xl lg:text-[44px] font-light tracking-tight leading-tight text-white">
+            Bergabung Bersama Kami!
           </h1>
-          <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
+          <p class="text-sm sm:text-base text-white/85 max-w-xl leading-relaxed">
             Buat akun untuk mengakses konsol, mengelola buku kontak per sesi, dan menghubungkan akun WhatsApp sesuai kuota gateway.
           </p>
-        </div>
-
-        <div
-          id="regPolicyInfo"
-          class="app-card p-4 text-xs leading-relaxed app-text-secondary"
-        >
-          Memeriksa kebijakan pendaftaran...
-        </div>
-      </div>
-
-      <div class="lg:col-span-7 p-6 sm:p-8 space-y-5">
-        <div
-          id="regClosedNotice"
-          class="hidden app-alert-amber p-4 space-y-3"
-          role="alert"
-        >
-          <p class="text-sm font-bold">
-            Pendaftaran Mandiri Sedang Ditutup
-          </p>
-          <p class="text-xs leading-relaxed">
-            Administrator menonaktifkan pembuatan akun baru secara mandiri. Silakan hubungi Admin untuk pembuatan akun atau masuk dengan akun yang sudah ada.
-          </p>
-          <a
-            href="/login"
-            data-route="/login"
-            class="app-btn app-btn-primary text-xs"
+          <div
+            id="regPolicyInfo"
+            class="app-auth-policy-pill px-4 py-2.5 text-xs leading-relaxed max-w-xl"
           >
-            Masuk ke Akun yang Ada
-          </a>
+            Memeriksa kebijakan pendaftaran...
+          </div>
         </div>
 
-        <form id="registerForm" class="space-y-4" novalidate>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label for="regFullName" class="app-label">Nama Lengkap</label>
-              <input
-                id="regFullName"
-                type="text"
-                required
-                autocomplete="name"
-                placeholder="Nama lengkap Anda"
-                class="app-input"
-              />
-            </div>
-            <div>
-              <label for="regUsername" class="app-label">Username</label>
-              <input
-                id="regUsername"
-                type="text"
-                required
-                autocomplete="username"
-                placeholder="huruf, angka, ., _, -"
-                class="app-input font-mono"
-              />
-            </div>
+        <!-- Right Column: Transparent Minimal Register Form -->
+        <div class="lg:col-span-5 lg:col-start-8 lg:row-start-1 lg:row-span-2 lg:self-center pb-4 lg:pb-12 w-full max-w-md mx-auto lg:mx-0 space-y-4">
+          <h2 class="text-2xl sm:text-[28px] font-normal tracking-tight text-white">
+            Daftar Akun
+          </h2>
+
+          <div
+            id="regClosedNotice"
+            class="hidden app-card p-5 space-y-3 border-[var(--amber-border)]"
+            role="alert"
+          >
+            <p class="text-sm font-bold app-text-primary">
+              Pendaftaran Mandiri Sedang Ditutup
+            </p>
+            <p class="text-xs leading-relaxed app-text-secondary">
+              Administrator menonaktifkan pembuatan akun baru secara mandiri. Silakan hubungi Admin untuk pembuatan akun atau masuk dengan akun yang sudah ada.
+            </p>
+            <a
+              href="/login"
+              data-route="/login"
+              class="app-btn app-btn-primary text-xs"
+            >
+              Masuk ke Akun yang Ada
+            </a>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <form id="registerForm" class="space-y-3.5" novalidate>
             <div>
-              <label for="regPassword" class="app-label">Password</label>
-              <div class="relative">
+              <label for="regFullName" class="sr-only">Nama Lengkap</label>
+              <div class="app-auth-input-wrap">
+                <span class="app-auth-input-icon" aria-hidden="true">
+                  <i data-lucide="user" class="w-4 h-4"></i>
+                </span>
+                <input
+                  id="regFullName"
+                  type="text"
+                  required
+                  autocomplete="name"
+                  placeholder="Nama Lengkap"
+                  class="app-auth-input"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label for="regUsername" class="sr-only">Username</label>
+              <div class="app-auth-input-wrap">
+                <span class="app-auth-input-icon" aria-hidden="true">
+                  <i data-lucide="at-sign" class="w-4 h-4"></i>
+                </span>
+                <input
+                  id="regUsername"
+                  type="text"
+                  required
+                  autocomplete="username"
+                  placeholder="Username (huruf, angka, ., _, -)"
+                  class="app-auth-input font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label for="regPassword" class="sr-only">Password</label>
+              <div class="app-auth-input-wrap">
+                <span class="app-auth-input-icon" aria-hidden="true">
+                  <i data-lucide="lock" class="w-4 h-4"></i>
+                </span>
                 <input
                   id="regPassword"
                   type="password"
                   required
                   autocomplete="new-password"
-                  placeholder="Min. 6 karakter"
-                  class="app-input pr-20"
+                  placeholder="Password (min. 6 karakter)"
+                  class="app-auth-input app-auth-input-has-toggle"
                 />
                 <button
                   type="button"
                   id="btnToggleRegPassword"
-                  aria-label="Tampilkan atau sembunyikan password pendaftaran"
+                  data-icon-toggle="true"
+                  aria-label="Tampilkan password pendaftaran"
                   aria-pressed="false"
-                  class="absolute right-0 top-0 min-h-[44px] min-w-[44px] px-3 text-xs font-semibold app-text-secondary hover:app-text-primary rounded-r-[0.625rem]"
+                  class="app-auth-eye-btn"
                 >
-                  Lihat
+                  <span data-eye-open><i data-lucide="eye" class="w-4 h-4" aria-hidden="true"></i></span>
+                  <span data-eye-off class="hidden"><i data-lucide="eye-off" class="w-4 h-4" aria-hidden="true"></i></span>
                 </button>
               </div>
             </div>
+
             <div>
-              <label for="regConfirmPassword" class="app-label">Konfirmasi Password</label>
-              <input
-                id="regConfirmPassword"
-                type="password"
-                required
-                autocomplete="new-password"
-                placeholder="Ulangi password"
-                class="app-input"
-              />
+              <label for="regConfirmPassword" class="sr-only">Konfirmasi Password</label>
+              <div class="app-auth-input-wrap">
+                <span class="app-auth-input-icon" aria-hidden="true">
+                  <i data-lucide="shield-check" class="w-4 h-4"></i>
+                </span>
+                <input
+                  id="regConfirmPassword"
+                  type="password"
+                  required
+                  autocomplete="new-password"
+                  placeholder="Konfirmasi Password"
+                  class="app-auth-input app-auth-input-has-toggle"
+                />
+                <button
+                  type="button"
+                  data-toggle-pwd="regConfirmPassword"
+                  data-icon-toggle="true"
+                  aria-label="Tampilkan konfirmasi password"
+                  aria-pressed="false"
+                  class="app-auth-eye-btn"
+                >
+                  <span data-eye-open><i data-lucide="eye" class="w-4 h-4" aria-hidden="true"></i></span>
+                  <span data-eye-off class="hidden"><i data-lucide="eye-off" class="w-4 h-4" aria-hidden="true"></i></span>
+                </button>
+              </div>
             </div>
-          </div>
 
-          <div class="flex items-start gap-2.5 pt-1">
-            <input
-              id="regAgreeTerms"
-              type="checkbox"
-              class="app-checkbox mt-2.5"
-            />
-            <label for="regAgreeTerms" class="min-h-[44px] flex flex-wrap items-center gap-1 text-xs app-text-secondary cursor-pointer">
-              <span>Saya memahami dan menyetujui</span>
+            <div class="flex items-start gap-2.5 pt-0.5">
+              <input
+                id="regAgreeTerms"
+                type="checkbox"
+                class="app-auth-checkbox mt-3"
+              />
+              <label for="regAgreeTerms" class="min-h-[44px] flex flex-wrap items-center gap-1 text-xs text-white/90 cursor-pointer">
+                <span>Saya memahami dan menyetujui</span>
+                <button
+                  type="button"
+                  id="btnRegViewTerms"
+                  class="min-h-[44px] px-1 inline-flex items-center font-semibold underline decoration-white/80 text-white hover:decoration-white"
+                >
+                  Ketentuan Penggunaan &amp; Privasi
+                </button>
+              </label>
+            </div>
+
+            <p id="registerFormError" class="hidden app-alert-danger px-3.5 py-2.5 text-xs font-medium shadow-sm" role="alert"></p>
+
+            <div class="pt-1">
               <button
-                type="button"
-                id="btnRegViewTerms"
-                class="min-h-[44px] px-1 inline-flex items-center font-semibold underline text-[var(--brand-surface-text)]"
+                type="submit"
+                id="btnRegisterSubmit"
+                class="app-auth-btn-white w-full sm:w-auto sm:min-w-[200px]"
               >
-                Ketentuan Penggunaan &amp; Privasi
+                <i data-lucide="user-plus" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                <span>Daftar &amp; Masuk</span>
               </button>
-            </label>
+            </div>
+          </form>
+
+          <div class="pt-1 flex flex-wrap items-center justify-start gap-6">
+            <a href="/login" data-route="/login" class="app-auth-link font-semibold">
+              atau Masuk di sini
+            </a>
+            <a href="/" data-route="/" class="app-auth-link opacity-85 hover:opacity-100">
+              Kembali ke Beranda
+            </a>
           </div>
+        </div>
 
-          <p id="registerFormError" class="hidden app-alert-danger px-3 py-2 text-xs font-medium" role="alert"></p>
-
-          <button
-            type="submit"
-            id="btnRegisterSubmit"
-            class="app-btn app-btn-primary w-full text-sm"
-          >
-            <i data-lucide="user-plus" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-            <span>Daftar &amp; Masuk ke Dashboard</span>
-          </button>
-        </form>
-
-        <div class="pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs app-text-muted">
-          <a href="/login" data-route="/login" class="min-h-[44px] inline-flex items-center font-semibold text-[var(--brand-surface-text)] hover:underline">
-            Sudah punya akun? Masuk di sini
-          </a>
-          <a href="/" data-route="/" class="min-h-[44px] inline-flex items-center font-medium app-text-primary hover:underline">
-            Kembali ke Beranda
-          </a>
+        <!-- Bottom-Left Editorial Vector Illustration -->
+        <div class="lg:col-span-7 lg:row-start-2 lg:self-end pt-2 lg:pt-4">
+          <img
+            src="/images/auth-illustration.svg"
+            alt="Ilustrasi pendaftaran akun gateway WhatsApp"
+            class="w-full max-w-sm sm:max-w-md lg:max-w-[540px] h-auto mx-auto lg:mx-0 block select-none"
+          />
         </div>
       </div>
+
+      <!-- Subtle Corner Mini Cards matching Reference -->
+      <img
+        src="/images/auth-corner-cards.svg"
+        alt=""
+        aria-hidden="true"
+        class="hidden lg:block pointer-events-none select-none absolute bottom-0 right-2 w-44 xl:w-52 z-0 opacity-95"
+      />
     </section>
 
     <!-- AUTHENTICATED MULTI-MENU CONSOLE SHELL (/dashboard) -->
-    <div id="dashboardWorkspace" class="hidden flex flex-col lg:flex-row gap-6 items-start">
-      <!-- Desktop Sidebar Rail -->
-      <aside class="hidden lg:flex lg:flex-col w-64 shrink-0 sticky top-20 max-h-[calc(100vh-6rem)] app-card p-3.5 gap-3">
-        <nav id="desktopNavList" aria-label="Menu utama konsol" class="app-scroll-thin flex-1 overflow-y-auto space-y-4 pr-0.5"></nav>
-        <div id="sidebarAccountSummary" class="app-subcard p-3 text-xs space-y-1.5"></div>
+    <div id="dashboardWorkspace" class="hidden max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-8 pt-1 pb-8">
+      <!-- Desktop Full-Height Sidebar Rail -->
+      <aside id="dashboardSidebar" class="hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 lg:left-0 lg:w-[276px] lg:z-30 app-sidebar-shell px-5 py-6 gap-4">
+        <a
+          href="/"
+          data-route="/"
+          class="flex items-center gap-3 px-2 pb-5 border-b border-[var(--border-subtle)] group shrink-0"
+        >
+          <div
+            class="w-10 h-10 rounded-xl bg-[var(--brand-primary)] text-[var(--brand-ink)] flex items-center justify-center shrink-0 shadow-sm transition-transform duration-150 group-hover:scale-[1.03]"
+            aria-hidden="true"
+          >
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+              <circle cx="9.5" cy="12" r="0.8" fill="currentColor" />
+              <circle cx="12.5" cy="12" r="0.8" fill="currentColor" />
+              <circle cx="15.5" cy="12" r="0.8" fill="currentColor" />
+            </svg>
+          </div>
+          <div class="min-w-0">
+            <span class="block text-base font-extrabold tracking-tight app-text-primary leading-none truncate">
+              WA GATEWAY
+            </span>
+            <span class="block text-[11px] font-semibold app-text-muted mt-1 truncate">
+              Multi-Session Console
+            </span>
+          </div>
+        </a>
+
+        <nav id="desktopNavList" aria-label="Menu utama konsol" class="app-scroll-thin app-sidebar-nav flex-1 overflow-y-auto space-y-4 -mr-5 pr-5"></nav>
+        <div id="sidebarAccountSummary" class="app-sidebar-promo text-xs shrink-0"></div>
       </aside>
 
       <!-- Workspace Main Content -->
       <div class="flex-1 min-w-0 w-full space-y-5">
-        <!-- Active View Context Header -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
-          <div class="min-w-0 space-y-0.5">
-            <h1 id="workspacePageTitle" class="text-xl sm:text-2xl font-bold tracking-tight app-text-primary truncate">
-              Dasbor &amp; Akun
-            </h1>
-            <p id="workspacePageSubtitle" class="text-xs sm:text-sm app-text-muted">
-              Pantau kapasitas sesi, tautkan perangkat QR, dan uji kirim cepat.
-            </p>
-          </div>
+        <!-- Active View Context Bar -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <p id="workspacePageSubtitle" class="text-xs sm:text-sm app-text-muted">
+            Pantau kapasitas sesi, tautkan perangkat QR, dan uji kirim cepat.
+          </p>
           <div id="workspaceHeaderActions" class="flex items-center gap-2 shrink-0">
             <button
               type="button"
               id="btnRefreshAll"
-              class="app-btn app-btn-sm app-btn-secondary"
+              class="app-btn app-btn-sm app-btn-secondary rounded-full"
             >
               <i data-lucide="refresh-cw" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
               <span>Muat Ulang Data</span>
@@ -1299,107 +1439,187 @@
             Mode Operator: Anda dapat memindai QR, memantau status, dan mengirim pesan melalui akun WhatsApp yang ditugaskan oleh Admin.
           </section>
 
-          <!-- Independent Operational Telemetry Cards -->
+          <!-- Horizon KPI Strip -->
           <section aria-label="Ringkasan operasional gateway">
-            <div id="overviewMetricsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 items-stretch">
-              <div class="app-kpi-tile flex flex-col justify-between gap-2">
-                <div class="flex items-center justify-between gap-2">
-                  <p class="text-xs font-semibold app-text-muted">Sesi Terhubung</p>
-                  <span class="w-8 h-8 rounded-lg bg-[var(--brand-surface)] text-[var(--brand-surface-text)] flex items-center justify-center shrink-0" aria-hidden="true">
-                    <i data-lucide="wifi" class="w-4 h-4"></i>
-                  </span>
-                </div>
-                <p class="flex items-baseline gap-1.5 flex-wrap tabular-nums">
-                  <span id="metricConnectedCount" class="text-2xl font-bold tracking-tight app-text-primary">0</span>
-                  <span class="text-xs font-medium app-text-muted">/ <span id="metricTotalCount">0</span> akun</span>
-                </p>
-              </div>
-              <div class="app-kpi-tile flex flex-col justify-between gap-2">
-                <div class="flex items-center justify-between gap-2">
-                  <p class="text-xs font-semibold app-text-muted">Antrean Berjalan</p>
-                  <span class="w-8 h-8 rounded-lg bg-[var(--amber-surface)] text-[var(--amber-text)] flex items-center justify-center shrink-0" aria-hidden="true">
-                    <i data-lucide="layers" class="w-4 h-4"></i>
-                  </span>
-                </div>
-                <div class="space-y-0.5">
-                  <p class="text-sm font-mono font-bold app-text-primary tabular-nums">
-                    <span id="metricQueueWaiting">0</span> tunggu / <span id="metricQueueActive" class="text-[var(--brand-surface-text)]">0</span> proses
+            <div id="overviewMetricsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4 items-stretch">
+              <div class="app-kpi-tile flex items-center gap-3.5">
+                <span class="app-kpi-icon-circle" aria-hidden="true">
+                  <i data-lucide="wifi" class="w-5 h-5"></i>
+                </span>
+                <div class="min-w-0">
+                  <p class="text-xs font-medium app-text-muted truncate">Sesi Terhubung</p>
+                  <p class="text-xl font-bold tracking-tight app-text-primary tabular-nums truncate">
+                    <span id="metricConnectedCount">0</span> <span class="text-xs font-medium app-text-muted">/ <span id="metricTotalCount">0</span></span>
                   </p>
-                  <p id="metricQueueMode" class="text-xs app-text-muted truncate">Memeriksa...</p>
                 </div>
               </div>
-              <div class="app-kpi-tile flex flex-col justify-between gap-2">
-                <div class="flex items-center justify-between gap-2">
-                  <p class="text-xs font-semibold app-text-muted">Lalu Lintas Pesan</p>
-                  <span class="w-8 h-8 rounded-lg bg-[var(--brand-surface)] text-[var(--brand-surface-text)] flex items-center justify-center shrink-0" aria-hidden="true">
-                    <i data-lucide="send" class="w-4 h-4"></i>
-                  </span>
+
+              <div class="app-kpi-tile flex items-center gap-3.5">
+                <span class="app-kpi-icon-circle" aria-hidden="true">
+                  <i data-lucide="layers" class="w-5 h-5"></i>
+                </span>
+                <div class="min-w-0">
+                  <p class="text-xs font-medium app-text-muted truncate">Antrean Aktif</p>
+                  <p class="text-lg font-bold tracking-tight app-text-primary tabular-nums truncate">
+                    <span id="metricQueueWaiting">0</span> <span class="text-xs font-semibold text-[var(--brand-primary)]">/ <span id="metricQueueActive">0</span></span>
+                  </p>
+                  <p id="metricQueueMode" class="text-[11px] app-text-muted truncate">Memeriksa...</p>
                 </div>
-                <p class="flex items-baseline gap-2.5 flex-wrap tabular-nums">
-                  <span id="metricTotalSent" class="text-2xl font-bold tracking-tight app-text-primary">0</span>
-                  <span class="app-badge app-badge-danger font-mono text-[11px]"><span id="metricFailedLogs">0</span> gagal</span>
-                </p>
               </div>
-              <div id="metricHealthTile" class="app-kpi-tile flex flex-col justify-between gap-2">
-                <div class="flex items-center justify-between gap-2">
-                  <p class="text-xs font-semibold app-text-muted">Kesehatan Server</p>
-                  <span class="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] text-[var(--text-secondary)] flex items-center justify-center shrink-0" aria-hidden="true">
-                    <i data-lucide="cpu" class="w-4 h-4"></i>
-                  </span>
+
+              <div class="app-kpi-tile flex items-center gap-3.5">
+                <span class="app-kpi-icon-circle" aria-hidden="true">
+                  <i data-lucide="send" class="w-5 h-5"></i>
+                </span>
+                <div class="min-w-0">
+                  <p class="text-xs font-medium app-text-muted truncate">Pesan Terkirim</p>
+                  <p class="text-xl font-bold tracking-tight app-text-primary tabular-nums truncate">
+                    <span id="metricTotalSent">0</span>
+                  </p>
+                  <p class="text-[11px] font-semibold text-[var(--danger-text)] tabular-nums truncate">
+                    <span id="metricFailedLogs">0</span> gagal
+                  </p>
                 </div>
-                <div class="space-y-0.5 tabular-nums">
-                  <p class="text-lg font-mono font-bold tracking-tight app-text-primary">
+              </div>
+
+              <div class="app-kpi-tile flex items-center gap-3.5">
+                <span class="app-kpi-icon-circle" aria-hidden="true">
+                  <i data-lucide="message-circle" class="w-5 h-5"></i>
+                </span>
+                <div class="min-w-0">
+                  <p class="text-xs font-medium app-text-muted truncate">Pesan Masuk</p>
+                  <p class="text-xl font-bold tracking-tight app-text-primary tabular-nums truncate">
+                    <span id="metricInboundTotal">0</span>
+                  </p>
+                  <p class="text-[11px] app-text-muted truncate">Periode aktif</p>
+                </div>
+              </div>
+
+              <div class="app-kpi-tile flex items-center gap-3.5">
+                <span class="app-kpi-icon-circle" aria-hidden="true">
+                  <i data-lucide="bot" class="w-5 h-5"></i>
+                </span>
+                <div class="min-w-0">
+                  <p class="text-xs font-medium app-text-muted truncate">Auto-Reply</p>
+                  <p class="text-xl font-bold tracking-tight app-text-primary tabular-nums truncate">
+                    <span id="metricAutoReplyHits">0</span>
+                  </p>
+                  <p class="text-[11px] app-horizon-delta-up truncate">Terpicu</p>
+                </div>
+              </div>
+
+              <div id="metricHealthTile" class="app-kpi-tile flex items-center gap-3.5">
+                <span class="app-kpi-icon-circle" aria-hidden="true">
+                  <i data-lucide="cpu" class="w-5 h-5"></i>
+                </span>
+                <div class="min-w-0">
+                  <p class="text-xs font-medium app-text-muted truncate">Memori Server</p>
+                  <p class="text-lg font-bold tracking-tight app-text-primary tabular-nums truncate">
                     <span id="metricMemoryRss">0 MB</span>
                   </p>
-                  <p class="text-xs font-mono app-text-muted">Uptime: <span id="metricUptime">0 dtk</span></p>
+                  <p class="text-[11px] font-mono app-text-muted truncate">Up: <span id="metricUptime">0 dtk</span></p>
                 </div>
               </div>
             </div>
           </section>
 
-          <!-- Operational Analytics Panel (Funnel, WIB Hourly Heatmap, Top Auto-Reply, Quotas) -->
-          <section id="dashboardAnalyticsSection" class="app-card p-4 sm:p-5 space-y-3" aria-label="Analitik Operasional Pesan">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <!-- Horizon Bento Operational Analytics -->
+          <section id="dashboardAnalyticsSection" class="space-y-5" aria-label="Analitik Operasional Pesan">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 class="text-sm font-bold tracking-tight app-text-primary inline-flex items-center gap-1.5">
-                  <i data-lucide="bar-chart-3" class="w-4 h-4 text-[var(--brand-surface-text)]" aria-hidden="true"></i>
-                  <span>Analitik Pengiriman, Jam Sibuk WIB &amp; Kuota</span>
+                <h2 class="text-base font-bold tracking-tight app-text-primary">
+                  Ringkasan Performa &amp; Analitik Gateway
                 </h2>
-                <p class="text-xs app-text-muted">Pantau konversi funnel pengiriman, jam puncak lalu lintas, dan top aturan auto-reply.</p>
+                <p class="text-xs app-text-muted">Pantau tren trafik harian, jam sibuk WIB, kuota sesi, dan funnel pengiriman pesan.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <select id="analyticsSessionFilter" aria-label="Filter sesi analitik" class="app-input sm:w-44 text-xs">
                   <option value="">Semua Sesi</option>
                 </select>
-                <select id="analyticsDaysSelect" aria-label="Rentang hari analitik" class="app-input sm:w-28 text-xs">
+                <select id="analyticsDaysSelect" aria-label="Rentang hari analitik" class="app-input sm:w-32 text-xs">
                   <option value="7" selected>7 Hari</option>
                   <option value="30">30 Hari</option>
                   <option value="1">Hari Ini</option>
                 </select>
-                <button type="button" id="btnRefreshAnalytics" aria-label="Muat ulang analitik" class="app-btn app-btn-sm app-btn-secondary shrink-0">Segarkan</button>
+                <button type="button" id="btnRefreshAnalytics" aria-label="Muat ulang analitik" class="app-btn app-btn-sm app-btn-secondary rounded-xl shrink-0">
+                  <i data-lucide="bar-chart-3" class="w-4 h-4 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
+                  <span>Segarkan</span>
+                </button>
               </div>
             </div>
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              <div class="lg:col-span-5 app-subcard p-3.5 space-y-2.5 text-xs">
-                <p class="font-bold app-text-primary">Funnel Pengiriman &amp; Top Auto-Reply</p>
-                <div id="analyticsFunnelBox" class="space-y-1.5">
+
+            <!-- Analytics Row 1: Dual-Spline Trend Chart + Daily Stacked Capsule Bars -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+              <article id="analyticsTrendLineCard" class="lg:col-span-6 app-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-subtle)] text-xs font-semibold app-text-muted">
+                    <i data-lucide="calendar" class="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
+                    <span id="analyticsTrendRangeBadge">7 Hari Terakhir</span>
+                  </span>
+                  <span class="app-horizon-icon-sq" aria-hidden="true">
+                    <i data-lucide="trending-up" class="w-4 h-4"></i>
+                  </span>
+                </div>
+                <div id="analyticsTrendLineBox" class="min-h-[190px] flex flex-col justify-between gap-3">
+                  <p class="text-xs app-text-muted">Memuat grafik tren pesan...</p>
+                </div>
+              </article>
+
+              <article id="analyticsDailyCapsuleCard" class="lg:col-span-6 app-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-base font-bold app-text-primary">Trafik Harian Bertumpuk</h3>
+                    <p class="text-xs app-text-muted">Perbandingan pesan keluar terkirim, masuk, dan gagal per hari</p>
+                  </div>
+                  <span class="app-horizon-icon-sq" aria-hidden="true">
+                    <i data-lucide="bar-chart-3" class="w-4 h-4"></i>
+                  </span>
+                </div>
+                <div id="analyticsDailyCapsuleBox" class="min-h-[190px] flex flex-col justify-between gap-3">
+                  <p class="text-xs app-text-muted">Memuat grafik batang harian...</p>
+                </div>
+              </article>
+            </div>
+
+            <!-- Analytics Row 2: Check Table (Quotas & Top Auto-Reply) + Hourly WIB Column Chart + Pie Funnel -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+              <article id="analyticsQuotaTableCard" class="lg:col-span-5 app-card p-5 sm:p-6 space-y-4 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="text-base font-bold app-text-primary">Kuota Harian &amp; Top Auto-Reply</h3>
+                  <span class="app-horizon-icon-sq" aria-hidden="true">
+                    <i data-lucide="list-checks" class="w-4 h-4"></i>
+                  </span>
+                </div>
+                <div id="analyticsQuotaSummaryBox" class="space-y-2 text-xs">
+                  <p class="app-text-muted">Memuat kuota sesi...</p>
+                </div>
+                <div id="analyticsTopAutoRepliesBox" class="pt-3 border-t border-[var(--border-subtle)] space-y-2 text-xs"></div>
+              </article>
+
+              <article id="analyticsHourlyColumnCard" class="lg:col-span-4 app-card p-5 sm:p-6 flex flex-col justify-between gap-3 min-w-0">
+                <div id="analyticsHeatmapBox" class="flex-1 flex flex-col justify-between gap-3 text-xs">
+                  <p class="app-text-muted">Memuat lalu lintas jam WIB...</p>
+                </div>
+              </article>
+
+              <article id="analyticsFunnelPieCard" class="lg:col-span-3 app-card p-5 sm:p-6 flex flex-col justify-between gap-3 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="text-base font-bold app-text-primary">Funnel Pengiriman</h3>
+                  <span class="app-horizon-icon-sq" aria-hidden="true">
+                    <i data-lucide="pie-chart" class="w-4 h-4"></i>
+                  </span>
+                </div>
+                <div id="analyticsFunnelBox" class="flex-1 flex flex-col justify-between gap-3 text-xs">
                   <p class="app-text-muted">Memuat metrik funnel...</p>
                 </div>
-                <div id="analyticsTopAutoRepliesBox" class="pt-2 border-t border-[var(--border-subtle)] space-y-1.5"></div>
-              </div>
-              <div class="lg:col-span-7 app-subcard p-3.5 space-y-3 text-xs">
-                <div id="analyticsHeatmapBox" class="space-y-2">
-                  <p class="app-text-muted">Memuat heatmap lalu lintas WIB...</p>
-                </div>
-                <div id="analyticsQuotaSummaryBox" class="pt-2 border-t border-[var(--border-subtle)] space-y-1.5"></div>
-              </div>
+              </article>
             </div>
           </section>
 
           <!-- Primary Split: Sessions Directory (8 cols) + Quick Send & Live Activity Rail (4 cols) -->
           <section class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
             <div class="xl:col-span-8 space-y-4 min-w-0">
-              <div class="app-card p-4 sm:p-5 space-y-3.5">
+              <div class="app-card p-5 space-y-4">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h2 class="text-base font-bold tracking-tight app-text-primary">Daftar Akun WhatsApp</h2>
@@ -1408,8 +1628,8 @@
                   <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
                     <div class="relative flex-1 sm:flex-initial sm:w-56 min-w-0">
                       <label for="sessionSearchInput" class="sr-only">Cari akun WhatsApp</label>
-                      <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                      <input id="sessionSearchInput" type="search" placeholder="Cari akun, ID, nomor..." class="app-input pl-9 text-xs" />
+                      <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                      <input id="sessionSearchInput" type="search" placeholder="Cari akun, ID, nomor..." class="app-input app-input-pill pl-9 text-xs" />
                     </div>
                     <div class="inline-flex items-center gap-1 shrink-0" role="group" aria-label="Tampilan daftar akun">
                       <button type="button" id="btnSessionsViewCards" aria-pressed="true" class="app-chip app-chip-compact is-active">
@@ -1461,7 +1681,7 @@
                 <button type="button" id="btnRetrySessions" class="app-btn app-btn-danger-solid text-xs">Coba Muat Ulang</button>
               </div>
               <div id="sessionsEmptyState" class="hidden app-card border-dashed p-10 text-center space-y-3">
-                <div class="w-11 h-11 rounded-2xl bg-[var(--bg-subtle)] text-[var(--text-muted)] mx-auto flex items-center justify-center" aria-hidden="true">
+                <div class="w-12 h-12 rounded-full bg-[var(--bg-subtle)] text-[var(--brand-primary)] mx-auto flex items-center justify-center" aria-hidden="true">
                   <i data-lucide="smartphone" class="w-5 h-5"></i>
                 </div>
                 <h3 id="sessionsEmptyTitle" class="text-base font-bold app-text-primary">Belum ada akun WhatsApp tersedia</h3>
@@ -1480,12 +1700,14 @@
 
             <!-- Companion Rail: Quick Send + Real-Time Activity -->
             <aside class="xl:col-span-4 space-y-5 min-w-0">
-              <article class="app-card p-4 sm:p-5 space-y-3.5">
+              <article class="app-card p-5 space-y-3.5">
                 <div class="flex items-center justify-between gap-2">
-                  <h2 class="text-sm font-bold app-text-primary flex items-center gap-2">
-                    <i data-lucide="send" class="w-4 h-4 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
-                    <span>Uji Kirim Cepat</span>
-                  </h2>
+                  <div class="flex items-center gap-2.5">
+                    <span class="app-horizon-icon-sq" aria-hidden="true">
+                      <i data-lucide="send" class="w-4 h-4"></i>
+                    </span>
+                    <h2 class="text-sm font-bold app-text-primary">Uji Kirim Cepat</h2>
+                  </div>
                   <button
                     type="button"
                     data-nav-target="kirim"
@@ -1519,12 +1741,14 @@
                 </form>
               </article>
 
-              <article class="app-card p-4 sm:p-5 space-y-3.5">
+              <article class="app-card p-5 space-y-3.5">
                 <div class="flex items-center justify-between gap-2">
-                  <h2 class="text-sm font-bold app-text-primary flex items-center gap-2">
-                    <i data-lucide="activity" class="w-4 h-4 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
-                    <span>Aktivitas Real-Time</span>
-                  </h2>
+                  <div class="flex items-center gap-2.5">
+                    <span class="app-horizon-icon-sq" aria-hidden="true">
+                      <i data-lucide="activity" class="w-4 h-4"></i>
+                    </span>
+                    <h2 class="text-sm font-bold app-text-primary">Aktivitas Real-Time</h2>
+                  </div>
                   <button type="button" id="btnRefreshLogs" class="app-btn app-btn-sm app-btn-secondary">Segarkan</button>
                 </div>
                 <div class="app-tab-tray w-full grid grid-cols-2" role="tablist" aria-label="Tampilan log">
@@ -1537,7 +1761,7 @@
                     <option value="">Semua Sesi</option>
                   </select>
                   <label for="liveLogLevelFilter" class="sr-only">Filter level log real-time</label>
-                  <select id="liveLogLevelFilter" class="app-input w-28 text-xs shrink-0">
+                  <select id="liveLogLevelFilter" class="app-input flex-1 min-w-[132px] text-xs">
                     <option value="all">Semua Level</option>
                     <option value="error">Error</option>
                     <option value="warn">Peringatan</option>
@@ -1548,8 +1772,8 @@
                 </div>
                 <div class="relative">
                   <label for="liveLogSearchInput" class="sr-only">Cari teks log real-time</label>
-                  <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                  <input id="liveLogSearchInput" type="search" placeholder="Filter teks log real-time..." class="app-input pl-9 text-xs" />
+                  <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                  <input id="liveLogSearchInput" type="search" placeholder="Filter teks log real-time..." class="app-input app-input-pill pl-9 text-xs" />
                 </div>
                 <div id="liveLogsPane" role="tabpanel" aria-labelledby="tabLiveLogs" class="app-scroll-thin space-y-2 max-h-[400px] overflow-y-auto pr-1" aria-live="polite"></div>
                 <div id="dbLogsPane" role="tabpanel" aria-labelledby="tabDbLogs" class="hidden app-scroll-thin space-y-2 max-h-[400px] overflow-y-auto pr-1"></div>
@@ -2108,7 +2332,7 @@
             <div id="sendPanelSchedule" data-send-panel="schedule" role="tabpanel" aria-labelledby="tabSendSchedule" class="hidden space-y-6 pt-4 border-t border-[var(--border-subtle)]">
               <div class="space-y-4">
                 <div class="flex items-center gap-2.5">
-                  <span class="w-8 h-8 rounded-lg bg-[var(--brand-surface)] text-[var(--brand-surface-text)] flex items-center justify-center shrink-0" aria-hidden="true">
+                  <span class="app-horizon-icon-sq" aria-hidden="true">
                     <i data-lucide="calendar-range" class="w-4 h-4"></i>
                   </span>
                   <div>
@@ -2246,7 +2470,7 @@
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <h3 class="text-sm font-bold app-text-primary">Daftar Campaign Terjadwal</h3>
                   <div class="flex flex-wrap items-center gap-2">
-                    <input id="campSearchInput" type="search" placeholder="Cari judul campaign..." class="app-input sm:w-48 text-xs" />
+                    <input id="campSearchInput" type="search" placeholder="Cari judul campaign..." class="app-input app-input-pill sm:w-48 text-xs" />
                     <select id="campStatusFilter" aria-label="Filter status campaign" class="app-input sm:w-36 text-xs">
                       <option value="">Semua Status</option>
                       <option value="pending">Pending</option>
@@ -2267,7 +2491,7 @@
               <div class="space-y-4 pt-5 border-t border-[var(--border-subtle)]">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div class="flex items-center gap-2.5">
-                    <span class="w-8 h-8 rounded-lg bg-[var(--amber-surface)] text-[var(--amber-text)] flex items-center justify-center shrink-0" aria-hidden="true">
+                    <span class="app-horizon-icon-sq bg-[var(--amber-surface)] text-[var(--amber-text)]" aria-hidden="true">
                       <i data-lucide="clock" class="w-4 h-4"></i>
                     </span>
                     <div>
@@ -2486,8 +2710,8 @@
                 <form id="contactsFilterForm" class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                   <div class="relative sm:col-span-2">
                     <label for="contactSearchInput" class="sr-only">Cari nama, nomor, atau atribut kontak</label>
-                    <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                    <input id="contactSearchInput" type="search" placeholder="Cari nama, nomor, atribut..." class="app-input pl-9 text-xs" />
+                    <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                    <input id="contactSearchInput" type="search" placeholder="Cari nama, nomor, atribut..." class="app-input app-input-pill pl-9 text-xs" />
                   </div>
                   <select id="contactTagFilter" aria-label="Filter tag kontak" class="app-input text-xs">
                     <option value="">Semua Tag</option>
@@ -2546,7 +2770,7 @@
             <!-- Synced WhatsApp Groups Management -->
             <div id="kontakGroupsPanel" role="tabpanel" aria-labelledby="tabKontakGroups" class="hidden space-y-3 pt-2">
               <div class="flex flex-col sm:flex-row gap-2.5">
-                <input id="groupSearchInput" type="search" placeholder="Cari nama grup atau ID @g.us..." class="app-input flex-1 min-w-0 text-xs" />
+                <input id="groupSearchInput" type="search" placeholder="Cari nama grup atau ID @g.us..." class="app-input app-input-pill flex-1 min-w-0 text-xs" />
                 <button type="button" id="btnRefreshSyncedGroups" class="app-btn app-btn-secondary shrink-0 text-xs">Muat Ulang Grup</button>
               </div>
 
@@ -2594,7 +2818,7 @@
                 </div>
                 <button type="button" id="btnRefreshQueueControls" class="app-btn app-btn-sm app-btn-secondary">Segarkan</button>
               </div>
-              <div id="queueControlsGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
+              <div id="queueControlsGrid" class="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3"></div>
             </div>
 
             <!-- Full Message Audit History -->
@@ -2618,7 +2842,7 @@
               <form id="historyFilterForm" class="app-subcard p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
                 <div class="sm:col-span-2">
                   <label for="histQueryInput" class="app-label">Kata Kunci</label>
-                  <input id="histQueryInput" type="search" placeholder="Cari nomor / isi pesan..." class="app-input text-xs" />
+                  <input id="histQueryInput" type="search" placeholder="Cari nomor / isi pesan..." class="app-input app-input-pill text-xs" />
                 </div>
                 <div>
                   <label for="histSessionSelect" class="app-label">Akun WhatsApp</label>
@@ -2704,8 +2928,8 @@
               <div id="inboxListPane" class="lg:col-span-4 flex flex-col gap-2.5 border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] pb-3 lg:pb-0 lg:pr-4 min-w-0 min-h-[280px] lg:min-h-0">
                 <div class="relative shrink-0">
                   <label for="inboxSearchInput" class="sr-only">Cari nomor atau nama kontak</label>
-                  <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                  <input id="inboxSearchInput" type="search" placeholder="Cari nomor / nama kontak..." class="app-input pl-9 text-xs" />
+                  <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                  <input id="inboxSearchInput" type="search" placeholder="Cari nomor / nama kontak..." class="app-input app-input-pill pl-9 text-xs" />
                 </div>
                 <div class="grid grid-cols-3 gap-1.5 shrink-0">
                   <select id="inboxAssignedFilter" aria-label="Filter penugasan operator" class="app-input text-[11px]">
@@ -2744,8 +2968,8 @@
                   </div>
                   <div class="relative w-full sm:w-48 shrink-0">
                     <label for="inboxThreadSearchInput" class="sr-only">Cari pesan dalam utas</label>
-                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                    <input id="inboxThreadSearchInput" type="search" placeholder="Cari dalam utas..." aria-label="Cari pesan dalam utas" class="app-input pl-8 text-xs" />
+                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                    <input id="inboxThreadSearchInput" type="search" placeholder="Cari dalam utas..." aria-label="Cari pesan dalam utas" class="app-input app-input-pill pl-9 text-xs" />
                   </div>
                 </div>
                 <div id="inboxPresenceBanner" class="hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[11px] app-text-secondary flex items-center gap-2 shrink-0"></div>
@@ -2846,7 +3070,7 @@
           <div id="otomasiTemplatesPanel" role="tabpanel" aria-labelledby="tabOtomasiTemplates" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <div class="lg:col-span-5 app-card p-5 space-y-4 min-w-0">
               <div class="flex items-start gap-2.5">
-                <span class="w-8 h-8 rounded-lg bg-[var(--brand-surface)] text-[var(--brand-surface-text)] flex items-center justify-center shrink-0 mt-0.5" aria-hidden="true">
+                <span class="app-horizon-icon-sq mt-0.5" aria-hidden="true">
                   <i data-lucide="file-code-2" class="w-4 h-4"></i>
                 </span>
                 <div>
@@ -2913,10 +3137,10 @@
                 <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
                   <div class="relative sm:w-44">
                     <label for="templateSearchInput" class="sr-only">Cari template</label>
-                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                    <input id="templateSearchInput" type="search" placeholder="Cari template..." class="app-input pl-8 text-xs" />
+                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                    <input id="templateSearchInput" type="search" placeholder="Cari template..." class="app-input app-input-pill pl-9 text-xs" />
                   </div>
-                  <input id="templateCategoryFilter" type="search" placeholder="Kategori..." class="app-input sm:w-32 text-xs" />
+                  <input id="templateCategoryFilter" type="search" placeholder="Kategori..." class="app-input app-input-pill sm:w-32 text-xs" />
                 </div>
               </div>
               <div id="templatesListContainer" class="space-y-2.5"></div>
@@ -2928,7 +3152,7 @@
           <div id="otomasiAutoReplyPanel" role="tabpanel" aria-labelledby="tabOtomasiAutoReply" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <div class="lg:col-span-5 app-card p-5 space-y-4 min-w-0">
               <div class="flex items-start gap-2.5">
-                <span class="w-8 h-8 rounded-lg bg-[var(--brand-surface)] text-[var(--brand-surface-text)] flex items-center justify-center shrink-0 mt-0.5" aria-hidden="true">
+                <span class="app-horizon-icon-sq mt-0.5" aria-hidden="true">
                   <i data-lucide="bot" class="w-4 h-4"></i>
                 </span>
                 <div>
@@ -3064,8 +3288,8 @@
                 <div class="flex flex-wrap items-center gap-2">
                   <div class="relative sm:w-44">
                     <label for="arSearchInput" class="sr-only">Cari kata kunci auto-reply</label>
-                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                    <input id="arSearchInput" type="search" placeholder="Cari kata kunci..." class="app-input pl-8 text-xs" />
+                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                    <input id="arSearchInput" type="search" placeholder="Cari kata kunci..." class="app-input app-input-pill pl-9 text-xs" />
                   </div>
                   <select id="arSessionFilter" aria-label="Filter sesi auto-reply" class="app-input sm:w-36 text-xs">
                     <option value="">Semua Sesi</option>
@@ -3121,7 +3345,7 @@
           <div id="otomasiTokensPanel" role="tabpanel" aria-labelledby="tabOtomasiTokens" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <div class="lg:col-span-5 app-card p-5 space-y-4 min-w-0">
               <div class="flex items-start gap-2.5">
-                <span class="w-8 h-8 rounded-lg bg-[var(--brand-surface)] text-[var(--brand-surface-text)] flex items-center justify-center shrink-0 mt-0.5" aria-hidden="true">
+                <span class="app-horizon-icon-sq mt-0.5" aria-hidden="true">
                   <i data-lucide="tags" class="w-4 h-4"></i>
                 </span>
                 <div>
@@ -3210,10 +3434,10 @@
                 <div class="flex flex-wrap items-center gap-2">
                   <div class="relative flex-1 min-w-[160px]">
                     <label for="tokenSearchInput" class="sr-only">Cari kata kunci atau teks token</label>
-                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                    <input id="tokenSearchInput" type="search" placeholder="Cari label, token, variabel..." class="app-input pl-8 text-xs" />
+                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                    <input id="tokenSearchInput" type="search" placeholder="Cari label, token, variabel..." class="app-input app-input-pill pl-9 text-xs" />
                   </div>
-                  <input id="tokenCategoryFilter" type="search" placeholder="Kategori..." aria-label="Filter kategori kata kunci" class="app-input sm:w-28 text-xs" />
+                  <input id="tokenCategoryFilter" type="search" placeholder="Kategori..." aria-label="Filter kategori kata kunci" class="app-input app-input-pill sm:w-28 text-xs" />
                   <select id="tokenSessionFilter" aria-label="Filter cakupan akun kata kunci" class="app-input sm:w-44 text-xs">
                     <option value="">Semua Cakupan</option>
                     <option value="__global__">Global (Semua Akun)</option>
@@ -3338,7 +3562,7 @@
                   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <h3 class="text-sm font-bold app-text-primary">Riwayat Pengiriman Webhook</h3>
                     <div class="flex flex-wrap items-center gap-2">
-                      <input id="webhookEventFilter" type="search" placeholder="Filter event..." class="app-input sm:w-36 text-xs" />
+                      <input id="webhookEventFilter" type="search" placeholder="Filter event..." class="app-input app-input-pill sm:w-36 text-xs" />
                       <select id="webhookSuccessFilter" aria-label="Filter status pengiriman webhook" class="app-input sm:w-28 text-xs">
                         <option value="">Semua</option>
                         <option value="true">Sukses</option>
@@ -3362,8 +3586,8 @@
                 <div class="flex flex-wrap items-center gap-2">
                   <div class="relative sm:w-52">
                     <label for="apiExplorerSearchInput" class="sr-only">Cari endpoint OpenAPI</label>
-                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                    <input id="apiExplorerSearchInput" type="search" placeholder="Cari path atau ringkasan..." class="app-input pl-8 text-xs" />
+                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                    <input id="apiExplorerSearchInput" type="search" placeholder="Cari path atau ringkasan..." class="app-input app-input-pill pl-9 text-xs" />
                   </div>
                   <select id="apiExplorerMethodFilter" aria-label="Filter metode HTTP endpoint" class="app-input sm:w-28 text-xs">
                     <option value="">Semua Method</option>
@@ -3410,18 +3634,18 @@
 
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               <div class="lg:col-span-6 space-y-3 min-w-0">
-                <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                  <div class="relative sm:col-span-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <div class="relative flex-1 min-w-[190px]">
                     <label for="userSearchInput" class="sr-only">Cari pengguna</label>
-                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                    <input id="userSearchInput" type="search" placeholder="Cari username / nama..." class="app-input pl-8 text-xs" />
+                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                    <input id="userSearchInput" type="search" placeholder="Cari username / nama..." class="app-input app-input-pill pl-9 text-xs" />
                   </div>
-                  <select id="userRoleFilter" aria-label="Filter peran pengguna" class="app-input text-xs">
+                  <select id="userRoleFilter" aria-label="Filter peran pengguna" class="app-input flex-1 min-w-[136px] text-xs">
                     <option value="">Semua Peran</option>
                     <option value="user">Pengguna (Operator)</option>
                     <option value="admin">Admin</option>
                   </select>
-                  <select id="userActiveFilter" aria-label="Filter status aktif pengguna" class="app-input text-xs">
+                  <select id="userActiveFilter" aria-label="Filter status aktif pengguna" class="app-input flex-1 min-w-[136px] text-xs">
                     <option value="">Semua Status</option>
                     <option value="true">Aktif</option>
                     <option value="false">Nonaktif</option>
@@ -3692,11 +3916,11 @@
                   <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
                     <div class="relative sm:col-span-2">
                       <label for="auditSearchInput" class="sr-only">Cari audit log</label>
-                      <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                      <input id="auditSearchInput" type="search" placeholder="Cari keterangan / target..." class="app-input pl-8 text-xs" />
+                      <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                      <input id="auditSearchInput" type="search" placeholder="Cari keterangan / target..." class="app-input app-input-pill pl-9 text-xs" />
                     </div>
-                    <input id="auditActionFilter" type="search" placeholder="Filter aksi..." class="app-input text-xs" />
-                    <input id="auditActorFilter" type="search" placeholder="Filter aktor..." class="app-input text-xs" />
+                    <input id="auditActionFilter" type="search" placeholder="Filter aksi..." class="app-input app-input-pill text-xs" />
+                    <input id="auditActorFilter" type="search" placeholder="Filter aktor..." class="app-input app-input-pill text-xs" />
                   </div>
                   <div class="grid grid-cols-2 gap-2">
                     <input id="auditDateFrom" type="date" aria-label="Dari tanggal audit" title="Dari tanggal" class="app-input font-mono text-xs" />
@@ -3721,7 +3945,7 @@
     aria-labelledby="sessionModalTitle"
     class="hidden fixed inset-0 z-40 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-lg app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-lg app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <h2 id="sessionModalTitle" class="text-lg font-bold app-text-primary">Tambah Akun WhatsApp</h2>
         <button type="button" data-close-modal="sessionModal" aria-label="Tutup dialog akun" class="app-btn app-btn-ghost p-0 shrink-0">
@@ -3871,7 +4095,7 @@
     aria-labelledby="qrModalTitle"
     class="hidden fixed inset-0 z-40 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-md app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-md app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <div class="min-w-0">
           <h2 id="qrModalTitle" class="text-lg font-bold app-text-primary truncate">Tautkan Perangkat WhatsApp</h2>
@@ -3937,7 +4161,7 @@
     aria-labelledby="singleTargetModalTitle"
     class="hidden fixed inset-0 z-40 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-lg app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-lg app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <div class="min-w-0">
           <h2 id="singleTargetModalTitle" class="text-lg font-bold app-text-primary truncate">Pilih Kontak atau Grup Tujuan</h2>
@@ -3960,8 +4184,8 @@
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
         <div class="relative sm:col-span-7">
           <label for="singleTargetModalSearch" class="sr-only">Cari kontak atau grup tujuan</label>
-          <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-          <input id="singleTargetModalSearch" type="search" placeholder="Cari nama, nomor, catatan, atau nama grup..." class="app-input pl-8 text-xs" />
+          <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+          <input id="singleTargetModalSearch" type="search" placeholder="Cari nama, nomor, catatan, atau nama grup..." class="app-input app-input-pill pl-9 text-xs" />
         </div>
         <select id="singleTargetModalTagFilter" aria-label="Filter tag kontak tujuan tunggal" class="app-input sm:col-span-5 text-xs">
           <option value="">Semua Tag</option>
@@ -3981,7 +4205,7 @@
     aria-labelledby="groupsModalTitle"
     class="hidden fixed inset-0 z-40 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-2xl app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-2xl app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <div class="min-w-0">
           <h2 id="groupsModalTitle" class="text-lg font-bold app-text-primary truncate">Kelola &amp; Daftar Grup WhatsApp</h2>
@@ -4049,8 +4273,8 @@
       <div id="groupsListSection" class="space-y-3">
         <div class="relative flex flex-col sm:flex-row gap-2">
           <label for="groupsModalSearchInput" class="sr-only">Cari nama grup atau ID @g.us</label>
-          <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-          <input id="groupsModalSearchInput" type="search" placeholder="Cari nama grup atau ID @g.us..." class="app-input pl-8 flex-1 text-xs" />
+          <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+          <input id="groupsModalSearchInput" type="search" placeholder="Cari nama grup atau ID @g.us..." class="app-input app-input-pill pl-9 flex-1 text-xs" />
         </div>
         <div id="groupsListContainer" class="app-scroll-thin space-y-2 max-h-72 overflow-y-auto pr-1"></div>
         <div id="groupsModalPaginationBar"></div>
@@ -4066,7 +4290,7 @@
     aria-labelledby="sessionAccessTitle"
     class="hidden fixed inset-0 z-40 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-lg app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-lg app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <div class="min-w-0">
           <h2 id="sessionAccessTitle" class="text-lg font-bold app-text-primary truncate">Akses Pengguna Sesi</h2>
@@ -4096,7 +4320,7 @@
     aria-labelledby="profileModalTitle"
     class="hidden fixed inset-0 z-40 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-xl app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-xl app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <h2 id="profileModalTitle" class="text-lg font-bold app-text-primary">Profil &amp; Keamanan Akun</h2>
         <button type="button" data-close-modal="profileModal" aria-label="Tutup dialog profil" class="app-btn app-btn-ghost p-0 shrink-0">
@@ -4248,7 +4472,7 @@
     aria-labelledby="campaignRunsTitle"
     class="hidden fixed inset-0 z-40 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-2xl app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-2xl app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <div class="min-w-0">
           <h2 id="campaignRunsTitle" class="text-lg font-bold app-text-primary truncate">Detail Eksekusi Campaign</h2>
@@ -4282,7 +4506,7 @@
     aria-labelledby="messageDetailTitle"
     class="hidden fixed inset-0 z-50 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-2xl app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-2xl app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <h2 id="messageDetailTitle" class="text-lg font-bold app-text-primary truncate">Detail Pesan</h2>
         <button type="button" data-close-modal="messageDetailModal" aria-label="Tutup detail pesan" class="app-btn app-btn-ghost p-0 shrink-0">
@@ -4306,7 +4530,7 @@
     aria-labelledby="queueJobsTitle"
     class="hidden fixed inset-0 z-50 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-2xl app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-2xl app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <div class="min-w-0">
           <h2 id="queueJobsTitle" class="text-lg font-bold app-text-primary truncate">Daftar Pekerjaan Antrean</h2>
@@ -4331,7 +4555,7 @@
     aria-labelledby="termsModalTitle"
     class="hidden fixed inset-0 z-50 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-lg app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-lg app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <h2 id="termsModalTitle" class="text-lg font-bold app-text-primary">
           Ketentuan Layanan &amp; Privasi Gateway
@@ -4376,7 +4600,7 @@
     aria-labelledby="waStatusProfileTitle"
     class="hidden fixed inset-0 z-40 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
   >
-    <div class="w-full max-w-lg app-modal-panel app-surface-elevated rounded-xl p-5 sm:p-6 space-y-4">
+    <div class="w-full max-w-lg app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
       <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <div class="min-w-0">
           <h2 id="waStatusProfileTitle" class="text-lg font-bold app-text-primary truncate">Status &amp; Profil WhatsApp</h2>
@@ -4442,7 +4666,7 @@
   </div>
 
   <div id="inboxContactModal" role="dialog" aria-modal="true" aria-labelledby="inboxProfileTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
-    <div class="app-modal-panel app-surface-elevated rounded-2xl border border-[var(--border-control)] max-w-md w-full p-5 space-y-4 my-auto">
+    <div class="app-modal-panel app-surface-elevated rounded-[20px] max-w-md w-full p-5 space-y-4 my-auto">
       <div class="flex items-start justify-between gap-3">
         <div class="flex items-center gap-3 min-w-0">
           <img id="inboxProfileAvatar" src="" alt="Foto profil kontak" class="hidden w-12 h-12 rounded-full object-cover border border-[var(--border-subtle)] shrink-0" />
@@ -4485,7 +4709,7 @@
   </div>
 
   <div id="duplicateContactsModal" role="dialog" aria-modal="true" aria-labelledby="duplicateContactsModalTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
-    <div class="app-modal-panel app-surface-elevated rounded-2xl border border-[var(--border-control)] max-w-2xl w-full p-5 space-y-4 my-auto">
+    <div class="app-modal-panel app-surface-elevated rounded-[20px] max-w-2xl w-full p-5 space-y-4 my-auto">
       <div class="flex items-center justify-between gap-2">
         <div>
           <h3 id="duplicateContactsModalTitle" class="text-base font-bold app-text-primary">Deteksi &amp; Gabungkan Kontak Duplikat</h3>
@@ -4507,7 +4731,7 @@
     role="menu"
     aria-label="Menu kelola akun WhatsApp"
     data-card-menu-panel=""
-    class="hidden fixed z-[35] w-48 app-surface-elevated rounded-xl border border-[var(--border-control)] p-1.5 space-y-1 text-xs"
+    class="hidden fixed z-[35] w-48 app-surface-elevated rounded-2xl border border-[var(--border-subtle)] p-1.5 space-y-1 text-xs"
   ></div>
 
   <script src="/socket.io/socket.io.js"></script>

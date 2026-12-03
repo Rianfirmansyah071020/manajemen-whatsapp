@@ -168,9 +168,9 @@
           ? 'border-[var(--brand-primary)] bg-[var(--brand-surface)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-control)]';
         parts.push(`
-          <label class="min-h-[44px] flex items-center gap-2.5 p-2.5 rounded-lg border ${activeCard} cursor-pointer text-xs transition-colors">
+          <label class="min-h-[44px] flex items-center gap-2.5 p-2.5 rounded-xl border ${activeCard} cursor-pointer text-xs transition-colors">
             <input type="checkbox" data-pick-group="${escapeHtml(g.id)}" ${checked} class="app-checkbox shrink-0" />
-            <span class="w-7 h-7 rounded-lg bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0" aria-hidden="true">
+            <span class="w-8 h-8 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0" aria-hidden="true">
               <i data-lucide="users" class="w-3.5 h-3.5"></i>
             </span>
             <div class="min-w-0 flex-1 space-y-0.5">
@@ -207,9 +207,9 @@
           .map(([k, v]) => `${escapeHtml(k)}: ${escapeHtml(v)}`)
           .join(' | ');
         parts.push(`
-          <label class="min-h-[44px] flex items-center gap-2.5 p-2.5 rounded-lg border ${activeCard} cursor-pointer text-xs transition-colors">
+          <label class="min-h-[44px] flex items-center gap-2.5 p-2.5 rounded-xl border ${activeCard} cursor-pointer text-xs transition-colors">
             <input type="checkbox" data-pick-contact="${cid}" ${checked} class="app-checkbox shrink-0" />
-            <span class="w-7 h-7 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-center font-mono font-bold text-[11px] app-text-primary shrink-0" aria-hidden="true">${escapeHtml(initial)}</span>
+            <span class="w-8 h-8 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-center font-mono font-bold text-[11px] app-text-primary shrink-0" aria-hidden="true">${escapeHtml(initial)}</span>
             <div class="min-w-0 flex-1 space-y-0.5">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="font-semibold app-text-primary break-words">${escapeHtml(c.name || c.phone_number)}</span>
@@ -300,7 +300,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p data-picker-summary class="text-xs font-bold app-text-primary tabular-nums">0 target dipilih (0 kontak, 0 grup WA)</p>
           <div class="flex flex-wrap items-center gap-1.5">
-            <button type="button" data-picker-select-all class="app-btn app-btn-xs app-btn-secondary text-[var(--brand-surface-text)] border-[var(--brand-primary)]">Pilih Tampil</button>
+            <button type="button" data-picker-select-all class="app-btn app-btn-xs app-btn-secondary text-[var(--brand-surface-text)]">Pilih Tampil</button>
             <button type="button" data-picker-clear class="app-btn app-btn-xs app-btn-secondary">Kosongkan</button>
             <button type="button" data-picker-refresh class="app-btn app-btn-xs app-btn-secondary">Muat Ulang</button>
           </div>
@@ -308,7 +308,7 @@
         <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
           <div class="relative sm:col-span-5">
             <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-            <input type="search" data-picker-search placeholder="Cari nama, nomor kontak, atau nama grup..." class="app-input pl-8 text-xs" />
+            <input type="search" data-picker-search placeholder="Cari nama, nomor kontak, atau nama grup..." class="app-input app-input-pill pl-8 text-xs" />
           </div>
           <select data-picker-type aria-label="Filter tipe target" class="app-input sm:col-span-3 text-xs">
             <option value="all">Kontak &amp; Grup</option>

@@ -1332,6 +1332,16 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
   let arScopeSql = '';
   let sessScopeSql = '';
 
+  const buildEmptyDailyChart = () => {
+    const out = [];
+    for (let i = 0; i < safeDays; i += 1) {
+      const dayMs = startMs - (safeDays - 1 - i) * 86400_000;
+      const dayStr = new Date(dayMs + 7 * 3600_000).toISOString().slice(0, 10);
+      out.push({ day: dayStr, sent: 0, inbound: 0, failed: 0, total: 0 });
+    }
+    return out;
+  };
+
   if (sessionId) {
     params.session_id = sessionId;
     msgScopeSql = 'AND session_id = @session_id';
@@ -1342,6 +1352,7 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
       return {
         days: safeDays,
         funnel: { totalOutbound: 0, queued: 0, sent: 0, delivered: 0, read: 0, played: 0, failed: 0, totalInbound: 0, autoRepliesTriggered: 0 },
+        dailyChart: buildEmptyDailyChart(),
         hourlyWib: Array.from({ length: 24 }, (_, h) => ({ hour: String(h).padStart(2, '0'), outbound: 0, inbound: 0, total: 0 })),
         topAutoReplies: [],
         sessionQuotas: [],
@@ -1373,6 +1384,35 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
        WHERE created_at >= @startUtc ${msgScopeSql}`
     )
     .get(params);
+
+  const dailyRows = db
+    .prepare(
+      `SELECT
+         date(created_at, '+7 hours') AS day,
+         COALESCE(SUM(CASE WHEN direction = 'outbound' AND status IN ('sent', 'delivered', 'read', 'played') THEN 1 ELSE 0 END), 0) AS sent,
+         COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
+         COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0) AS inbound
+       FROM message_logs
+       WHERE created_at >= @startUtc ${msgScopeSql}
+       GROUP BY date(created_at, '+7 hours')
+       ORDER BY day ASC`
+    )
+    .all(params);
+  const dailyMap = new Map(dailyRows.map((r) => [String(r.day), r]));
+  const dailyChart = buildEmptyDailyChart().map((slot) => {
+    const hit = dailyMap.get(slot.day);
+    if (!hit) return slot;
+    const sent = Number(hit.sent || 0);
+    const inbound = Number(hit.inbound || 0);
+    const failed = Number(hit.failed || 0);
+    return {
+      day: slot.day,
+      sent,
+      inbound,
+      failed,
+      total: sent + inbound + failed,
+    };
+  });
 
   const hourlyRows = db
     .prepare(
@@ -1474,6 +1514,7 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
       totalInbound: Number(funnelRow?.totalInbound || 0),
       autoRepliesTriggered: Number(funnelRow?.autoRepliesTriggered || 0),
     },
+    dailyChart,
     hourlyWib,
     topAutoReplies,
     sessionQuotas,

@@ -60,8 +60,8 @@ export function renderOverviewMetrics() {
     healthTile.classList.toggle('hidden', !admin);
   }
   if (metricsGrid) {
-    metricsGrid.classList.toggle('lg:grid-cols-4', admin);
-    metricsGrid.classList.toggle('lg:grid-cols-3', !admin);
+    metricsGrid.classList.toggle('2xl:grid-cols-6', admin);
+    metricsGrid.classList.toggle('2xl:grid-cols-5', !admin);
   }
 
   const map = {
@@ -266,7 +266,7 @@ function ensureCardMenuPortal() {
     cardMenuPortalEl.setAttribute('aria-label', 'Menu kelola akun WhatsApp');
     cardMenuPortalEl.setAttribute('data-card-menu-panel', '');
     cardMenuPortalEl.className =
-      'hidden fixed z-[35] w-48 app-surface-elevated rounded-xl border border-[var(--border-control)] p-1.5 space-y-1 text-xs';
+      'hidden fixed z-[35] w-48 app-surface-elevated rounded-2xl border border-[var(--border-subtle)] p-1.5 space-y-1 text-xs';
     document.body.appendChild(cardMenuPortalEl);
   }
   if (!cardMenuPortalEl.dataset.menuBound) {
@@ -678,33 +678,40 @@ export function renderSessions() {
             : 'bg-[var(--brand-primary)]';
 
       return `
-        <article class="app-card app-session-card ${getSessionCardBorderClass(status)} p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0 relative" data-session-card="${escapeHtml(s.session_id)}">
+        <article class="app-card app-session-card p-5 flex flex-col justify-between gap-4 min-w-0 relative" data-session-card="${escapeHtml(s.session_id)}">
           <div class="space-y-3.5 min-w-0">
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div class="min-w-0 flex-1 space-y-1">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <h3 class="text-sm sm:text-base font-bold tracking-tight app-text-primary break-words">${escapeHtml(s.account_name)}</h3>
-                  <span class="app-badge app-badge-neutral text-[11px]">${escapeHtml(s.category || 'general')}</span>
-                  ${permBadge}
-                  ${warmupBadge}
+            <div class="space-y-2">
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div class="flex items-center gap-3 min-w-0 flex-1">
+                  <span class="app-horizon-icon-sq shrink-0" aria-hidden="true">
+                    <i data-lucide="smartphone" class="w-4 h-4"></i>
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <h3 class="text-sm sm:text-base font-bold tracking-tight app-text-primary break-words leading-snug">${escapeHtml(s.account_name)}</h3>
+                    <p class="text-xs font-mono app-text-muted truncate" title="${escapeHtml(s.session_id)}">ID: ${escapeHtml(s.session_id)}</p>
+                  </div>
                 </div>
-                <p class="text-xs font-mono app-text-muted break-all">ID: ${escapeHtml(s.session_id)}</p>
-              </div>
 
-              <span class="${meta.badgeClass} max-w-full shrink-0">
-                <i data-lucide="${meta.icon}" class="w-3.5 h-3.5 shrink-0${meta.iconClass ? ` ${meta.iconClass}` : ''}" aria-hidden="true"></i>
-                <span>${escapeHtml(meta.label)}</span>
-              </span>
+                <span class="${meta.badgeClass} max-w-full shrink-0">
+                  <i data-lucide="${meta.icon}" class="w-3.5 h-3.5 shrink-0${meta.iconClass ? ` ${meta.iconClass}` : ''}" aria-hidden="true"></i>
+                  <span>${escapeHtml(meta.label)}</span>
+                </span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="app-badge app-badge-neutral text-[11px]">${escapeHtml(s.category || 'general')}</span>
+                ${permBadge}
+                ${warmupBadge}
+              </div>
             </div>
 
             <dl class="app-subcard p-3.5 grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs tabular-nums">
               <div class="min-w-0">
                 <dt class="app-text-muted">Nomor WhatsApp</dt>
-                <dd class="mt-0.5 font-mono font-semibold app-text-primary break-all">${s.phone_number ? escapeHtml(s.phone_number) : 'Belum ditautkan'}</dd>
+                <dd class="mt-0.5 font-mono font-semibold app-text-primary break-words">${s.phone_number ? escapeHtml(s.phone_number) : 'Belum ditautkan'}</dd>
               </div>
               <div class="min-w-0">
                 <dt class="app-text-muted">Pesan Terkirim</dt>
-                <dd data-session-sent="${escapeHtml(s.session_id)}" class="mt-0.5 font-mono font-semibold app-text-primary">Hari ini: ${todaySent}${dailyLimit > 0 ? `/${dailyLimit}` : ''}${hourlyLimit > 0 ? ` (${hourlyLimit}/jam)` : ''} | Total: ${Number(s.messages_sent || 0)}</dd>
+                <dd data-session-sent="${escapeHtml(s.session_id)}" class="mt-0.5 font-mono font-semibold app-text-primary">Hari ini: ${todaySent}${dailyLimit > 0 ? `/${dailyLimit}` : ''}${hourlyLimit > 0 ? ` (${hourlyLimit}/jam)` : ''}<span class="block text-[11px] font-normal app-text-muted">Total: ${Number(s.messages_sent || 0)}</span></dd>
                 ${
                   dailyLimit > 0
                     ? `<div class="mt-1.5 w-full h-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden" title="Pemakaian kuota harian ${quotaPct}%">
@@ -1931,11 +1938,37 @@ async function handleCardAction(action, sessionId, extraKey) {
   }
 }
 
+function buildSmoothSvgPath(points) {
+  if (!Array.isArray(points) || points.length === 0) return '';
+  if (points.length === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p0 = points[Math.max(0, i - 1)];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[Math.min(points.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+function formatShortDayLabel(ymd) {
+  const parts = String(ymd || '').split('-');
+  if (parts.length !== 3) return String(ymd || '');
+  return `${parts[2]}/${parts[1]}`;
+}
+
 export async function loadDashboardAnalytics() {
   const funnelBox = byId('analyticsFunnelBox');
   const heatBox = byId('analyticsHeatmapBox');
   const arBox = byId('analyticsTopAutoRepliesBox');
   const quotaBox = byId('analyticsQuotaSummaryBox');
+  const trendBox = byId('analyticsTrendLineBox');
+  const capsuleBox = byId('analyticsDailyCapsuleBox');
   if (!funnelBox || !heatBox || !state.authType || state.currentRoute !== '/dashboard' || state.activeView !== 'dasbor') {
     return;
   }
@@ -1943,85 +1976,307 @@ export async function loadDashboardAnalytics() {
   try {
     const sid = byId('analyticsSessionFilter')?.value || '';
     const days = byId('analyticsDaysSelect')?.value || '7';
+    const rangeBadge = byId('analyticsTrendRangeBadge');
+    if (rangeBadge) {
+      rangeBadge.textContent = days === '1' ? 'Hari Ini' : `${days} Hari Terakhir`;
+    }
+
     const params = new URLSearchParams({ days });
     if (sid) params.set('session_id', sid);
     const res = await apiFetch(`/api/messages/analytics?${params.toString()}`);
     const d = res.data || {};
     const f = d.funnel || {};
-    const outTotal = Math.max(1, Number(f.totalOutbound || 0));
-    const funnelRows = [
-      { label: 'Total Keluar', val: Number(f.totalOutbound || 0), pct: f.totalOutbound ? 100 : 0, color: 'bg-slate-500' },
-      { label: 'Terkirim ke Server', val: Number(f.sent || 0), pct: Math.round((Number(f.sent || 0) / outTotal) * 100), color: 'bg-[var(--brand-primary)]' },
-      { label: 'Sampai (Delivered)', val: Number(f.delivered || 0), pct: Math.round((Number(f.delivered || 0) / outTotal) * 100), color: 'bg-sky-500' },
-      { label: 'Dibaca / Diputar', val: Number(f.readOrPlayed || 0), pct: Math.round((Number(f.readOrPlayed || 0) / outTotal) * 100), color: 'bg-emerald-500' },
-      { label: 'Gagal', val: Number(f.failed || 0), pct: Math.round((Number(f.failed || 0) / outTotal) * 100), color: 'bg-[var(--danger-solid)]' },
-    ];
-    funnelBox.innerHTML =
-      funnelRows
-        .map(
-          (row) => `
-          <div class="space-y-0.5">
-            <div class="flex justify-between text-[11px] tabular-nums">
-              <span class="app-text-secondary">${escapeHtml(row.label)}</span>
-              <span class="font-mono font-semibold app-text-primary">${row.val} (${row.pct}%)</span>
-            </div>
-            <div class="h-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
-              <div class="h-full ${row.color}" style="width:${Math.min(100, Math.max(0, row.pct))}%"></div>
-            </div>
-          </div>`
-        )
-        .join('') +
-      `<p class="text-[11px] app-text-muted pt-1">Masuk: <span class="font-mono font-semibold">${Number(f.totalInbound || 0)}</span> | Balasan Auto-Reply: <span class="font-mono font-semibold">${Number(f.autoRepliesTriggered || 0)}</span></p>`;
 
-    const topAr = Array.isArray(d.topAutoReplies) ? d.topAutoReplies : [];
-    if (arBox) {
-      arBox.innerHTML =
-        '<p class="font-bold app-text-primary">Top Auto-Reply Paling Sering Cocok</p>' +
-        (topAr.length === 0
-          ? '<p class="text-[11px] app-text-muted">Belum ada pemicuan auto-reply tercatat.</p>'
-          : topAr
-              .slice(0, 5)
-              .map(
-                (r) =>
-                  `<div class="flex items-center justify-between gap-2 text-[11px]"><span class="truncate font-mono app-text-secondary">${escapeHtml(r.keyword)} <span class="app-text-muted">(${escapeHtml(r.session_id)})</span></span><span class="app-badge app-badge-emerald font-mono shrink-0">${Number(r.hit_count || 0)}x</span></div>`
-              )
-              .join(''));
+    const inboundMetricEl = byId('metricInboundTotal');
+    const arMetricEl = byId('metricAutoReplyHits');
+    if (inboundMetricEl) inboundMetricEl.textContent = String(Number(f.totalInbound || 0));
+    if (arMetricEl) arMetricEl.textContent = String(Number(f.autoRepliesTriggered || 0));
+
+    // 1. Horizon Dual-Spline Trend Line Chart (Sent vs Inbound)
+    const dailyRaw = Array.isArray(d.dailyChart) ? d.dailyChart : [];
+    const trendSlice = dailyRaw.length > 14 ? dailyRaw.slice(-14) : dailyRaw;
+    if (trendBox) {
+      const totalTraffic = trendSlice.reduce((acc, row) => acc + Number(row.sent || 0) + Number(row.inbound || 0), 0);
+      const outTotalForRate = Math.max(1, Number(f.totalOutbound || 0));
+      const successRatePct = f.totalOutbound ? Math.round((Number(f.sent || 0) / outTotalForRate) * 100) : 0;
+
+      if (trendSlice.length === 0) {
+        trendBox.innerHTML = '<p class="text-xs app-text-muted">Belum ada data lalu lintas harian.</p>';
+      } else {
+        const series = trendSlice.length === 1 ? [trendSlice[0], trendSlice[0]] : trendSlice;
+        const svgW = 380;
+        const svgH = 128;
+        const padX = 16;
+        const padTop = 14;
+        const padBottom = 16;
+        const usableH = svgH - padTop - padBottom;
+        const maxVal = Math.max(1, ...series.map((r) => Math.max(Number(r.sent || 0), Number(r.inbound || 0))));
+        const stepX = (svgW - padX * 2) / Math.max(1, series.length - 1);
+
+        const sentPts = series.map((r, i) => ({
+          x: padX + i * stepX,
+          y: padTop + usableH - (Number(r.sent || 0) / maxVal) * usableH,
+          val: Number(r.sent || 0),
+          day: r.day,
+        }));
+        const inboundPts = series.map((r, i) => ({
+          x: padX + i * stepX,
+          y: padTop + usableH - (Number(r.inbound || 0) / maxVal) * usableH,
+          val: Number(r.inbound || 0),
+          day: r.day,
+        }));
+
+        const sentPath = buildSmoothSvgPath(sentPts);
+        const inboundPath = buildSmoothSvgPath(inboundPts);
+        const sentArea = `${sentPath} L ${sentPts[sentPts.length - 1].x.toFixed(1)} ${(svgH - padBottom).toFixed(1)} L ${sentPts[0].x.toFixed(1)} ${(svgH - padBottom).toFixed(1)} Z`;
+
+        const labelStep = Math.max(1, Math.ceil(trendSlice.length / 7));
+        const xLabelsHtml = trendSlice
+          .map((r, idx) =>
+            idx % labelStep === 0 || idx === trendSlice.length - 1
+              ? `<span class="text-[11px] font-mono app-text-muted tabular-nums">${escapeHtml(formatShortDayLabel(r.day))}</span>`
+              : ''
+          )
+          .filter(Boolean)
+          .join('');
+
+        trendBox.innerHTML = `
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
+            <div class="sm:col-span-4 space-y-2">
+              <p class="text-3xl font-bold tracking-tight app-text-primary tabular-nums">${totalTraffic}</p>
+              <div class="space-y-1">
+                <p class="text-xs app-text-muted">Total Interaksi</p>
+                <p class="text-xs app-horizon-delta-up inline-flex items-center gap-1 tabular-nums">
+                  <span>+${successRatePct}% terkirim</span>
+                </p>
+              </div>
+              <div class="pt-1 space-y-1 text-[11px] app-text-secondary">
+                <div class="flex items-center gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-full bg-[var(--brand-primary)] shrink-0" aria-hidden="true"></span>
+                  <span>Keluar (${Number(f.sent || 0)})</span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-full bg-[var(--brand-cyan)] shrink-0" aria-hidden="true"></span>
+                  <span>Masuk (${Number(f.totalInbound || 0)})</span>
+                </div>
+              </div>
+            </div>
+            <div class="sm:col-span-8 min-w-0 space-y-1">
+              <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full h-32 overflow-visible" role="img" aria-label="Grafik tren pesan keluar dan masuk">
+                <defs>
+                  <linearGradient id="horizonSentFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="var(--brand-primary)" stop-opacity="0.18" />
+                    <stop offset="100%" stop-color="var(--brand-primary)" stop-opacity="0" />
+                  </linearGradient>
+                </defs>
+                <path d="${sentArea}" fill="url(#horizonSentFill)" />
+                <path d="${inboundPath}" fill="none" stroke="var(--brand-cyan)" stroke-width="3" stroke-linecap="round" />
+                <path d="${sentPath}" fill="none" stroke="var(--brand-primary)" stroke-width="3.5" stroke-linecap="round" />
+                ${sentPts
+                  .map(
+                    (pt) =>
+                      `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.5" fill="var(--bg-surface)" stroke="var(--brand-primary)" stroke-width="2"><title>${escapeHtml(pt.day)}: ${pt.val} keluar terkirim</title></circle>`
+                  )
+                  .join('')}
+                ${inboundPts
+                  .map(
+                    (pt) =>
+                      `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3" fill="var(--bg-surface)" stroke="var(--brand-cyan)" stroke-width="2"><title>${escapeHtml(pt.day)}: ${pt.val} masuk</title></circle>`
+                  )
+                  .join('')}
+              </svg>
+              <div class="flex items-center justify-between px-1">${xLabelsHtml}</div>
+            </div>
+          </div>
+        `;
+      }
     }
 
-    const hours = Array.isArray(d.hourlyWib) ? d.hourlyWib : [];
-    const maxHr = Math.max(1, ...hours.map((h) => Number(h.total || 0)));
-    const peak = hours.reduce((best, cur) => (cur.total > best.total ? cur : best), { hour: '00', total: 0 });
-    heatBox.innerHTML = `
-      <div class="flex items-center justify-between gap-2">
-        <p class="font-bold app-text-primary">Peta Lalu Lintas Per Jam (WIB 00-23)</p>
-        <span class="text-[11px] font-mono app-text-muted">Puncak: ${escapeHtml(peak.hour)}:00 (${peak.total})</span>
+    // 2. Horizon Stacked Vertical Capsule Chart
+    if (capsuleBox) {
+      const capDays = dailyRaw.length > 9 ? dailyRaw.slice(-9) : dailyRaw;
+      const maxDayTotal = Math.max(1, ...capDays.map((r) => Number(r.sent || 0) + Number(r.inbound || 0) + Number(r.failed || 0)));
+      if (capDays.length === 0) {
+        capsuleBox.innerHTML = '<p class="text-xs app-text-muted">Belum ada trafik harian.</p>';
+      } else {
+        capsuleBox.innerHTML = `
+          <div class="flex items-end justify-between gap-2 sm:gap-3 h-36 pt-2 px-1">
+            ${capDays
+              .map((r) => {
+                const sVal = Number(r.sent || 0);
+                const iVal = Number(r.inbound || 0);
+                const fVal = Number(r.failed || 0);
+                const tot = sVal + iVal + fVal;
+                const sPct = tot > 0 ? Math.max(sVal > 0 ? 8 : 0, Math.round((sVal / maxDayTotal) * 100)) : 0;
+                const iPct = tot > 0 ? Math.max(iVal > 0 ? 8 : 0, Math.round((iVal / maxDayTotal) * 100)) : 0;
+                const fPct = tot > 0 ? Math.max(fVal > 0 ? 6 : 0, Math.round((fVal / maxDayTotal) * 100)) : 0;
+                return `
+                  <div class="flex-1 min-w-0 flex flex-col items-center gap-2 h-full justify-end" title="${escapeHtml(r.day)}: Terkirim ${sVal}, Masuk ${iVal}, Gagal ${fVal}">
+                    <div class="app-horizon-capsule-track w-3.5 sm:w-4 flex-1 flex flex-col justify-end">
+                      ${fPct > 0 ? `<div class="w-full bg-[var(--danger-solid)]" style="height:${Math.min(100, fPct)}%"></div>` : ''}
+                      ${sPct > 0 ? `<div class="w-full bg-[var(--brand-primary)]" style="height:${Math.min(100, sPct)}%"></div>` : ''}
+                      ${iPct > 0 ? `<div class="w-full bg-[var(--brand-cyan)]" style="height:${Math.min(100, iPct)}%"></div>` : ''}
+                    </div>
+                    <span class="text-[11px] font-mono app-text-muted tabular-nums leading-none">${escapeHtml(formatShortDayLabel(r.day))}</span>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+          <div class="flex flex-wrap items-center justify-end gap-4 pt-1 text-[11px] app-text-muted">
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-[var(--brand-cyan)]" aria-hidden="true"></span>Masuk</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-[var(--brand-primary)]" aria-hidden="true"></span>Terkirim</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-[var(--danger-solid)]" aria-hidden="true"></span>Gagal</span>
+          </div>
+        `;
+      }
+    }
+
+    // 3. Horizon Donut / Pie Chart for Delivery Funnel
+    const outTotal = Math.max(1, Number(f.totalOutbound || 0));
+    const readVal = Number(f.readOrPlayed || 0);
+    const delivOnlyVal = Math.max(0, Number(f.delivered || 0) - readVal);
+    const sentOnlyVal = Math.max(0, Number(f.sent || 0) - Number(f.delivered || 0));
+    const failedVal = Number(f.failed || 0);
+    const pieTotal = readVal + delivOnlyVal + sentOnlyVal + failedVal;
+
+    const r = 42;
+    const circ = 2 * Math.PI * r;
+    const pieSegments = [
+      { label: 'Dibaca / Diputar', val: readVal, color: 'var(--brand-primary)', dotCls: 'bg-[var(--brand-primary)]' },
+      { label: 'Tersampaikan', val: delivOnlyVal, color: 'var(--brand-cyan)', dotCls: 'bg-[var(--brand-cyan)]' },
+      { label: 'Terkirim', val: sentOnlyVal, color: '#05cd99', dotCls: 'bg-emerald-500' },
+      { label: 'Gagal', val: failedVal, color: 'var(--danger-solid)', dotCls: 'bg-[var(--danger-solid)]' },
+    ];
+    let offsetAcc = 0;
+    const svgArcs =
+      pieTotal === 0
+        ? `<circle cx="60" cy="60" r="${r}" fill="none" stroke="var(--bg-subtle)" stroke-width="18" />`
+        : pieSegments
+            .filter((seg) => seg.val > 0)
+            .map((seg) => {
+              const frac = seg.val / pieTotal;
+              const dash = frac * circ;
+              const gap = circ - dash;
+              const offset = -offsetAcc;
+              offsetAcc += dash;
+              return `<circle cx="60" cy="60" r="${r}" fill="none" stroke="${seg.color}" stroke-width="18" stroke-dasharray="${dash.toFixed(2)} ${gap.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 60 60)"><title>${escapeHtml(seg.label)}: ${seg.val} (${Math.round(frac * 100)}%)</title></circle>`;
+            })
+            .join('');
+
+    const deliveredPct = f.totalOutbound ? Math.round((Number(f.delivered || 0) / outTotal) * 100) : 0;
+    funnelBox.innerHTML = `
+      <div class="flex flex-col items-center justify-center py-1">
+        <div class="relative w-32 h-32 flex items-center justify-center">
+          <svg viewBox="0 0 120 120" class="w-full h-full" role="img" aria-label="Diagram rasio pengiriman pesan">
+            ${svgArcs}
+          </svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
+            <span class="text-lg font-bold app-text-primary tabular-nums">${deliveredPct}%</span>
+            <span class="text-[11px] app-text-muted">Sampai</span>
+          </div>
+        </div>
       </div>
-      <div class="flex items-end gap-0.5 sm:gap-1 h-20 pt-2">
-        ${hours
-          .map((h) => {
-            const pct = h.total > 0 ? Math.max(12, Math.round((h.total / maxHr) * 100)) : 4;
-            const tone = h.total === 0 ? 'bg-[var(--border-subtle)]' : h.total >= maxHr * 0.7 ? 'bg-[var(--brand-primary)]' : 'bg-sky-500/70';
-            return `<div class="flex-1 min-w-0 flex flex-col items-center justify-end h-full gap-1" title="${escapeHtml(h.hour)}:00 WIB - Total ${h.total} (Keluar ${h.outbound}, Masuk ${h.inbound})"><div class="w-full rounded-t ${tone}" style="height:${pct}%"></div><span class="text-[11px] font-mono app-text-muted leading-none">${Number(h.hour) % 4 === 0 ? escapeHtml(h.hour) : ''}</span></div>`;
+      <div class="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border-subtle)]">
+        ${pieSegments
+          .map((seg) => {
+            const pct = pieTotal > 0 ? Math.round((seg.val / pieTotal) * 100) : 0;
+            return `
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 text-[11px] app-text-muted truncate">
+                  <span class="w-2 h-2 rounded-full ${seg.dotCls} shrink-0" aria-hidden="true"></span>
+                  <span class="truncate">${escapeHtml(seg.label)}</span>
+                </div>
+                <p class="text-sm font-bold app-text-primary tabular-nums pl-3.5">${pct}% <span class="text-[11px] font-mono font-normal app-text-muted">(${seg.val})</span></p>
+              </div>
+            `;
           })
           .join('')}
       </div>
     `;
 
+    // 4. Check Table: Daily Quotas & Top Auto-Replies
     const quotas = Array.isArray(d.sessionQuotas) ? d.sessionQuotas : [];
     if (quotaBox) {
       quotaBox.innerHTML =
-        '<p class="font-bold app-text-primary">Penggunaan Kuota Harian Sesi</p>' +
-        (quotas.length === 0
-          ? '<p class="text-[11px] app-text-muted">Belum ada sesi terdaftar.</p>'
-          : quotas
-              .slice(0, 5)
-              .map((q) => {
-                const limitLabel = q.effectiveDailyLimit > 0 ? `${q.sentToday}/${q.effectiveDailyLimit}` : `${q.sentToday}/Bebas`;
-                const pct = q.effectiveDailyLimit > 0 ? Math.min(100, Math.round((q.sentToday / q.effectiveDailyLimit) * 100)) : 0;
-                return `<div class="flex items-center justify-between gap-2 text-[11px] tabular-nums"><span class="truncate app-text-secondary">${escapeHtml(q.account_name || q.session_id)}${q.warmupEnabled ? ' (Warm-Up)' : ''}</span><span class="font-mono app-text-primary shrink-0">${escapeHtml(limitLabel)}${q.effectiveDailyLimit > 0 ? ` (${pct}%)` : ''}</span></div>`;
-              })
+        quotas.length === 0
+          ? '<p class="text-xs app-text-muted">Belum ada sesi terdaftar.</p>'
+          : `
+            <div class="overflow-x-auto">
+              <table class="app-table text-xs">
+                <thead>
+                  <tr>
+                    <th class="py-2 px-2">Akun WA</th>
+                    <th class="py-2 px-2">Kuota</th>
+                    <th class="py-2 px-2 text-right">Pakai</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${quotas
+                    .slice(0, 4)
+                    .map((q) => {
+                      const limitLabel = q.effectiveDailyLimit > 0 ? `${q.sentToday}/${q.effectiveDailyLimit}` : `${q.sentToday}/Bebas`;
+                      const pct = q.effectiveDailyLimit > 0 ? Math.min(100, Math.round((q.sentToday / q.effectiveDailyLimit) * 100)) : 0;
+                      return `
+                        <tr class="tabular-nums">
+                          <td class="py-2 px-2 font-semibold app-text-primary max-w-[140px] truncate">${escapeHtml(q.account_name || q.session_id)}${q.warmupEnabled ? ' <span class="app-badge app-badge-amber text-[11px]">Warm</span>' : ''}</td>
+                          <td class="py-2 px-2 font-mono text-[11px] app-text-secondary">${escapeHtml(limitLabel)}</td>
+                          <td class="py-2 px-2 text-right">
+                            <div class="inline-flex items-center gap-2 justify-end">
+                              <div class="w-14 h-1.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                                <div class="h-full rounded-full bg-[var(--brand-primary)]" style="width:${pct}%"></div>
+                              </div>
+                              <span class="font-mono text-[11px] font-semibold app-text-primary w-8 text-right">${q.effectiveDailyLimit > 0 ? `${pct}%` : '-'}</span>
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          `;
+    }
+
+    const topAr = Array.isArray(d.topAutoReplies) ? d.topAutoReplies : [];
+    if (arBox) {
+      arBox.innerHTML =
+        '<p class="font-bold text-xs app-text-primary">Top Auto-Reply Paling Sering Cocok</p>' +
+        (topAr.length === 0
+          ? '<p class="text-[11px] app-text-muted">Belum ada pemicuan auto-reply tercatat.</p>'
+          : topAr
+              .slice(0, 4)
+              .map(
+                (rItem) =>
+                  `<div class="flex items-center justify-between gap-2 text-[11px]"><span class="truncate font-mono app-text-secondary">${escapeHtml(rItem.keyword)} <span class="app-text-muted">(${escapeHtml(rItem.session_id)})</span></span><span class="app-badge app-badge-emerald font-mono shrink-0">${Number(rItem.hit_count || 0)}x</span></div>`
+              )
               .join(''));
     }
+
+    // 5. Horizon Gradient Column Chart for Hourly WIB Traffic
+    const hours = Array.isArray(d.hourlyWib) ? d.hourlyWib : [];
+    const maxHr = Math.max(1, ...hours.map((h) => Number(h.total || 0)));
+    const totalHourly = hours.reduce((acc, h) => acc + Number(h.total || 0), 0);
+    const peak = hours.reduce((best, cur) => (cur.total > best.total ? cur : best), { hour: '00', total: 0 });
+    heatBox.innerHTML = `
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <p class="text-xs font-medium app-text-muted">Trafik Jam WIB (00-23)</p>
+          <p class="text-2xl font-bold tracking-tight app-text-primary tabular-nums mt-0.5">${totalHourly} <span class="text-xs font-normal app-text-muted">pesan</span></p>
+        </div>
+        <span class="text-[11px] app-horizon-delta-up font-mono bg-[var(--emerald-surface)] px-2.5 py-1 rounded-full shrink-0">Puncak ${escapeHtml(peak.hour)}:00</span>
+      </div>
+      <div class="flex items-end gap-1 h-36 pt-3">
+        ${hours
+          .map((h) => {
+            const pct = h.total > 0 ? Math.max(14, Math.round((h.total / maxHr) * 100)) : 4;
+            const cls = h.total === 0 ? 'bg-[var(--bg-subtle)]' : 'app-horizon-bar-grad';
+            return `<div class="flex-1 min-w-0 flex flex-col items-center justify-end h-full gap-1.5" title="${escapeHtml(h.hour)}:00 WIB - Total ${h.total} (Keluar ${h.outbound}, Masuk ${h.inbound})"><div class="w-full rounded-t-full ${cls}" style="height:${pct}%"></div><span class="text-[11px] font-mono app-text-muted leading-none">${Number(h.hour) % 4 === 0 ? escapeHtml(h.hour) : ''}</span></div>`;
+          })
+          .join('')}
+      </div>
+    `;
   } catch (err) {
     if (err?.isAborted) return;
     funnelBox.innerHTML = `<p class="text-[11px] text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;

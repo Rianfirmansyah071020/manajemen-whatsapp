@@ -141,8 +141,29 @@ test('Stage 2: UI structural integrity, ESM graph, WCAG contrast, pagination def
     assert.ok(htmlIds.has(barId), `Missing pagination bar container #${barId}`);
   }
 
-  for (const cls of ['.app-table', '.app-pagination-bar', '.app-limit-select', '.app-banner-slim', '.app-kpi-tile']) {
+  for (const cls of [
+    '.app-table',
+    '.app-pagination-bar',
+    '.app-limit-select',
+    '.app-banner-slim',
+    '.app-kpi-tile',
+    '.app-sidebar-shell',
+    '.app-topbar-pill',
+    '.app-kpi-icon-circle',
+    '.app-sidebar-promo',
+    '.app-horizon-bar-grad',
+  ]) {
     assert.ok(css.includes(cls), `Compiled CSS bundle includes ${cls}`);
+  }
+
+  for (const dashId of [
+    'dashboardQuickSearchInput',
+    'analyticsTrendLineBox',
+    'analyticsDailyCapsuleBox',
+    'metricInboundTotal',
+    'metricAutoReplyHits',
+  ]) {
+    assert.ok(htmlIds.has(dashId), `Missing Horizon dashboard element #${dashId}`);
   }
 
   // Verify WCAG AA contrast on all color token pairs in Light (:root) and Dark (html.dark) themes
@@ -170,6 +191,7 @@ test('Stage 2: UI structural integrity, ESM graph, WCAG contrast, pagination def
   const authJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'modules', 'auth.js'), 'utf8');
   const sessionsJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'modules', 'sessions.js'), 'utf8');
   const automationJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'modules', 'automation.js'), 'utf8');
+  const routerJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'modules', 'router.js'), 'utf8');
   const clientAppJs = fs.readFileSync(path.join(rootDir, 'public', 'js', 'app.js'), 'utf8');
   assert.ok(stateJs.includes('createDefaultPagination(25)'), 'Default pagination limit is 25');
   assert.ok(stateJs.includes('isBootstrappingRoute: false'), 'State tracks route bootstrap flag');
@@ -178,6 +200,12 @@ test('Stage 2: UI structural integrity, ESM graph, WCAG contrast, pagination def
   assert.ok(sessionsJs.includes("state.activeView === 'dasbor' && !state.isBootstrappingRoute"), 'loadSessions skips analytics outside active dasbor view or during bootstrap');
   assert.ok(sessionsJs.includes('if (err?.isAborted) return;'), 'Analytics ignores view-switch abort errors');
   assert.ok(automationJs.includes('inflightTokenOptionsPromise'), 'Message token options deduplicate concurrent fetches');
+  assert.ok(
+    routerJs.includes("mainContent.className = 'w-full lg:pl-[276px]'") &&
+      routerJs.includes("'px-4', 'sm:px-6', 'lg:px-8'") &&
+      html.includes('id="dashboardWorkspace" class="hidden max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-8'),
+    'Sidebar clearance lg:pl-[276px] stays separate from inner dashboard px gutter'
+  );
   assert.ok(uiJs.includes('PAGINATION_LIMITS = [10, 25, 50, 100]'), 'Limit selector provides 10/25/50/100');
   assert.ok(uiJs.includes('data-pg-limit data-no-live-search="true"'), 'Pagination limit select skips LiveSelect portal');
   assert.ok(pickerJs.includes('PAGE_LIMIT = 50'), 'Target picker paginates by 50 instead of preloading 2500');

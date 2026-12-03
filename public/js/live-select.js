@@ -60,7 +60,7 @@
     portalEl.setAttribute('role', 'dialog');
     portalEl.setAttribute('aria-label', 'Pencarian pilihan data');
     portalEl.className =
-      'hidden fixed z-[60] rounded-xl app-surface-elevated border border-[var(--border-control)] overflow-hidden';
+      'hidden fixed z-[60] rounded-2xl app-surface-elevated border border-[var(--border-subtle)] overflow-hidden';
 
     portalEl.innerHTML = `
       <div class="p-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] space-y-1.5">
@@ -74,7 +74,7 @@
               autocomplete="off"
               spellcheck="false"
               placeholder="Ketik kata kunci pencarian..."
-              class="app-input pl-8 w-full min-w-0 text-xs"
+              class="app-input app-input-pill pl-8 w-full min-w-0 text-xs"
             />
           </div>
           <button
@@ -337,7 +337,7 @@
               aria-selected="${isSelected ? 'true' : 'false'}"
               data-ls-value="${escapeHtml(item.value)}"
               ${item.disabled ? 'disabled' : ''}
-              class="w-full min-h-[44px] px-3 py-2 rounded-lg border text-left text-xs flex items-center justify-between gap-2 transition-colors ${baseCls} ${ringCls} ${disabledCls}"
+              class="w-full min-h-[44px] px-3 py-2 rounded-xl border text-left text-xs flex items-center justify-between gap-2 transition-colors ${baseCls} ${ringCls} ${disabledCls}"
             >
               <span class="min-w-0 break-words leading-snug">${item.group ? `<span class="font-mono text-[11px] app-text-muted mr-1">[${escapeHtml(item.group)}]</span>` : ''}${highlightMatch(item.label, query)}</span>
               ${

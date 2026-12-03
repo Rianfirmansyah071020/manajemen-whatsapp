@@ -331,7 +331,7 @@ export function renderMessageTokensList() {
   if (!container) return;
   if (state.messageTokens.length === 0) {
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada kata kunci / token sesuai filter. Tambah baru di panel kiri.</p>';
+      '<p class="text-xs app-text-muted py-6 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada kata kunci / token sesuai filter. Tambah baru di panel kiri.</p>';
     return;
   }
 
@@ -340,7 +340,7 @@ export function renderMessageTokensList() {
       const editable = canEditMessageToken(t);
       const varBadge =
         t.var_key && t.default_value
-          ? `<div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px] app-text-secondary break-words"><span class="font-semibold text-[var(--brand-surface-text)]">{{${escapeHtml(t.var_key)}}}</span> = <span class="app-text-primary">${escapeHtml(t.default_value)}</span></div>`
+          ? `<div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px] app-text-secondary break-words"><span class="font-semibold text-[var(--brand-surface-text)]">{{${escapeHtml(t.var_key)}}}</span> = <span class="app-text-primary">${escapeHtml(t.default_value)}</span></div>`
           : '';
       return `
         <div class="app-subcard p-3.5 text-xs space-y-2">
@@ -454,7 +454,7 @@ export function renderTemplates() {
   if (!container) return;
   if (state.templates.length === 0) {
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada template pesan yang cocok dengan filter.</p>';
+      '<p class="text-xs app-text-muted py-6 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada template pesan yang cocok dengan filter.</p>';
     return;
   }
   container.innerHTML = state.templates
@@ -684,7 +684,7 @@ export function renderAutoReplies() {
   if (!container) return;
   if (state.autoReplies.length === 0) {
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada aturan auto-reply sesuai filter.</p>';
+      '<p class="text-xs app-text-muted py-6 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada aturan auto-reply sesuai filter.</p>';
     return;
   }
   container.innerHTML = state.autoReplies

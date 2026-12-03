@@ -113,7 +113,7 @@ function renderUsersList() {
   if (!container) return;
   if (state.users.length === 0) {
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Tidak ada pengguna yang cocok dengan filter.</p>';
+      '<p class="text-xs app-text-muted py-6 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Tidak ada pengguna yang cocok dengan filter.</p>';
     return;
   }
 
@@ -139,7 +139,7 @@ function renderUsersList() {
         <div class="app-subcard p-3.5 space-y-2.5">
           <div class="flex items-start justify-between gap-2">
             <div class="flex items-center gap-2.5 min-w-0">
-              <span class="w-9 h-9 rounded-lg ${u.role === 'admin' ? 'bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border-[var(--brand-border-soft)]' : 'bg-[var(--bg-surface)] app-text-primary border-[var(--border-subtle)]'} border flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">${escapeHtml(initials)}</span>
+              <span class="w-9 h-9 rounded-full ${u.role === 'admin' ? 'bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border-[var(--brand-border-soft)]' : 'bg-[var(--bg-surface)] app-text-primary border-[var(--border-subtle)]'} border flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">${escapeHtml(initials)}</span>
               <div class="min-w-0">
                 <p class="text-sm font-bold app-text-primary break-words">${escapeHtml(u.full_name)} <span class="font-mono text-xs font-normal app-text-muted">(@${escapeHtml(u.username)})</span></p>
                 <p class="text-xs app-text-secondary">${escapeHtml(quotaText)}</p>
@@ -315,7 +315,7 @@ export async function loadGlobalBlocklist() {
     container.innerHTML = rows
       .map(
         (r) => `
-        <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+        <div class="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
           <div class="min-w-0">
             <span class="font-mono font-bold app-text-primary">${escapeHtml(r.phone_number)}</span>
             <span class="app-badge app-badge-neutral text-[11px] ml-1.5">${escapeHtml(r.source || 'manual')}</span>
@@ -371,7 +371,7 @@ export async function loadSystemAdminData() {
     const chartRows =
       chart.length === 0
         ? '<p class="app-text-muted pt-2">Belum ada lalu lintas pesan 7 hari terakhir.</p>'
-        : `<div class="space-y-2.5 pt-3 border-t border-[var(--border-subtle)]"><div class="flex flex-wrap items-center justify-between gap-2"><p class="font-bold app-text-primary">Tren Lalu Lintas Pesan 7 Hari Terakhir</p><div class="flex flex-wrap items-center gap-2.5 text-[11px] font-mono app-text-muted"><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-[var(--brand-primary)]" aria-hidden="true"></span>K: Keluar</span><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-sky-500" aria-hidden="true"></span>M: Masuk</span><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-[var(--danger-solid)]" aria-hidden="true"></span>G: Gagal</span></div></div>${chart
+        : `<div class="space-y-2.5 pt-3 border-t border-[var(--border-subtle)]"><div class="flex flex-wrap items-center justify-between gap-2"><p class="font-bold app-text-primary">Tren Lalu Lintas Pesan 7 Hari Terakhir</p><div class="flex flex-wrap items-center gap-2.5 text-[11px] font-mono app-text-muted"><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-[var(--brand-primary)]" aria-hidden="true"></span>K: Keluar</span><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-[var(--brand-cyan)]" aria-hidden="true"></span>M: Masuk</span><span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-[var(--danger-solid)]" aria-hidden="true"></span>G: Gagal</span></div></div>${chart
             .map((d) => {
               const sentCount = Number(d.sent || 0);
               const inboundCount = Number(d.inbound || 0);
@@ -387,7 +387,7 @@ export async function loadSystemAdminData() {
                 else if (inboundPct >= failedPct) inboundPct = Math.max(0, inboundPct - over);
                 else failedPct = Math.max(0, failedPct - over);
               }
-              return `<div class="grid grid-cols-12 items-center gap-2 font-mono text-[11px] tabular-nums"><span class="col-span-3 app-text-secondary truncate">${escapeHtml(d.day)}</span><div class="col-span-5 h-3 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden flex"><div class="h-full bg-[var(--brand-primary)] app-bar-grow" style="width:${sentPct}%"></div><div class="h-full bg-sky-500" style="width:${inboundPct}%"></div><div class="h-full bg-[var(--danger-solid)]" style="width:${failedPct}%"></div></div><span class="col-span-4 text-right app-text-muted">K:${sentCount} M:${inboundCount} G:${failedCount}</span></div>`;
+              return `<div class="grid grid-cols-12 items-center gap-2 font-mono text-[11px] tabular-nums"><span class="col-span-3 app-text-secondary truncate">${escapeHtml(d.day)}</span><div class="col-span-5 h-3 app-horizon-capsule-track overflow-hidden flex"><div class="h-full bg-[var(--brand-primary)] app-bar-grow" style="width:${sentPct}%"></div><div class="h-full bg-[var(--brand-cyan)]" style="width:${inboundPct}%"></div><div class="h-full bg-[var(--danger-solid)]" style="width:${failedPct}%"></div></div><span class="col-span-4 text-right app-text-muted">K:${sentCount} M:${inboundCount} G:${failedCount}</span></div>`;
             })
             .join('')}</div>`;
 

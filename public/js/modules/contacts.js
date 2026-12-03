@@ -166,7 +166,7 @@ function renderContactsDirectory() {
     state.selectedContactIds.clear();
     updateContactSelectionToolbar();
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-8 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada kontak sesuai filter. Tambah manual, impor CSV, atau klik Sinkron Kontak WA.</p>';
+      '<p class="text-xs app-text-muted py-8 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada kontak sesuai filter. Tambah manual, impor CSV, atau klik Sinkron Kontak WA.</p>';
     return;
   }
 
@@ -197,7 +197,7 @@ function renderContactsDirectory() {
           </td>
           <td class="min-w-[140px]">
             <div class="flex items-start gap-2">
-              <span class="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-center font-mono font-bold text-xs app-text-primary shrink-0" aria-hidden="true">${escapeHtml(String(c.name || c.phone_number || '?').trim().charAt(0).toUpperCase() || '?')}</span>
+              <span class="w-8 h-8 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-center font-mono font-bold text-xs app-text-primary shrink-0" aria-hidden="true">${escapeHtml(String(c.name || c.phone_number || '?').trim().charAt(0).toUpperCase() || '?')}</span>
               <div class="min-w-0">
                 <div class="font-bold app-text-primary break-words">${escapeHtml(c.name || 'Tanpa Nama')}</div>
                 <div class="font-mono text-[11px] app-text-muted tabular-nums">${escapeHtml(c.phone_number)}</div>
@@ -283,7 +283,7 @@ export function renderSyncedGroupsDirectory() {
     state.selectedGroupJidsManage.clear();
     updateGroupSelectionToolbar();
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-8 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada grup WhatsApp tersinkron untuk filter ini. Hubungkan akun WA lalu klik Sinkron Grup WA.</p>';
+      '<p class="text-xs app-text-muted py-8 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada grup WhatsApp tersinkron untuk filter ini. Hubungkan akun WA lalu klik Sinkron Grup WA.</p>';
     return;
   }
 
@@ -299,7 +299,7 @@ export function renderSyncedGroupsDirectory() {
           </td>
           <td class="min-w-[180px]">
             <div class="flex items-center gap-2.5">
-              <span class="w-8 h-8 rounded-lg bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0" aria-hidden="true">
+              <span class="w-8 h-8 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0" aria-hidden="true">
                 <i data-lucide="users" class="w-4 h-4"></i>
               </span>
               <span class="font-bold app-text-primary break-words">${escapeHtml(g.name || 'Grup WhatsApp')}</span>

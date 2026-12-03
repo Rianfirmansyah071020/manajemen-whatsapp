@@ -121,6 +121,19 @@ test('Phase 5: Operational Analytics API (RBAC, Funnel, Top Auto-Reply, WIB Heat
     assert.equal(adminAnalytics.data.funnel.totalInbound, 1);
     assert.equal(adminAnalytics.data.funnel.autoRepliesTriggered, 1);
     assert.equal(adminAnalytics.data.hourlyWib.length, 24);
+    assert.ok(Array.isArray(adminAnalytics.data.dailyChart) && adminAnalytics.data.dailyChart.length === 7);
+    const adminChartTotals = adminAnalytics.data.dailyChart.reduce(
+      (acc, d) => ({
+        sent: acc.sent + Number(d.sent || 0),
+        inbound: acc.inbound + Number(d.inbound || 0),
+        failed: acc.failed + Number(d.failed || 0),
+        total: acc.total + Number(d.total || 0),
+      }),
+      { sent: 0, inbound: 0, failed: 0, total: 0 }
+    );
+    assert.equal(adminChartTotals.sent, 4);
+    assert.equal(adminChartTotals.inbound, 1);
+    assert.equal(adminChartTotals.failed, 1);
     assert.equal(adminAnalytics.data.topAutoReplies[0].keyword, 'info poli');
     assert.equal(adminAnalytics.data.topAutoReplies[0].hit_count, 3);
     assert.equal(adminAnalytics.data.sessionQuotas.length, 2);
@@ -130,6 +143,18 @@ test('Phase 5: Operational Analytics API (RBAC, Funnel, Top Auto-Reply, WIB Heat
       await fetch(`${baseUrl}/api/messages/analytics?days=7`, { headers: opHeaders })
     ).json();
     assert.equal(opAnalytics.data.funnel.totalOutbound, 5);
+    assert.ok(Array.isArray(opAnalytics.data.dailyChart) && opAnalytics.data.dailyChart.length === 7);
+    const opChartTotals = opAnalytics.data.dailyChart.reduce(
+      (acc, d) => ({
+        sent: acc.sent + Number(d.sent || 0),
+        inbound: acc.inbound + Number(d.inbound || 0),
+        failed: acc.failed + Number(d.failed || 0),
+      }),
+      { sent: 0, inbound: 0, failed: 0 }
+    );
+    assert.equal(opChartTotals.sent, 3);
+    assert.equal(opChartTotals.inbound, 1);
+    assert.equal(opChartTotals.failed, 1);
     assert.equal(opAnalytics.data.sessionQuotas.length, 1);
     assert.equal(opAnalytics.data.sessionQuotas[0].session_id, 's-p5-1');
     assert.equal(opAnalytics.data.sessionQuotas[0].warmupEnabled, true);

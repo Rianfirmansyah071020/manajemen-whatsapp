@@ -1,8 +1,23 @@
 import { STORAGE_KEY_API, state } from './state.js';
-import { byId, closeFloatingMenus, setTabActive, showToast } from './ui.js';
+import { byId, closeFloatingMenus, prefersReducedMotion, setTabActive, showToast } from './ui.js';
 import { apiFetch } from './api.js';
 import { applyDashboardHashState, navigateRoute, switchView, updateAuthChrome } from './router.js';
 import { connectSocket, disconnectSocket } from './socket.js';
+
+function applyPasswordMaskState(btn, input, showPlain) {
+  if (!input) return;
+  input.type = showPlain ? 'text' : 'password';
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', showPlain ? 'true' : 'false');
+  const openEye = btn.querySelector('[data-eye-open]');
+  const offEye = btn.querySelector('[data-eye-off]');
+  if (openEye && offEye) {
+    openEye.classList.toggle('hidden', showPlain);
+    offEye.classList.toggle('hidden', !showPlain);
+  } else {
+    btn.textContent = showPlain ? 'Tutup' : 'Lihat';
+  }
+}
 
 let postAuthCallback = async () => {};
 
@@ -106,11 +121,31 @@ export function resetAuthToLogin(toastMsg = null, nextRoute = null, resetViewCal
   state.statusFilter = 'all';
   state.logSessionFilter = '';
 
-  const clearIds = ['loginUsername', 'loginPassword', 'quickTargetInput', 'quickMessageInput', 'sessionSearchInput'];
+  const clearIds = [
+    'loginUsername',
+    'loginPassword',
+    'login2faCodeInput',
+    'regFullName',
+    'regUsername',
+    'regPassword',
+    'regConfirmPassword',
+    'quickTargetInput',
+    'quickMessageInput',
+    'sessionSearchInput',
+  ];
   clearIds.forEach((id) => {
     const el = byId(id);
-    if (el) el.value = '';
+    if (el) {
+      el.value = '';
+      if (id === 'loginUsername' || id === 'loginPassword') el.readOnly = false;
+    }
   });
+  byId('login2faBox')?.classList.add('hidden');
+  applyPasswordMaskState(byId('btnToggleLoginPassword'), byId('loginPassword'), false);
+  applyPasswordMaskState(byId('btnToggleRegPassword'), byId('regPassword'), false);
+  applyPasswordMaskState(byId('btnToggleKeyVisibility'), byId('inputApiKey'), false);
+  const regConfirmToggle = document.querySelector('button[data-toggle-pwd="regConfirmPassword"]');
+  applyPasswordMaskState(regConfirmToggle, byId('regConfirmPassword'), false);
 
   const quickFeedback = byId('quickSendFeedback');
   if (quickFeedback) quickFeedback.textContent = '';
@@ -209,10 +244,7 @@ export function bindAuthEvents(onReset) {
     const input = byId(inputId);
     if (!btn || !input) return;
     btn.addEventListener('click', () => {
-      const hidden = input.type === 'password';
-      input.type = hidden ? 'text' : 'password';
-      btn.textContent = hidden ? 'Tutup' : 'Lihat';
-      btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+      applyPasswordMaskState(btn, input, input.type === 'password');
     });
   };
   bindVisibilityToggle('btnToggleLoginPassword', 'loginPassword');
@@ -224,11 +256,37 @@ export function bindAuthEvents(onReset) {
     if (!btn) return;
     const input = byId(btn.dataset.togglePwd);
     if (!input) return;
-    const hidden = input.type === 'password';
-    input.type = hidden ? 'text' : 'password';
-    btn.textContent = hidden ? 'Tutup' : 'Lihat';
-    btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+    applyPasswordMaskState(btn, input, input.type === 'password');
   });
+
+  const btnForgotPasswordNote = byId('btnForgotPasswordNote');
+  if (btnForgotPasswordNote) {
+    btnForgotPasswordNote.addEventListener('click', async () => {
+      const msg =
+        'Lupa password atau akun terkunci? Hubungi Administrator Gateway untuk mereset kata sandi melalui panel Sistem & Pengguna.';
+      if (window.Swal && typeof window.Swal.fire === 'function') {
+        await window.Swal.fire({
+          titleText: 'Bantuan Reset Password',
+          text: msg,
+          icon: 'info',
+          confirmButtonText: 'Mengerti',
+          closeButtonAriaLabel: 'Tutup dialog',
+          buttonsStyling: false,
+          animation: !prefersReducedMotion(),
+          customClass: {
+            popup: 'app-swal-popup',
+            title: 'app-swal-title',
+            htmlContainer: 'app-swal-text',
+            actions: 'app-swal-actions',
+            confirmButton: 'app-btn app-btn-primary text-sm',
+            closeButton: 'app-swal-close',
+          },
+        });
+        return;
+      }
+      showToast(msg, 'info');
+    });
+  }
 
   const btnLogout = byId('btnLogoutAuth');
   if (btnLogout) {

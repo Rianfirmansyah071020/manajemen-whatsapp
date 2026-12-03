@@ -67,6 +67,34 @@ function getInitials(label) {
   return `${words[0][0]}${words[1][0]}`.toUpperCase();
 }
 
+function resolveActiveSearchInputId() {
+  if (state.activeView === 'dasbor') return 'sessionSearchInput';
+  if (state.activeView === 'kirim') return 'campSearchInput';
+  if (state.activeView === 'kontak') {
+    return state.activeKontakSubtab === 'groups' ? 'groupSearchInput' : 'contactSearchInput';
+  }
+  if (state.activeView === 'riwayat') {
+    return state.activeRiwayatSubtab === 'inbox' ? 'inboxSearchInput' : 'histQueryInput';
+  }
+  if (state.activeView === 'otomasi') {
+    if (state.activeOtomasiSubtab === 'autoreply') return 'arSearchInput';
+    if (state.activeOtomasiSubtab === 'tokens') return 'tokenSearchInput';
+    return 'templateSearchInput';
+  }
+  if (state.activeView === 'integrasi') return 'apiExplorerSearchInput';
+  if (state.activeView === 'sistem') {
+    return state.activeSistemSubtab === 'metrics' ? 'auditSearchInput' : 'userSearchInput';
+  }
+  return 'sessionSearchInput';
+}
+
+function syncQuickSearchFromActiveView() {
+  const quickEl = byId('dashboardQuickSearchInput');
+  if (!quickEl) return;
+  const targetInput = byId(resolveActiveSearchInputId());
+  quickEl.value = targetInput ? targetInput.value : '';
+}
+
 function renderSidebarAccountCard(targetEl) {
   if (!targetEl) return;
   if (!state.authType) {
@@ -76,6 +104,7 @@ function renderSidebarAccountCard(targetEl) {
   }
 
   targetEl.classList.remove('hidden');
+  const isPromoCard = targetEl.id === 'sidebarAccountSummary';
   if (state.authType === 'user' && state.currentUser) {
     const u = state.currentUser;
     const roleLabel = u.role === 'admin' ? 'Administrator' : 'Operator';
@@ -90,6 +119,37 @@ function renderSidebarAccountCard(targetEl) {
         : u.can_create_sessions
           ? `Kuota sesi: ${owned} / ${maxSess === 0 ? 'Bebas' : maxSess}`
           : 'Sesi ditugaskan Admin';
+
+    if (isPromoCard) {
+      targetEl.innerHTML = `
+        <div class="app-sidebar-promo-badge font-mono text-sm" aria-hidden="true">${escapeHtml(initials)}</div>
+        <div class="space-y-1 text-center">
+          <p class="font-bold text-sm text-white truncate">${escapeHtml(u.full_name)}</p>
+          <p class="font-mono text-[11px] text-white/80 truncate">@${escapeHtml(u.username)} | ${escapeHtml(roleLabel)}</p>
+        </div>
+        <div class="space-y-1.5 pt-2.5">
+          <p class="text-[11px] font-medium text-white/90 text-center tabular-nums">${escapeHtml(quotaLine)}</p>
+          ${
+            showQuotaBar
+              ? `<div class="w-full h-1.5 rounded-full bg-white/25 overflow-hidden">
+                   <div class="h-full rounded-full bg-white" style="width: ${quotaPct}%"></div>
+                 </div>`
+              : ''
+          }
+        </div>
+        <div class="pt-3">
+          <button
+            type="button"
+            data-sidebar-action="profile"
+            class="w-full min-h-[44px] px-4 py-2 rounded-full bg-white/20 hover:bg-white/30 text-white text-xs font-semibold transition-colors"
+          >
+            Kelola Profil &amp; 2FA
+          </button>
+        </div>
+      `;
+      return;
+    }
+
     targetEl.innerHTML = `
       <div class="flex items-center gap-2.5 min-w-0">
         <span class="w-9 h-9 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">${escapeHtml(initials)}</span>
@@ -119,6 +179,26 @@ function renderSidebarAccountCard(targetEl) {
     `;
   } else {
     const roleLabel = state.role === 'master' ? 'Master API Key' : `API Key (${state.role})`;
+    if (isPromoCard) {
+      targetEl.innerHTML = `
+        <div class="app-sidebar-promo-badge font-mono text-sm" aria-hidden="true">AK</div>
+        <div class="space-y-1 text-center">
+          <p class="font-bold text-sm text-white truncate">${escapeHtml(roleLabel)}</p>
+          <p class="text-[11px] text-white/80">Autentikasi via X-API-Key</p>
+        </div>
+        <div class="pt-3">
+          <button
+            type="button"
+            data-sidebar-action="integrasi"
+            class="w-full min-h-[44px] px-4 py-2 rounded-full bg-white/20 hover:bg-white/30 text-white text-xs font-semibold transition-colors"
+          >
+            Webhook &amp; API
+          </button>
+        </div>
+      `;
+      return;
+    }
+
     targetEl.innerHTML = `
       <div class="flex items-center gap-2.5 min-w-0">
         <span class="w-9 h-9 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">AK</span>
@@ -290,6 +370,13 @@ export function renderNavMenus() {
 
 export function updateAuthChrome() {
   const loggedIn = Boolean(state.authType);
+  const mainHeader = byId('mainHeader');
+  const headerInner = byId('headerInnerContainer');
+  const headerPublicBrandLink = byId('headerPublicBrandLink');
+  const headerDashboardHero = byId('headerDashboardHero');
+  const headerBreadcrumbPath = byId('headerBreadcrumbPath');
+  const headerPillWrap = byId('headerPillWrap');
+  const dashboardQuickSearchWrap = byId('dashboardQuickSearchWrap');
   const mainContent = byId('main-content');
   const homeView = byId('homeView');
   const loginView = byId('loginView');
@@ -312,7 +399,26 @@ export function updateAuthChrome() {
   const operatorNoticeBanner = byId('operatorNoticeBanner');
   const btnEmptyAddSession = byId('btnEmptyAddSession');
 
+  const applyPublicHeaderMode = () => {
+    if (mainHeader) {
+      mainHeader.className =
+        'sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--header-glass)] backdrop-blur-xl';
+    }
+    if (headerInner) {
+      headerInner.className =
+        'max-w-[1520px] mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3';
+    }
+    if (headerPublicBrandLink) headerPublicBrandLink.classList.remove('hidden');
+    if (headerDashboardHero) headerDashboardHero.classList.add('hidden');
+    if (headerPillWrap) headerPillWrap.className = 'flex items-center gap-1.5 sm:gap-2 shrink-0';
+    if (dashboardQuickSearchWrap) {
+      dashboardQuickSearchWrap.classList.add('hidden');
+      dashboardQuickSearchWrap.classList.remove('md:block');
+    }
+  };
+
   if (!loggedIn) {
+    applyPublicHeaderMode();
     if (state.currentRoute === '/dashboard') {
       state.currentRoute = '/login';
       if (normalizeRoutePath(window.location.pathname) !== '/login') {
@@ -321,10 +427,9 @@ export function updateAuthChrome() {
     }
     const route = VALID_ROUTES.has(state.currentRoute) ? state.currentRoute : '/';
     if (mainContent) {
-      mainContent.className =
-        route === '/'
-          ? 'w-full min-h-[calc(100vh-4rem)]'
-          : 'max-w-[1520px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7';
+      mainContent.className = ['/', '/login', '/register'].includes(route)
+        ? 'w-full min-h-[calc(100vh-4rem)]'
+        : 'max-w-[1520px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7';
     }
     if (homeView) {
       const wasHidden = homeView.classList.contains('hidden');
@@ -392,10 +497,34 @@ export function updateAuthChrome() {
   }
 
   const onHomePage = state.currentRoute === '/';
-  if (mainContent) {
-    mainContent.className = onHomePage
-      ? 'w-full min-h-[calc(100vh-4rem)]'
-      : 'max-w-[1520px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7';
+  const onDashboard = !onHomePage;
+  if (onDashboard) {
+    if (mainHeader) {
+      mainHeader.className = 'sticky top-0 z-20 lg:pl-[276px] bg-[var(--header-glass)] backdrop-blur-xl';
+    }
+    if (headerInner) {
+      headerInner.className =
+        'max-w-[1440px] mx-auto w-full px-4 sm:px-6 lg:px-8 py-3 lg:pt-5 lg:pb-3 flex items-center justify-between gap-3';
+    }
+    if (headerPublicBrandLink) headerPublicBrandLink.classList.add('hidden');
+    if (headerDashboardHero) headerDashboardHero.classList.remove('hidden');
+    if (headerPillWrap) {
+      headerPillWrap.className = 'app-topbar-pill flex items-center gap-1.5 sm:gap-2 shrink-0 px-2 py-1.5';
+    }
+    if (dashboardQuickSearchWrap) {
+      dashboardQuickSearchWrap.classList.add('hidden', 'md:block');
+    }
+    if (mainContent) {
+      mainContent.className = 'w-full lg:pl-[276px]';
+    }
+    if (dashboardWorkspace) {
+      dashboardWorkspace.classList.add('max-w-[1440px]', 'mx-auto', 'w-full', 'px-4', 'sm:px-6', 'lg:px-8', 'pt-1', 'pb-8');
+    }
+  } else {
+    applyPublicHeaderMode();
+    if (mainContent) {
+      mainContent.className = 'w-full min-h-[calc(100vh-4rem)]';
+    }
   }
   if (homeView) {
     const wasHidden = homeView.classList.contains('hidden');
@@ -486,6 +615,17 @@ export function updateAuthChrome() {
       headerViewCrumb.classList.add('hidden');
       headerViewCrumb.classList.toggle('sm:inline', Boolean(activeItem));
     }
+  }
+
+  if (onDashboard) {
+    const activeItem = MENU_ITEMS.find((m) => m.id === state.activeView) || MENU_ITEMS[0];
+    if (headerBreadcrumbPath) {
+      headerBreadcrumbPath.textContent = `Halaman / ${activeItem.label}`;
+    }
+    const titleEl = byId('workspacePageTitle');
+    const subtitleEl = byId('workspacePageSubtitle');
+    if (titleEl) titleEl.textContent = activeItem.label;
+    if (subtitleEl) subtitleEl.textContent = activeItem.subtitle;
   }
 
   const totalUnread = getTotalInboxUnread();
@@ -595,9 +735,22 @@ export function switchView(viewId, subtab = '') {
   });
 
   updateAuthChrome();
+  syncQuickSearchFromActiveView();
 
   const loader = viewLoaders.get(state.activeView);
   if (typeof loader === 'function') {
     loader();
   }
+}
+
+export function bindDashboardQuickSearch() {
+  const quickEl = byId('dashboardQuickSearchInput');
+  if (!quickEl || quickEl.dataset.bound === '1') return;
+  quickEl.dataset.bound = '1';
+  quickEl.addEventListener('input', () => {
+    const targetInput = byId(resolveActiveSearchInputId());
+    if (!targetInput) return;
+    targetInput.value = quickEl.value;
+    targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
 }

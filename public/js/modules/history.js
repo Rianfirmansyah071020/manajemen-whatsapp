@@ -234,19 +234,19 @@ export function renderQueueControls() {
             <span class="app-badge ${q.paused ? 'app-badge-amber' : 'app-badge-emerald'} shrink-0">${q.paused ? 'Dijeda' : 'Aktif'}</span>
           </div>
           <div class="grid grid-cols-4 gap-1.5">
-            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
+            <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
               <div class="font-mono font-bold text-sm tabular-nums app-text-primary">${Number(q.waiting || 0)}</div>
               <div class="text-[11px] app-text-muted">Menunggu</div>
             </div>
-            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
+            <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
               <div class="font-mono font-bold text-sm tabular-nums text-[var(--brand-surface-text)]">${Number(q.active || 0)}</div>
               <div class="text-[11px] app-text-muted">Proses</div>
             </div>
-            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
+            <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
               <div class="font-mono font-bold text-sm tabular-nums app-text-primary">${Number(q.completed || 0)}</div>
               <div class="text-[11px] app-text-muted">Selesai</div>
             </div>
-            <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
+            <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-center">
               <div class="font-mono font-bold text-sm tabular-nums ${Number(q.failed || 0) > 0 ? 'text-[var(--danger-text)]' : 'app-text-primary'}">${Number(q.failed || 0)}</div>
               <div class="text-[11px] app-text-muted">Gagal</div>
             </div>
@@ -763,7 +763,7 @@ function renderInboxConversations() {
   if (!container) return;
   if (state.inboxConversations.length === 0) {
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada riwayat percakapan untuk akun ini.</p>';
+      '<p class="text-xs app-text-muted py-6 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada riwayat percakapan untuk akun ini.</p>';
     return;
   }
   const sid = byId('inboxSessionSelect')?.value || '';
@@ -810,8 +810,8 @@ function renderInboxConversations() {
       const displayTime = c.lastAt || c.lastTime;
       const dirPrefix = c.lastDirection === 'inbound' ? 'Masuk: ' : 'Keluar: ';
       return `
-        <button type="button" data-inbox-peer="${escapeHtml(c.peer)}" class="w-full min-h-[44px] text-left rounded-xl border p-2.5 text-xs flex items-start gap-2.5 transition-colors ${activeCls}">
-          <span class="w-9 h-9 rounded-lg border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
+        <button type="button" data-inbox-peer="${escapeHtml(c.peer)}" class="w-full min-h-[44px] text-left rounded-2xl border p-2.5 text-xs flex items-start gap-2.5 transition-colors ${activeCls}">
+          <span class="w-9 h-9 rounded-full border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
           <div class="min-w-0 flex-1 space-y-0.5">
             <div class="flex items-center justify-between gap-2">
               <span class="font-bold app-text-primary truncate">${escapeHtml(c.name || c.peer)}</span>

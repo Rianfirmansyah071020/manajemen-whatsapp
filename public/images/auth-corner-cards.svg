@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 220" fill="none" aria-hidden="true">
+  <defs>
+    <clipPath id="cardAvatarA">
+      <circle cx="118" cy="112" r="24" />
+    </clipPath>
+    <clipPath id="cardAvatarB">
+      <circle cx="242" cy="194" r="20" />
+    </clipPath>
+  </defs>
+
+  <!-- Back-Right Card -->
+  <rect x="206" y="72" width="110" height="148" rx="14" fill="#dbeafe" opacity="0.72" />
+  <rect x="214" y="80" width="94" height="136" rx="10" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.5" />
+  <circle cx="242" cy="112" r="14" fill="#e0e7ff" />
+
+  <!-- Primary Center-Right Card -->
+  <rect x="44" y="42" width="146" height="186" rx="16" fill="#bfdbfe" stroke="#1e3a8a" stroke-width="1.5" />
+  <rect x="52" y="50" width="134" height="174" rx="12" fill="#ffffff" stroke="#dbeafe" stroke-width="1.4" />
+  <circle cx="90" cy="64" r="3" fill="#93c5fd" />
+  <circle cx="101" cy="64" r="3" fill="#93c5fd" />
+  <circle cx="112" cy="64" r="3" fill="#93c5fd" />
+
+  <circle cx="118" cy="112" r="24" fill="#e0e7ff" stroke="#93c5fd" stroke-width="1.5" />
+  <g clip-path="url(#cardAvatarA)">
+    <circle cx="118" cy="105" r="9" fill="#1d4ed8" />
+    <path d="M97 139 C97 124 106 117 118 117 C130 117 139 124 139 139 Z" fill="#1d4ed8" />
+  </g>
+  <rect x="76" y="152" width="84" height="12" rx="4" fill="#dbeafe" />
+  <rect x="76" y="172" width="66" height="12" rx="4" fill="#e0e7ff" />
+
+  <!-- Front Overlapping Mini Card -->
+  <rect x="148" y="138" width="136" height="92" rx="14" fill="#bfdbfe" stroke="#1e3a8a" stroke-width="1.5" />
+  <rect x="155" y="145" width="125" height="82" rx="10" fill="#ffffff" stroke="#dbeafe" stroke-width="1.3" />
+  <circle cx="242" cy="194" r="20" fill="#e0e7ff" stroke="#93c5fd" stroke-width="1.4" />
+  <g clip-path="url(#cardAvatarB)">
+    <circle cx="242" cy="188" r="7.5" fill="#1d4ed8" />
+    <path d="M224 216 C224 204 232 198 242 198 C252 198 260 204 260 216 Z" fill="#1d4ed8" />
+  </g>
+  <rect x="170" y="174" width="46" height="10" rx="3.5" fill="#dbeafe" />
+  <rect x="170" y="192" width="38" height="10" rx="3.5" fill="#e0e7ff" />
+</svg>

@@ -3,6 +3,7 @@ import { apiFetch, registerOnUnauthorized } from './modules/api.js';
 import { bindTablistKeyboardNavigation, byId, closeModal, openModal, refreshIcons, syncThemeUI, toggleTheme } from './modules/ui.js';
 import {
   applyDashboardHashState,
+  bindDashboardQuickSearch,
   isAdminRole,
   navigateRoute,
   normalizeRoutePath,
@@ -286,6 +287,15 @@ function bindGlobalShellEvents() {
       }
       return;
     }
+    const sidebarAction = e.target.closest('button[data-sidebar-action]');
+    if (sidebarAction) {
+      if (sidebarAction.dataset.sidebarAction === 'profile') {
+        byId('btnProfileModal')?.click();
+      } else if (sidebarAction.dataset.sidebarAction === 'integrasi') {
+        switchView('integrasi');
+      }
+      return;
+    }
     const shortcut = e.target.closest('button[data-nav-target]');
     if (shortcut) {
       switchView(shortcut.dataset.navTarget);
@@ -335,6 +345,7 @@ async function init() {
 
   wireModuleBridges();
   bindGlobalShellEvents();
+  bindDashboardQuickSearch();
   bindHomeEvents();
   bindAuthEvents(onResetAuth);
   bindSessionEvents();

@@ -178,7 +178,7 @@ function renderSingleTargetSuggestions() {
           role="option"
           aria-selected="${idx === sp.suggestionHighlightIdx ? 'true' : 'false'}"
           data-single-suggest-idx="${idx}"
-          class="w-full min-h-[44px] text-left rounded-lg border px-2.5 py-2 text-xs flex items-center justify-between gap-2 transition-colors ${activeCls}"
+          class="w-full min-h-[44px] text-left rounded-xl border px-2.5 py-2 text-xs flex items-center justify-between gap-2 transition-colors ${activeCls}"
         >
           <div class="min-w-0">
             <p class="font-semibold app-text-primary truncate">${escapeHtml(item.name || item.target)}</p>
@@ -232,7 +232,7 @@ function renderSingleTargetModalList() {
     const emptyMsg = query || sp.tagId
       ? 'Tidak ada kontak atau grup yang cocok dengan filter.'
       : 'Belum ada kontak atau grup tersimpan untuk akun ini. Sinkronkan atau tambah di menu Kontak & Segmen.';
-    listEl.innerHTML = `<p class="text-xs app-text-muted py-6 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">${escapeHtml(emptyMsg)}</p>`;
+    listEl.innerHTML = `<p class="text-xs app-text-muted py-6 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">${escapeHtml(emptyMsg)}</p>`;
     return;
   }
 
@@ -249,7 +249,7 @@ function renderSingleTargetModalList() {
           data-single-pick-kind="group"
           data-single-pick-target="${escapeHtml(g.id)}"
           data-single-pick-name="${escapeHtml(g.name || g.id)}"
-          class="w-full min-h-[44px] text-left rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-control)] hover:bg-[var(--bg-subtle)] p-2.5 text-xs flex items-center justify-between gap-2 transition-colors"
+          class="w-full min-h-[44px] text-left rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-control)] hover:bg-[var(--bg-subtle)] p-2.5 text-xs flex items-center justify-between gap-2 transition-colors"
         >
           <div class="min-w-0 flex-1 space-y-0.5">
             <p class="font-semibold app-text-primary truncate">${escapeHtml(g.name || g.id)}</p>
@@ -275,7 +275,7 @@ function renderSingleTargetModalList() {
           data-single-pick-kind="contact"
           data-single-pick-target="${escapeHtml(c.phone_number)}"
           data-single-pick-name="${escapeHtml(c.name || c.phone_number)}"
-          class="w-full min-h-[44px] text-left rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-control)] hover:bg-[var(--bg-subtle)] p-2.5 text-xs flex items-center justify-between gap-2 transition-colors"
+          class="w-full min-h-[44px] text-left rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-control)] hover:bg-[var(--bg-subtle)] p-2.5 text-xs flex items-center justify-between gap-2 transition-colors"
         >
           <div class="min-w-0 flex-1 space-y-0.5">
             <p class="font-semibold app-text-primary truncate">${escapeHtml(c.name || c.phone_number)}</p>
@@ -805,7 +805,7 @@ export function renderCampaigns() {
   if (!container) return;
   if (state.campaigns.length === 0) {
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-5 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada campaign terjadwal sesuai filter.</p>';
+      '<p class="text-xs app-text-muted py-5 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada campaign terjadwal sesuai filter.</p>';
     return;
   }
 
@@ -911,7 +911,7 @@ export function renderSchedules() {
 
   if (state.schedules.length === 0) {
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-4 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada pesan terjadwal tunggal via API.</p>';
+      '<p class="text-xs app-text-muted py-4 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada pesan terjadwal tunggal via API.</p>';
     return;
   }
 

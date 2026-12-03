@@ -74,7 +74,7 @@ export function renderWebhookLogs() {
 
   if (state.webhookLogs.length === 0) {
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-4 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada riwayat pengiriman webhook yang sesuai filter.</p>';
+      '<p class="text-xs app-text-muted py-4 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada riwayat pengiriman webhook yang sesuai filter.</p>';
     return;
   }
 

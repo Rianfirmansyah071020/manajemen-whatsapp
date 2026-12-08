@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const crypto = require('crypto');
 const http = require('http');
 const path = require('path');
@@ -246,7 +246,14 @@ function createApp(options = {}) {
     maxRequests: Number(process.env.GLOBAL_API_RATE_LIMIT_MAX || 600),
   });
   app.use('/api', (req, res, next) => {
-    if (req.path === '/health' || req.path === '/livez' || req.path === '/readyz') return next();
+    if (
+      req.path === '/health' ||
+      req.path === '/livez' ||
+      req.path === '/readyz' ||
+      req.path.startsWith('/webhooks')
+    ) {
+      return next();
+    }
     return globalApiLimiter(req, res, next);
   });
 
@@ -792,6 +799,10 @@ async function restoreBackgroundWorkersAndSessions({ restoreSessions = true, sta
 
 async function startWorker(options = {}) {
   db.initDb(options.dbPath);
+  if (typeof db.setCustomSynonymsInvalidator === 'function') {
+    const AutoReplySmartEngine = require('./services/AutoReplySmartEngine');
+    db.setCustomSynonymsInvalidator(AutoReplySmartEngine.invalidateCustomSynonyms);
+  }
   AuthService.warnMissingAuthSecrets();
   QueueService.setEnqueueOnly(false);
 
@@ -817,6 +828,7 @@ async function startWorker(options = {}) {
     await SessionManager.shutdownAll();
     await closeRedis();
     db.closeDb();
+    await require('./utils/logger').flushFileLogs().catch(() => {});
     process.exit(0);
   };
 
@@ -901,6 +913,7 @@ async function startServer(options = {}) {
     await SessionManager.shutdownAll();
     await closeRedis();
     db.closeDb();
+    await require('./utils/logger').flushFileLogs().catch(() => {});
     process.exit(0);
   };
 

@@ -1434,6 +1434,21 @@ export async function loadHistoryTable(page = 1) {
         limit,
         totalPages: 1,
       };
+      if (
+        !filters.q &&
+        !filters.session_id &&
+        !filters.status &&
+        !filters.direction &&
+        !filters.dateFrom &&
+        !filters.dateTo
+      ) {
+        if (res.totalMessages !== undefined && res.totalMessages !== null) {
+          state.totalMessageCount = Math.max(0, Number(res.totalMessages || 0));
+          updateAuthChrome();
+        } else {
+          loadInboxUnreadSummary();
+        }
+      }
       renderGroupedHistoryList();
       if (!state.historyActiveGroup) {
         renderHistoryThreadHeader();
@@ -1504,7 +1519,7 @@ export async function loadHistoryTable(page = 1) {
   }
 }
 
-export function switchRiwayatSubtab(subtab) {
+export function switchRiwayatSubtab(subtab, { skipInboxLoad = false } = {}) {
   state.activeRiwayatSubtab = subtab === 'inbox' ? 'inbox' : 'main';
   if (state.activeView === 'riwayat') syncDashboardHash('riwayat', state.activeRiwayatSubtab);
   const isInbox = state.activeRiwayatSubtab === 'inbox';
@@ -1522,10 +1537,20 @@ export function switchRiwayatSubtab(subtab) {
   if (isInbox) {
     state.inboxMobileThreadOpen = false;
     syncInboxMobilePane();
-    loadInboxConversations(1);
+    if (!skipInboxLoad) {
+      loadInboxConversations(1);
+    }
   } else {
     syncHistoryLayoutMode();
+    if (state.activeView === 'riwayat') {
+      const activePage =
+        state.historyViewMode === 'flat'
+          ? state.historyPagination.page
+          : state.historyGroupedPagination.page;
+      loadHistoryTable(activePage || 1);
+    }
   }
+  window.dispatchEvent(new CustomEvent('gw:subtab-changed'));
 }
 
 function setInboxReplyEnabled(enabled) {
@@ -1569,7 +1594,11 @@ function renderInboxMediaAttachmentUi() {
     chipsEl.innerHTML = items
       .map(
         (f, idx) =>
-          `<button type="button" data-inbox-remove-media="${idx}" aria-label="Hapus lampiran ${escapeHtml(f.filename)}" class="app-btn app-btn-xs app-btn-secondary font-mono">${escapeHtml(f.filename)} x</button>`
+          `<button type="button" data-inbox-remove-media="${idx}" aria-label="Hapus lampiran ${escapeHtml(f.filename)}" class="app-btn app-btn-xs app-btn-secondary font-mono inline-flex items-center gap-1.5">${
+            f.previewDataUrl
+              ? `<img src="${escapeHtml(f.previewDataUrl)}" alt="" class="w-5 h-5 rounded object-cover shrink-0 border border-[var(--border-subtle)]" />`
+              : ''
+          }<span class="truncate max-w-[140px]">${escapeHtml(f.filename)}</span> <span>x</span></button>`
       )
       .join('');
   }
@@ -1857,10 +1886,20 @@ async function hydrateLocalMediaElements(containerEl) {
         }
         const blob = await res.blob();
         objUrl = URL.createObjectURL(blob);
-        if (state.mediaObjectUrls.size > 60) {
-          const firstKey = state.mediaObjectUrls.keys().next().value;
-          URL.revokeObjectURL(state.mediaObjectUrls.get(firstKey));
-          state.mediaObjectUrls.delete(firstKey);
+        if (state.mediaObjectUrls.size > 200) {
+          const activeSrcs = new Set(
+            Array.from(document.querySelectorAll('[data-media-log-id]'))
+              .map((el) => el.getAttribute('src') || el.src)
+              .filter(Boolean)
+          );
+          for (const key of state.mediaObjectUrls.keys()) {
+            const url = state.mediaObjectUrls.get(key);
+            if (!activeSrcs.has(url)) {
+              URL.revokeObjectURL(url);
+              state.mediaObjectUrls.delete(key);
+              if (state.mediaObjectUrls.size <= 150) break;
+            }
+          }
         }
         state.mediaObjectUrls.set(cacheKey, objUrl);
       } catch {
@@ -2984,9 +3023,12 @@ export function bindHistoryEvents() {
         inboxSel.value = targetSid;
         updateInboxSessionSelectUnread();
       }
-      switchRiwayatSubtab('inbox');
-      if (targetPeer && (byId('inboxSessionSelect')?.value || targetSid)) {
-        await openInboxThread(targetPeer);
+      switchRiwayatSubtab('inbox', { skipInboxLoad: true });
+      if (byId('inboxSessionSelect')?.value || targetSid) {
+        await loadInboxConversations(1);
+        if (targetPeer) {
+          await openInboxThread(targetPeer);
+        }
       }
     }
   });
@@ -4307,7 +4349,11 @@ export function bindHistoryEvents() {
   });
 
   byId('inboxMediaFile')?.addEventListener('change', async (e) => {
-    const items = await readFilesIntoMediaSlot(e.target.files, 'inbox', { maxMb: 10, maxItems: 10 });
+    const items = await readFilesIntoMediaSlot(e.target.files, 'inbox', {
+      maxMb: 10,
+      maxItems: 10,
+      autoCompress: true,
+    });
     e.target.value = '';
     if (!items || items.length === 0) {
       clearInboxMediaAttachment();

@@ -116,7 +116,7 @@ function validateAndBuildMessageTokenPayload(req, { existing = null } = {}) {
       if (!db.getSessionById(sid)) {
         return { status: 404, error: 'Sesi tidak ditemukan' };
       }
-      if (!hasSessionAccess(req.auth, sid)) {
+      if (!hasSessionAccess(req.auth, sid, { minPermission: 'operator' })) {
         return { status: 403, error: 'Anda tidak memiliki akses ke sesi ini' };
       }
     }
@@ -285,7 +285,7 @@ async function createTemplate(req, res) {
       if (!db.getSessionById(session_id)) {
         return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
       }
-      if (!hasSessionAccess(req.auth, session_id)) {
+      if (!hasSessionAccess(req.auth, session_id, { minPermission: 'operator' })) {
         return res.status(403).json({ success: false, error: 'Anda tidak memiliki akses ke sesi ini' });
       }
     }
@@ -356,7 +356,7 @@ async function updateTemplate(req, res) {
         if (!db.getSessionById(nextSid)) {
           return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
         }
-        if (!hasSessionAccess(req.auth, nextSid)) {
+        if (!hasSessionAccess(req.auth, nextSid, { minPermission: 'operator' })) {
           return res.status(403).json({ success: false, error: 'Anda tidak memiliki akses ke sesi ini' });
         }
       }
@@ -647,7 +647,7 @@ async function createAutoReply(req, res) {
     if (!db.getSessionById(session_id)) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, session_id)) {
+    if (!hasSessionAccess(req.auth, session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
 
@@ -703,7 +703,7 @@ async function updateAutoReply(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Aturan auto-reply tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, existing.session_id)) {
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
 
@@ -823,7 +823,7 @@ async function deleteAutoReply(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Aturan auto-reply tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, existing.session_id)) {
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
 
@@ -868,7 +868,7 @@ async function testAutoReplyMatch(req, res) {
     if (!session) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, session_id)) {
+    if (!hasSessionAccess(req.auth, session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
 
@@ -1098,7 +1098,7 @@ async function createSchedule(req, res) {
     if (!db.getSessionById(session_id)) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, session_id)) {
+    if (!hasSessionAccess(req.auth, session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
 
@@ -1168,7 +1168,7 @@ async function updateSchedule(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Jadwal tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, existing.session_id)) {
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     if (existing.status === 'dispatched') {
@@ -1312,7 +1312,7 @@ async function cancelSchedule(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Jadwal tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, existing.session_id)) {
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     if (existing.status !== 'pending') {
@@ -1346,7 +1346,7 @@ async function deleteSchedule(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Jadwal tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, existing.session_id)) {
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
 
@@ -1503,7 +1503,7 @@ async function createCampaign(req, res) {
     if (!db.getSessionById(session_id)) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, session_id)) {
+    if (!hasSessionAccess(req.auth, session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
 
@@ -2053,42 +2053,20 @@ async function exportCampaignRunsCsv(req, res) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     const statusFilter = req.query.status ? String(req.query.status).trim() : '';
-    const firstPage = db.queryScheduledCampaignRuns(id, {
-      page: 1,
-      limit: 300,
+    const maxExportRows = Number(process.env.EXPORT_MAX_ROWS || 50000);
+    const { total, maxRows, iterator } = db.prepareCampaignRunsCsvExport(id, {
       status: statusFilter,
+      maxRows: maxExportRows,
     });
-    const totalRows = Number(firstPage.total || (firstPage.rows || []).length || 0);
     const stamp = new Date().toISOString().slice(0, 10);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="campaign-${id}-runs-${stamp}.csv"`);
-    res.setHeader('X-Export-Total', String(totalRows));
-
-    db.createAuditLog({
-      actor: req.auth.actor || 'system',
-      action: 'campaign.runs_export',
-      target: `${campaign.session_id}:${id}`,
-      detail: `Export ${totalRows} log campaign runs`,
-      ip_address: req.ip || null,
-    });
-
-    function* iterAllRuns() {
-      for (const r of firstPage.rows || []) yield r;
-      const totalPages = Math.max(1, Number(firstPage.totalPages || 1));
-      for (let p = 2; p <= totalPages; p += 1) {
-        const nextPage = db.queryScheduledCampaignRuns(id, {
-          page: p,
-          limit: 300,
-          status: statusFilter,
-        });
-        if (!nextPage.rows || nextPage.rows.length === 0) break;
-        for (const r of nextPage.rows) yield r;
-      }
-    }
+    res.setHeader('X-Export-Total', String(total));
+    res.setHeader('X-Export-Truncated', total > maxRows ? 'true' : 'false');
 
     const headers = ['id', 'batch_id', 'target_number', 'contact_name', 'status', 'error_message', 'run_at'];
     await streamCsvExport(res, {
-      iterator: iterAllRuns(),
+      iterator,
       headerLine: `\uFEFF${headers.map(campaignCsvSafe).join(',')}\r\n`,
       formatBatch: (batch) =>
         batch.map((r) =>
@@ -2105,6 +2083,14 @@ async function exportCampaignRunsCsv(req, res) {
             .join(',')
         ),
     });
+
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'campaign.runs_export',
+      target: `${campaign.session_id}:${id}`,
+      detail: `Export ${Math.min(total, maxRows)} dari ${total} log campaign runs`,
+      ip_address: req.ip || null,
+    });
     return undefined;
   } catch (err) {
     if (!res.headersSent) return sendServerError(res, err);
@@ -2119,7 +2105,7 @@ async function pauseCampaign(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, existing.session_id)) {
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     if (!['pending', 'running'].includes(existing.status)) {
@@ -2150,7 +2136,7 @@ async function resumeCampaign(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, existing.session_id)) {
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     if (existing.status !== 'paused') {
@@ -2183,7 +2169,7 @@ async function cancelCampaign(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, existing.session_id)) {
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     if (['completed', 'cancelled'].includes(existing.status)) {
@@ -2218,7 +2204,7 @@ async function deleteCampaign(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, existing.session_id)) {
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     if (existing.status === 'running') {
@@ -2252,7 +2238,7 @@ async function updateCampaign(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, existing.session_id)) {
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     if (existing.status === 'running') {
@@ -2497,7 +2483,7 @@ async function cloneCampaign(req, res) {
     if (!source) {
       return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
     }
-    if (!hasSessionAccess(req.auth, source.session_id)) {
+    if (!hasSessionAccess(req.auth, source.session_id, { minPermission: 'operator' })) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     let scheduledAt;

@@ -26,6 +26,7 @@ function createGzipMiddleware({ thresholdBytes = 1024 } = {}) {
       if (/\bno-transform\b/i.test(cacheControl)) return false;
       const contentType = String(res.getHeader('Content-Type') || '');
       if (!contentType) return true;
+      if (/^text\/event-stream\b/i.test(contentType)) return false;
       return COMPRESSIBLE_RE.test(contentType);
     };
 
@@ -41,7 +42,12 @@ function createGzipMiddleware({ thresholdBytes = 1024 } = {}) {
     const startGzip = () => {
       res.removeHeader('Content-Length');
       res.setHeader('Content-Encoding', 'gzip');
-      res.setHeader('Vary', 'Accept-Encoding');
+      const existingVary = String(res.getHeader('Vary') || '').trim();
+      if (!existingVary) {
+        res.setHeader('Vary', 'Accept-Encoding');
+      } else if (!existingVary.split(',').some((v) => v.trim().toLowerCase() === 'accept-encoding')) {
+        res.setHeader('Vary', `${existingVary}, Accept-Encoding`);
+      }
 
       gzipStream = zlib.createGzip({ level: zlib.constants.Z_BEST_SPEED });
 

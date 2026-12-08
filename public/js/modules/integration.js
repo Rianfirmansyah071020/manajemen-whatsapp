@@ -315,6 +315,69 @@ function buildIntegPayloadState() {
     };
   }
 
+  if (activeType === 'template') {
+    const name = byId('integTplName')?.value.trim() || 'hello_world';
+    const langCode = byId('integTplLang')?.value.trim() || 'id';
+    const rawParams = String(byId('integTplParams')?.value || '')
+      .split(/[\r\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const tplObj = {
+      name,
+      language: { code: langCode },
+      ...(rawParams.length > 0
+        ? {
+            components: [
+              {
+                type: 'body',
+                parameters: rawParams.map((text) => ({ type: 'text', text })),
+              },
+            ],
+          }
+        : {}),
+    };
+    return {
+      activeType,
+      isMultipart: false,
+      contentType: 'application/json',
+      bodyObj: {
+        to,
+        template: tplObj,
+        ...(forceQueue ? { forceQueue: true } : {}),
+      },
+    };
+  }
+
+  if (activeType === 'interactive') {
+    const iType = byId('integInterType')?.value || 'button';
+    const bodyText = byId('integInterBody')?.value.trim() || 'Silakan pilih layanan:';
+    let actionObj = {
+      buttons: [{ type: 'reply', reply: { id: 'ya', title: 'Ya, Setuju' } }],
+    };
+    try {
+      const parsedAction = JSON.parse(String(byId('integInterActionJson')?.value || '{}'));
+      if (parsedAction && typeof parsedAction === 'object' && !Array.isArray(parsedAction)) {
+        actionObj = parsedAction;
+      }
+    } catch {
+      // Keep fallback action object for live snippet preview until JSON becomes valid.
+    }
+    return {
+      activeType,
+      isMultipart: false,
+      contentType: 'application/json',
+      bodyObj: {
+        to,
+        interactive: {
+          type: iType,
+          body: { text: bodyText },
+          action: actionObj,
+        },
+        ...(forceQueue ? { forceQueue: true } : {}),
+      },
+    };
+  }
+
   return {
     activeType: 'text',
     isMultipart: false,
@@ -647,6 +710,32 @@ const OPENAPI_SEND_PRESETS = {
       },
     }),
   },
+  template: {
+    label: 'Template HSM Cloud',
+    build: () => ({
+      to: '6281234567890',
+      template: {
+        name: 'hello_world',
+        language: { code: 'en_US' },
+      },
+    }),
+  },
+  interactive: {
+    label: 'Interaktif Cloud',
+    build: () => ({
+      to: '6281234567890',
+      interactive: {
+        type: 'button',
+        body: { text: 'Konfirmasi kehadiran kontrol poli?' },
+        action: {
+          buttons: [
+            { type: 'reply', reply: { id: 'hadir', title: 'Ya, Hadir' } },
+            { type: 'reply', reply: { id: 'reschedule', title: 'Reschedule' } },
+          ],
+        },
+      },
+    }),
+  },
 };
 
 function resolveOpenApiSchema(schema, specSchemas = {}, depth = 0) {
@@ -692,7 +781,88 @@ function buildSampleBodyFromSpec(op, specSchemas = {}) {
   return sample && typeof sample === 'object' && Object.keys(sample).length > 0 ? JSON.stringify(sample, null, 2) : '';
 }
 
-export function renderOpenApiExplorer() {
+export function sha256BytesFallback(bytes) {
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const bitLen = bytes.length * 8;
+  const padLen = ((bytes.length + 9 + 63) >> 6) << 6;
+  const buf = new Uint8Array(padLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(padLen - 4, bitLen >>> 0, false);
+  const w = new Int32Array(64);
+  const rotr = (n, x) => (x >>> n) | (x << (32 - n));
+  for (let i = 0; i < padLen; i += 64) {
+    for (let j = 0; j < 16; j += 1) w[j] = view.getInt32(i + j * 4, false);
+    for (let j = 16; j < 64; j += 1) {
+      const s0 = rotr(7, w[j - 15]) ^ rotr(18, w[j - 15]) ^ (w[j - 15] >>> 3);
+      const s1 = rotr(17, w[j - 2]) ^ rotr(19, w[j - 2]) ^ (w[j - 2] >>> 10);
+      w[j] = (w[j - 16] + s0 + w[j - 7] + s1) | 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let j = 0; j < 64; j += 1) {
+      const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K[j] + w[j]) | 0;
+      const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) | 0;
+      h = g; g = f; f = e; e = (d + temp1) | 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+    }
+    H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+    H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+  }
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  for (let i = 0; i < 8; i += 1) outView.setUint32(i * 4, H[i] >>> 0, false);
+  return out;
+}
+
+function hmacSha256HexFallback(secret, msg) {
+  const enc = new TextEncoder();
+  let keyBytes = enc.encode(secret);
+  if (keyBytes.length > 64) keyBytes = sha256BytesFallback(keyBytes);
+  const oPad = new Uint8Array(64).fill(0x5c);
+  const iPad = new Uint8Array(64).fill(0x36);
+  for (let i = 0; i < keyBytes.length; i += 1) {
+    oPad[i] ^= keyBytes[i];
+    iPad[i] ^= keyBytes[i];
+  }
+  const msgBytes = enc.encode(msg);
+  const inner = new Uint8Array(64 + msgBytes.length);
+  inner.set(iPad);
+  inner.set(msgBytes, 64);
+  const outer = new Uint8Array(64 + 32);
+  outer.set(oPad);
+  outer.set(sha256BytesFallback(inner), 64);
+  return Array.from(sha256BytesFallback(outer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function resolveExplorerPathPlaceholders(rawPath, defaultSid) {
+  return String(rawPath || '').replace(/\{([^}]+)\}/g, (_m, rawName) => {
+    const key = String(rawName || '').trim().toLowerCase();
+    if (key === 'sessionid' || key === 'session_id') return defaultSid || 'default-session';
+    if (key === 'peer' || key === 'jid' || key === 'groupjid' || key === 'phonenumber') return '6281234567890';
+    if (key === 'filename' || key === 'key') return 'sample';
+    return '1';
+  });
+}
+
+function renderOpenApiExplorer() {
   const host = byId('apiExplorerList');
   if (!host) return;
   const spec = state.openApiSpec;
@@ -723,11 +893,16 @@ export function renderOpenApiExplorer() {
   const selectedSession = state.sessions.find((s) => s.session_id === byId('integrationSessionSelect')?.value) || state.sessions[0];
   const defaultSid = selectedSession?.session_id || 'default-session';
   const specSchemas = spec?.components?.schemas || {};
+  const openExplorerKeys = new Set(
+    Array.from(host.querySelectorAll('details[open][data-explorer-key]')).map((d) => d.dataset.explorerKey)
+  );
 
   host.innerHTML = items
     .map((it, idx) => {
       const sampleBody = buildSampleBodyFromSpec(it.op, specSchemas);
-      const resolvedDefaultPath = it.path.replace(/\{sessionId\}/g, defaultSid);
+      const resolvedDefaultPath = resolveExplorerPathPlaceholders(it.path, defaultSid);
+      const explorerKey = `${it.method} ${it.path}`;
+      const isOpen = openExplorerKeys.has(explorerKey);
       const hasBody = ['POST', 'PUT', 'PATCH'].includes(it.method);
       const supportsMultipart = Boolean(it.op?.requestBody?.content?.['multipart/form-data']);
       const methodBadgeCls = `app-method-badge app-method-${it.method.toLowerCase()}`;
@@ -749,7 +924,7 @@ export function renderOpenApiExplorer() {
              </div>`
           : '';
       return `
-        <details class="app-subcard p-3 space-y-2 group" data-explorer-idx="${idx}">
+        <details class="app-subcard p-3 space-y-2 group" data-explorer-idx="${idx}" data-explorer-key="${escapeHtml(explorerKey)}"${isOpen ? ' open' : ''}>
           <summary class="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2 min-h-[44px]">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
               <span class="${methodBadgeCls}">${escapeHtml(it.method)}</span>
@@ -765,15 +940,15 @@ export function renderOpenApiExplorer() {
             ${paramsHtml}
             ${presetBarHtml}
             <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-              <label class="sm:col-span-2 font-semibold app-text-secondary">Path</label>
-              <input type="text" data-try-path="${idx}" value="${escapeHtml(resolvedDefaultPath)}" class="sm:col-span-8 app-input font-mono text-xs" />
+              <label for="tryPath_${idx}" class="sm:col-span-2 font-semibold app-text-secondary">Path</label>
+              <input id="tryPath_${idx}" type="text" data-try-path="${idx}" value="${escapeHtml(resolvedDefaultPath)}" class="sm:col-span-8 app-input font-mono text-xs" />
               <button type="button" data-try-run="${idx}" data-try-method="${it.method}" class="sm:col-span-2 app-btn app-btn-sm app-btn-primary">Uji Kirim</button>
             </div>
             ${
               hasBody
                 ? `<div>
-                     <label class="app-label">Request JSON Body${supportsMultipart ? ' (atau gunakan multipart/form-data via penguji di atas)' : ''}</label>
-                     <textarea rows="5" data-try-body="${idx}" class="app-textarea font-mono text-xs">${escapeHtml(sampleBody || '{}')}</textarea>
+                     <label for="tryBody_${idx}" class="app-label">Request JSON Body${supportsMultipart ? ' (atau gunakan multipart/form-data via penguji di atas)' : ''}</label>
+                     <textarea id="tryBody_${idx}" rows="5" data-try-body="${idx}" class="app-textarea font-mono text-xs">${escapeHtml(sampleBody || '{}')}</textarea>
                    </div>`
                 : ''
             }
@@ -911,15 +1086,27 @@ export function bindIntegrationEvents() {
     const name = byId('integMultiWhName')?.value.trim() || '';
     const url = byId('integMultiWhUrl')?.value.trim() || '';
     const secret = byId('integMultiWhSecret')?.value.trim() || '';
+    const eventsRaw = byId('integMultiWhEvents')?.value.trim() || '';
+    const events = eventsRaw ? eventsRaw.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean) : [];
+    const maxRetries = Math.min(10, Math.max(0, Number(byId('integMultiWhRetries')?.value ?? 3) || 0));
+    const timeoutMs = Math.min(30000, Math.max(1000, Number(byId('integMultiWhTimeout')?.value ?? 8000) || 8000));
     if (!sid || !url) return showToast('Pilih sesi dan masukkan URL endpoint tambahan', 'warn');
     try {
       await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/webhooks`, {
         method: 'POST',
-        body: JSON.stringify({ ...(name ? { name } : {}), url, ...(secret ? { secret } : {}) }),
+        body: JSON.stringify({
+          ...(name ? { name } : {}),
+          url,
+          ...(secret ? { secret } : {}),
+          ...(events.length > 0 ? { events } : {}),
+          max_retries: maxRetries,
+          timeout_ms: timeoutMs,
+        }),
       });
       if (byId('integMultiWhName')) byId('integMultiWhName').value = '';
       if (byId('integMultiWhUrl')) byId('integMultiWhUrl').value = '';
       if (byId('integMultiWhSecret')) byId('integMultiWhSecret').value = '';
+      if (byId('integMultiWhEvents')) byId('integMultiWhEvents').value = '';
       showToast('Endpoint multi-webhook ditambahkan', 'success');
       await loadMultiWebhookEndpoints(sid);
     } catch (err) {
@@ -1237,7 +1424,7 @@ export function bindIntegrationEvents() {
       }
 
       const headers = {};
-      if (!state.apiKey && state.authType !== 'user' && session.api_key) {
+      if (!state.apiKey && !state.authType && session.api_key) {
         headers['X-API-Key'] = session.api_key;
       }
       const data = await apiFetch('/api/messages/send', {
@@ -1341,24 +1528,24 @@ export function bindIntegrationEvents() {
     const resBox = byId('hmacVerifyResultBox');
     if (!resBox) return;
     if (!secret) return showToast('Isi Webhook Secret terlebih dahulu', 'warn');
-    if (!window.crypto?.subtle) {
-      resBox.classList.remove('hidden');
-      resBox.textContent = 'Web Crypto SubtleCrypto hanya aktif pada konteks aman (HTTPS / localhost).';
-      return;
-    }
     try {
-      const enc = new TextEncoder();
-      const cryptoKey = await window.crypto.subtle.importKey(
-        'raw',
-        enc.encode(secret),
-        { name: 'HMAC', hash: 'SHA-256' },
-        false,
-        ['sign']
-      );
-      const mac = await window.crypto.subtle.sign('HMAC', cryptoKey, enc.encode(payloadStr));
-      const hex = Array.from(new Uint8Array(mac))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
+      let hex = '';
+      if (window.crypto?.subtle) {
+        const enc = new TextEncoder();
+        const cryptoKey = await window.crypto.subtle.importKey(
+          'raw',
+          enc.encode(secret),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign']
+        );
+        const mac = await window.crypto.subtle.sign('HMAC', cryptoKey, enc.encode(payloadStr));
+        hex = Array.from(new Uint8Array(mac))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      } else {
+        hex = hmacSha256HexFallback(secret, payloadStr);
+      }
       const formatted = `sha256=${hex}`;
       let matchHtml = '';
       if (givenSig) {
@@ -1423,7 +1610,7 @@ export function bindIntegrationEvents() {
     try {
       const selectedSession = state.sessions.find((s) => s.session_id === byId('integrationSessionSelect')?.value);
       const headers = {};
-      if (!state.apiKey && state.authType !== 'user' && selectedSession?.api_key) {
+      if (!state.apiKey && !state.authType && selectedSession?.api_key) {
         headers['X-API-Key'] = selectedSession.api_key;
       }
       const data = await apiFetch(pathUrl, { ...fetchOpts, headers });

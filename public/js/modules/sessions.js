@@ -96,21 +96,36 @@ export function renderOverviewMetrics() {
   }
 }
 
-export function populateSessionDropdown(selectEl, list, emptyLabel) {
+export function populateSessionDropdown(selectEl, list, emptyLabel = 'Belum ada sesi', { autoOptionLabel = '' } = {}) {
   if (!selectEl) return;
   const prev = selectEl.value;
+  if (autoOptionLabel && !selectEl.dataset.poolTrackBound) {
+    selectEl.dataset.poolTrackBound = '1';
+    selectEl.addEventListener('change', () => {
+      selectEl.dataset.poolSelected = selectEl.value === '' ? '1' : '0';
+    });
+  }
   if (list.length === 0) {
     selectEl.innerHTML = `<option value="">${escapeHtml(emptyLabel)}</option>`;
     window.LiveSelect?.syncSelect(selectEl);
     return;
   }
-  selectEl.innerHTML = list
-    .map(
-      (s) =>
-        `<option value="${escapeHtml(s.session_id)}">${escapeHtml(s.account_name)} (${escapeHtml(s.phone_number || s.session_id)})</option>`
-    )
-    .join('');
-  if (list.some((s) => s.session_id === prev)) selectEl.value = prev;
+  const autoHtml = autoOptionLabel ? `<option value="">${escapeHtml(autoOptionLabel)}</option>` : '';
+  selectEl.innerHTML =
+    autoHtml +
+    list
+      .map(
+        (s) =>
+          `<option value="${escapeHtml(s.session_id)}">${escapeHtml(s.account_name)} (${escapeHtml(s.phone_number || s.session_id)})</option>`
+      )
+      .join('');
+  if (autoOptionLabel && prev === '' && selectEl.dataset.poolSelected === '1') {
+    selectEl.value = '';
+  } else if (list.some((s) => s.session_id === prev)) {
+    selectEl.value = prev;
+  } else {
+    selectEl.value = list[0].session_id;
+  }
   window.LiveSelect?.syncSelect(selectEl);
 }
 
@@ -146,8 +161,12 @@ export function renderSessionSelects() {
     syncingCount > 0 ? `${syncingCount} akun sedang sinkronisasi...` : 'Belum ada akun terhubung';
 
   populateSessionDropdown(byId('quickSessionSelect'), connected, emptyConnectedLabel);
-  populateSessionDropdown(byId('singleSessionSelect'), connected, emptyConnectedLabel);
-  populateSessionDropdown(byId('bulkSessionSelect'), connected, emptyConnectedLabel);
+  populateSessionDropdown(byId('singleSessionSelect'), connected, emptyConnectedLabel, {
+    autoOptionLabel: 'Otomatis dari Pool Kategori (jika diisi)',
+  });
+  populateSessionDropdown(byId('bulkSessionSelect'), connected, emptyConnectedLabel, {
+    autoOptionLabel: 'Otomatis dari Pool Kategori (jika diisi)',
+  });
   populateSessionDropdown(byId('campSessionSelect'), state.sessions, 'Belum ada sesi');
   populateSessionDropdown(byId('schedSessionSelect'), state.sessions, 'Belum ada sesi');
   populateSessionDropdown(byId('checkWaSessionSelect'), connected, emptyConnectedLabel);
@@ -441,7 +460,7 @@ function buildSessionMenuItemsHtml(s, admin, isOwnerOrAdmin, isConnected, status
     }
     <button type="button" role="menuitem" data-action="restart" data-id="${escapeHtml(s.session_id)}" class="app-nav-item py-2 text-xs">
       <i data-lucide="refresh-cw" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-      <span>${status === 'stopped' ? 'Aktifkan Sesi' : 'Restart Sesi'}</span>
+      <span>${['stopped', 'hibernated'].includes(status) ? 'Aktifkan Sesi' : 'Restart Sesi'}</span>
     </button>
     ${
       isOwnerOrAdmin && ['connected', 'connecting', 'qr_ready', 'authenticated'].includes(status)
@@ -452,7 +471,7 @@ function buildSessionMenuItemsHtml(s, admin, isOwnerOrAdmin, isConnected, status
         : ''
     }
     ${
-      isConnected
+      isConnected && (s.driver_type || 'wwebjs') !== 'cloud_api'
         ? `<button type="button" role="menuitem" data-action="device-info" data-id="${escapeHtml(s.session_id)}" class="app-nav-item py-2 text-xs">
              <i data-lucide="smartphone" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
              <span>Info Perangkat</span>
@@ -460,7 +479,7 @@ function buildSessionMenuItemsHtml(s, admin, isOwnerOrAdmin, isConnected, status
         : ''
     }
     ${
-      isConnected && isOwnerOrAdmin
+      isConnected && isOwnerOrAdmin && (s.driver_type || 'wwebjs') !== 'cloud_api'
         ? `<button type="button" role="menuitem" data-action="wa-status-profile" data-id="${escapeHtml(s.session_id)}" class="app-nav-item py-2 text-xs">
              <i data-lucide="sparkles" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
              <span>Status WA &amp; Profil</span>
@@ -635,7 +654,7 @@ export function renderSessions() {
             <td class="whitespace-nowrap">
               <div class="flex items-center gap-1.5">
                 ${
-                  status === 'stopped'
+                  ['stopped', 'hibernated'].includes(status)
                     ? `<button type="button" data-action="restart" data-id="${escapeHtml(s.session_id)}" class="app-btn app-btn-xs app-btn-primary">Aktifkan</button>`
                     : canScanQr
                       ? `<button type="button" data-action="qr" data-id="${escapeHtml(s.session_id)}" class="app-btn app-btn-xs app-btn-primary">${status === 'qr_ready' ? 'QR' : 'Hubungkan'}</button>`
@@ -717,7 +736,7 @@ export function renderSessions() {
           : '';
 
       const primaryBtn =
-        status === 'stopped'
+        ['stopped', 'hibernated'].includes(status)
           ? `<button type="button" data-action="restart" data-id="${escapeHtml(s.session_id)}" class="app-btn app-btn-xs app-btn-primary">
                <i data-lucide="play" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
                <span>Aktifkan</span>
@@ -1395,12 +1414,12 @@ function renderGroupDetailDrawer(detail) {
   bodyEl.innerHTML = `
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
       <div>
-        <label class="app-label">Ubah Nama Grup</label>
-        <input data-grp-field="subject" type="text" value="${escapeHtml(detail.name || '')}" class="app-input text-xs" />
+        <label for="grpEditSubjectInput" class="app-label">Ubah Nama Grup</label>
+        <input id="grpEditSubjectInput" data-grp-field="subject" type="text" value="${escapeHtml(detail.name || '')}" class="app-input text-xs" />
       </div>
       <div>
-        <label class="app-label">Ubah Deskripsi</label>
-        <input data-grp-field="description" type="text" value="${escapeHtml(detail.description || '')}" class="app-input text-xs" />
+        <label for="grpEditDescInput" class="app-label">Ubah Deskripsi</label>
+        <input id="grpEditDescInput" data-grp-field="description" type="text" value="${escapeHtml(detail.description || '')}" class="app-input text-xs" />
       </div>
     </div>
     <div class="flex flex-wrap items-center gap-3 text-xs">
@@ -1545,6 +1564,20 @@ export async function openWaStatusProfileModal(sessionId) {
   if (byId('waStatusMediaFile')) byId('waStatusMediaFile').value = '';
   switchWaStatusProfileTab('status');
   openModal('waStatusProfileModal');
+  if (target && (target.runtime_status || target.status) === 'connected' && (target.driver_type || 'wwebjs') !== 'cloud_api') {
+    apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/device-info`)
+      .then((res) => {
+        if (activeWaStatusSessionId !== sessionId) return;
+        const d = res?.data;
+        if (d?.pushname && byId('waProfileDisplayName') && !byId('waProfileDisplayName').value) {
+          byId('waProfileDisplayName').value = d.pushname;
+        }
+        if (typeof d?.about_status === 'string' && byId('waProfileAboutStatus') && !byId('waProfileAboutStatus').value) {
+          byId('waProfileAboutStatus').value = d.about_status;
+        }
+      })
+      .catch(() => {});
+  }
   await loadWaStatusList(sessionId);
 }
 
@@ -1614,6 +1647,9 @@ export function openCreateSessionModal() {
   if (byId('inputWarmupIncrement')) byId('inputWarmupIncrement').value = '20';
   if (byId('inputWarmupMax')) byId('inputWarmupMax').value = '500';
   if (byId('inputWarmupStartDate')) byId('inputWarmupStartDate').value = '';
+  if (byId('inputSessionAutoStart')) byId('inputSessionAutoStart').checked = true;
+  if (byId('inputCustomSessionApiKey')) byId('inputCustomSessionApiKey').value = '';
+  byId('createSessionOptsRow')?.classList.remove('hidden');
   byId('editRotateKeyRow').classList.add('hidden');
   byId('sessionFormError').classList.add('hidden');
   byId('btnSessionFormSubmit').textContent = 'Simpan & Mulai QR';
@@ -1683,6 +1719,7 @@ export function openEditSessionModal(sessionId) {
   if (byId('inputWarmupIncrement')) byId('inputWarmupIncrement').value = String(Number(target.warmup_daily_increment || 20));
   if (byId('inputWarmupMax')) byId('inputWarmupMax').value = String(Number(target.warmup_max_limit || 500));
   if (byId('inputWarmupStartDate')) byId('inputWarmupStartDate').value = target.warmup_start_date ? String(target.warmup_start_date).slice(0, 10) : '';
+  byId('createSessionOptsRow')?.classList.add('hidden');
   byId('editRotateKeyRow').classList.remove('hidden');
   byId('sessionFormError').classList.add('hidden');
   byId('btnSessionFormSubmit').textContent = 'Simpan Perubahan';
@@ -3292,14 +3329,23 @@ export function bindSessionEvents() {
       }
 
       if (mode === 'create') {
+        const autoStart = byId('inputSessionAutoStart') ? Boolean(byId('inputSessionAutoStart').checked) : true;
+        const customApiKey = byId('inputCustomSessionApiKey')?.value.trim() || '';
         await apiFetch('/api/sessions', {
           method: 'POST',
-          body: JSON.stringify({ session_id, ...configPayload, autoStart: true }),
+          body: JSON.stringify({
+            session_id,
+            ...configPayload,
+            autoStart,
+            ...(customApiKey ? { api_key: customApiKey } : {}),
+          }),
         });
         closeModal('sessionModal');
         await loadSessions({ silent: true });
         if (driver_type === 'cloud_api') {
-          showToast(`Akun Cloud API ${session_id} dibuat & aktif (tanpa QR)`, 'success');
+          showToast(`Akun Cloud API ${session_id} dibuat${autoStart ? ' & aktif' : ''} (tanpa QR)`, 'success');
+        } else if (!autoStart) {
+          showToast(`Akun ${session_id} dibuat (belum dijalankan). Klik Aktifkan kapan saja.`, 'success');
         } else {
           showToast(`Akun ${session_id} dibuat, menyiapkan QR Code`, 'success');
           await openQrModal(session_id);

@@ -87,9 +87,14 @@ function invalidateMessageTokenCache() {
 
 
 let cacheInvalidationPublisher = null;
+let customSynonymsInvalidator = null;
 
 function setCacheInvalidationPublisher(fn) {
   cacheInvalidationPublisher = typeof fn === 'function' ? fn : null;
+}
+
+function setCustomSynonymsInvalidator(fn) {
+  customSynonymsInvalidator = typeof fn === 'function' ? fn : null;
 }
 
 function publishRuntimeCacheInvalidation(scope = 'all') {
@@ -103,6 +108,7 @@ function publishRuntimeCacheInvalidation(scope = 'all') {
 function invalidateRuntimeCaches(scope = 'all') {
   if (scope === 'all' || scope === 'summary' || scope === 'analytics') {
     invalidateGatewaySummaryStatsCache();
+    state.analyticsCache.clear();
   }
   if (scope === 'all' || scope === 'tokens') {
     invalidateMessageTokenCache();
@@ -110,6 +116,14 @@ function invalidateRuntimeCaches(scope = 'all') {
   if (scope === 'all' || scope === 'settings') {
     state.settingsCache.clear();
     state.settingsCacheLoaded = false;
+  }
+  if (scope === 'all' || scope === 'synonyms') {
+    global.__waCustomSynonymsVersion = (global.__waCustomSynonymsVersion || 0) + 1;
+    if (customSynonymsInvalidator) {
+      try {
+        customSynonymsInvalidator();
+      } catch {}
+    }
   }
 }
 
@@ -326,6 +340,7 @@ module.exports = {
   invalidateMessageTokenCache,
   invalidateRuntimeCaches,
   setCacheInvalidationPublisher,
+  setCustomSynonymsInvalidator,
   publishRuntimeCacheInvalidation,
   parseStrictBoolean,
   normalizeSqliteDateStr,

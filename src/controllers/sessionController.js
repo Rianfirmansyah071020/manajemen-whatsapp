@@ -6,7 +6,7 @@ const WebhookService = require('../services/WebhookService');
 const mediaStore = require('../utils/mediaStore');
 const { isAdminOrMaster, redactSessionForAuth, timingSafeEqualStr } = require('../middlewares/authMiddleware');
 const { syncUserSocketRooms } = require('./userController');
-const { sendServerError } = require('../utils/errorSanitizer');
+const { sendServerError, sanitizeClientErrorMessage } = require('../utils/errorSanitizer');
 const {
   normalizeDriverType,
   validateDriverConfig,
@@ -937,7 +937,7 @@ async function getSessionGroups(req, res) {
       },
     });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -958,7 +958,7 @@ async function syncSessionGroups(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -1191,8 +1191,9 @@ async function retryBulkSessionWebhookLogs(req, res) {
 
     let targets = [];
     if (uniqueIds.length > 0) {
+      const logsMap = new Map(db.getWebhookLogsByIds(uniqueIds).map((row) => [row.id, row]));
       targets = uniqueIds
-        .map((id) => db.getWebhookLogById(id))
+        .map((id) => logsMap.get(id))
         .filter((row) => row && row.session_id === sessionId);
     } else {
       const targetStatus = req.body?.status ? String(req.body.status).trim() : 'dead_letter';
@@ -1203,9 +1204,9 @@ async function retryBulkSessionWebhookLogs(req, res) {
         page: 1,
         limit: 50,
       });
-      targets = (queryRes.rows || [])
-        .map((r) => db.getWebhookLogById(r.id))
-        .filter(Boolean);
+      const rowIds = (queryRes.rows || []).map((r) => r.id);
+      const logsMap = new Map(db.getWebhookLogsByIds(rowIds).map((row) => [row.id, row]));
+      targets = rowIds.map((id) => logsMap.get(id)).filter(Boolean);
     }
 
     if (targets.length === 0) {
@@ -1342,7 +1343,7 @@ async function syncSessionHistory(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -1369,7 +1370,7 @@ async function listSessionStatuses(req, res) {
     const list = await SessionManager.listWhatsAppStatuses(sessionId);
     return res.json({ success: true, data: list });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -1406,7 +1407,7 @@ async function postSessionStatus(req, res) {
     return res.status(201).json({ success: true, data: result });
   } catch (err) {
     mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -1426,7 +1427,7 @@ async function revokeSessionStatus(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -1453,7 +1454,7 @@ async function updateSessionWaProfile(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 

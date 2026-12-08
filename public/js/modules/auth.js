@@ -96,7 +96,7 @@ export function resetAuthToLogin(toastMsg = null, nextRoute = null, resetViewCal
   state.uploadedMedia = { single: [], bulk: [], camp: [], inbox: [], autoreply: [], sched: [] };
   state.integTesterFiles = [];
   state.inboxQuoteTarget = null;
-  state.inboxFilter = { unreadOnly: false, q: '' };
+  state.inboxFilter = { unreadOnly: false, q: '', assigned: 'all', ticketStatus: '', archived: 'exclude', slaFilter: 'all' };
   state.liveLogFilter = { level: 'all', q: '' };
   if (state.qrTimer?.timerId) {
     clearInterval(state.qrTimer.timerId);

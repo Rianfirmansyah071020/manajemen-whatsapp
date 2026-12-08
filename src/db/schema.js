@@ -265,7 +265,7 @@ function initDb(customPath) {
       target_mode TEXT NOT NULL DEFAULT 'csv' CHECK (target_mode IN ('tag', 'contacts', 'csv')),
       tag_id INTEGER,
       static_targets_json TEXT NOT NULL DEFAULT '[]',
-      recurrence TEXT NOT NULL DEFAULT 'once' CHECK (recurrence IN ('once', 'daily', 'weekly', 'monthly')),
+      recurrence TEXT NOT NULL DEFAULT 'once' CHECK (recurrence IN ('once', 'daily', 'weekly', 'monthly', 'cron')),
       scheduled_at TEXT NOT NULL,
       next_run_at TEXT,
       last_run_at TEXT,
@@ -640,6 +640,10 @@ function initDb(customPath) {
   seedSetting.run('auto_optout_reply', 'Anda telah berhenti menerima pesan siaran otomatis. Balas MULAI atau AKTIFKAN kapan saja untuk berlangganan kembali.');
   seedSetting.run('auto_resubscribe_reply', 'Terima kasih, nomor Anda telah diaktifkan kembali untuk menerima pesan informasi.');
   seedSetting.run('human_handoff_minutes', String(process.env.HUMAN_HANDOFF_MINUTES ?? '60'));
+  seedSetting.run(
+    'human_handoff_on_manual_reply',
+    String(process.env.HUMAN_HANDOFF_ON_MANUAL_REPLY ?? 'false').toLowerCase() === 'true' ? 'true' : 'false'
+  );
   seedSetting.run('auto_backup_enabled', String(process.env.AUTO_BACKUP_ENABLED ?? 'false'));
   seedSetting.run('auto_backup_interval_hours', String(process.env.AUTO_BACKUP_INTERVAL_HOURS ?? '24'));
   seedSetting.run('auto_backup_keep_count', String(process.env.AUTO_BACKUP_KEEP_COUNT ?? '14'));
@@ -788,6 +792,7 @@ function initDb(customPath) {
 
   runMigrations(db);
   db.exec('CREATE INDEX IF NOT EXISTS idx_webhook_logs_session_status ON webhook_logs(session_id, status, id DESC)');
+  core.invalidateRuntimeCaches('all');
 
   return db;
 }

@@ -191,6 +191,7 @@ let cachedCustomSynonyms = {
 function invalidateCustomSynonyms() {
   global.__waCustomSynonymsVersion = (global.__waCustomSynonymsVersion || 0) + 1;
   cachedCustomSynonyms.version = -1;
+  smartClauseCache.clear();
 }
 
 function escapeRegExp(str) {
@@ -504,7 +505,7 @@ function parseSmartClauses(rawKeyword, sessionId = null) {
 
     for (const part of rawParts) {
       if ((part.startsWith('-') || part.startsWith('!')) && part.length > 1) {
-        const cleanedNeg = cleanTextForSmart(part.slice(1));
+        const cleanedNeg = cleanTextForSmart(part.slice(1), extraMaps);
         if (cleanedNeg) {
           for (const w of cleanedNeg.split(/\s+/).filter(Boolean)) {
             negativeWords.push(w);
@@ -638,10 +639,16 @@ function evaluateSmartClause(clause, currentParsed, contextTokens = []) {
 }
 
 const smartClauseCache = new Map();
+let smartClauseCacheVersion = -1;
 const safeRegexCache = new Map();
 const MAX_RULE_CACHE_ENTRIES = 500;
 
 function getCachedSmartClauses(rawKeyword, sessionId) {
+  const currentVersion = Number(global.__waCustomSynonymsVersion || 0);
+  if (smartClauseCacheVersion !== currentVersion) {
+    smartClauseCache.clear();
+    smartClauseCacheVersion = currentVersion;
+  }
   const key = `${sessionId || ''}:${rawKeyword}`;
   if (smartClauseCache.has(key)) return smartClauseCache.get(key);
   const parsed = parseSmartClauses(rawKeyword, sessionId);

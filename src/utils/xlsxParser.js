@@ -43,6 +43,8 @@ function readZipEntries(buffer) {
     if (buffer.readUInt32LE(ptr) !== CD_SIG) break;
     const compressionMethod = buffer.readUInt16LE(ptr + 10);
     const compressedSize = buffer.readUInt32LE(ptr + 20);
+    const uncompressedSize = buffer.readUInt32LE(ptr + 24);
+    const MAX_ZIP_ENTRY_BYTES = 32 * 1024 * 1024;
     const nameLen = buffer.readUInt16LE(ptr + 28);
     const extraLen = buffer.readUInt16LE(ptr + 30);
     const commentLen = buffer.readUInt16LE(ptr + 32);
@@ -51,6 +53,7 @@ function readZipEntries(buffer) {
     ptr += 46 + nameLen + extraLen + commentLen;
 
     if (fileName.endsWith('/') || localHeaderOffset + 30 > buffer.length) continue;
+    if (uncompressedSize > MAX_ZIP_ENTRY_BYTES || compressedSize > MAX_ZIP_ENTRY_BYTES) continue;
     if (buffer.readUInt32LE(localHeaderOffset) !== LFH_SIG) continue;
     const lNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
     const lExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
@@ -62,7 +65,7 @@ function readZipEntries(buffer) {
       files.set(fileName, rawSlice);
     } else if (compressionMethod === 8) {
       try {
-        files.set(fileName, zlib.inflateRawSync(rawSlice));
+        files.set(fileName, zlib.inflateRawSync(rawSlice, { maxOutputLength: MAX_ZIP_ENTRY_BYTES }));
       } catch {
         // Skip unreadable/corrupt compressed entries
       }
@@ -102,13 +105,17 @@ function resolveFirstWorksheetPath(files) {
   const workbookXml = files.get('xl/workbook.xml')?.toString('utf8') || '';
   const relsXml = files.get('xl/_rels/workbook.xml.rels')?.toString('utf8') || '';
 
-  const sheetMatch = workbookXml.match(/<sheet\b[^>]*name="([^"]*)"[^>]*r:id="([^"]*)"/i);
+  const firstSheetAttrs = (workbookXml.match(/<sheet\b([^>]*)>/i) || [])[1] || '';
+  const extractedName = (firstSheetAttrs.match(/\bname="([^"]*)"/i) || [])[1] || '';
+  const extractedRid = (firstSheetAttrs.match(/\br:id="([^"]*)"/i) || [])[1] || '';
+  const sheetMatch = firstSheetAttrs && extractedRid ? [firstSheetAttrs, extractedName, extractedRid] : null;
   const sheetName = sheetMatch ? decodeXmlEntities(sheetMatch[1]) : 'Sheet1';
   const relId = sheetMatch?.[2] || '';
 
   if (relId && relsXml) {
-    const relRegex = new RegExp(`<Relationship\\b[^>]*Id="${relId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*Target="([^"]+)"`, 'i');
-    const relMatch = relsXml.match(relRegex);
+    const escapedRelId = relId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const relTagMatch = relsXml.match(new RegExp(`<Relationship\\b[^>]*\\bId="${escapedRelId}"[^>]*>`, 'i'));
+    const relMatch = relTagMatch ? relTagMatch[0].match(/\bTarget="([^"]+)"/i) : null;
     if (relMatch?.[1]) {
       const target = relMatch[1].replace(/^\/+/, '');
       const fullPath = target.startsWith('xl/') ? target : `xl/${target}`;
@@ -194,8 +201,12 @@ function parseXlsxBuffer(buffer) {
     return { sheetName, headers: [], rows: [], records: [] };
   }
 
-  const headers = matrix[0].map((h, i) => String(h || `kolom_${i + 1}`).trim());
-  const dataRows = matrix.slice(1);
+  const firstRow = matrix[0] || [];
+  const looksLikeHeader = firstRow.some((h) => /[a-zA-Z_]/.test(String(h || '')));
+  const headers = looksLikeHeader
+    ? firstRow.map((h, i) => String(h || `kolom_${i + 1}`).trim())
+    : firstRow.map((_, i) => (i === 0 ? 'nomor' : i === 1 ? 'nama' : i === 2 ? 'keterangan' : `kolom_${i + 1}`));
+  const dataRows = looksLikeHeader ? matrix.slice(1) : matrix;
   const records = dataRows.map((cols) => {
     const obj = {};
     headers.forEach((h, idx) => {

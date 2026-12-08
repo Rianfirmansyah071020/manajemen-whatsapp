@@ -548,9 +548,17 @@ function markMessageLogEdited(waMessageId, newContent, sessionId = null) {
   const db = getDb();
   const row = findMessageLogRowByWaId(db, waMessageId, sessionId);
   if (!row) return null;
+  const cleanText = String(newContent ?? '');
   db.prepare(
     "UPDATE message_logs SET content = ?, edited_at = datetime('now'), updated_at = datetime('now') WHERE id = ?"
-  ).run(String(newContent ?? ''), row.id);
+  ).run(cleanText, row.id);
+  if (row.peer_key) {
+    db.prepare(
+      `UPDATE conversations
+       SET last_message = ?, updated_at = datetime('now')
+       WHERE session_id = ? AND peer_key = ? AND last_log_id = ?`
+    ).run(cleanText.slice(0, 4000), row.session_id, row.peer_key, row.id);
+  }
   return hydrateMessageLog(db.prepare('SELECT * FROM message_logs WHERE id = ?').get(row.id) || null);
 }
 
@@ -682,6 +690,21 @@ function getGatewaySummaryStats(sessionIds = null) {
 function getMessageLogById(id) {
   const db = getDb();
   return hydrateMessageLog(db.prepare('SELECT * FROM message_logs WHERE id = ?').get(Number(id)) || null);
+}
+
+
+function getMessageLogsByIds(ids = []) {
+  const db = getDb();
+  const cleanIds = Array.from(new Set((Array.isArray(ids) ? ids : []).map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)));
+  if (cleanIds.length === 0) return [];
+  const out = [];
+  for (let i = 0; i < cleanIds.length; i += 200) {
+    const chunk = cleanIds.slice(i, i + 200);
+    const ph = chunk.map(() => '?').join(', ');
+    const rows = db.prepare(`SELECT * FROM message_logs WHERE id IN (${ph})`).all(...chunk);
+    for (const r of rows) out.push(hydrateMessageLog(r));
+  }
+  return out;
 }
 
 
@@ -1229,10 +1252,9 @@ function markAllInboxPeersRead({ actorKey, sessionId } = {}) {
   const res = db
     .prepare(
       `INSERT INTO inbox_read_state (actor_key, session_id, peer_key, last_read_log_id, updated_at)
-       SELECT ?, session_id, peer_key, MAX(id), datetime('now')
-       FROM message_logs
-       WHERE session_id = ? AND peer_key IS NOT NULL AND peer_key != ''
-       GROUP BY session_id, peer_key
+       SELECT ?, session_id, peer_key, last_log_id, datetime('now')
+       FROM conversations
+       WHERE session_id = ? AND last_log_id > 0
        ON CONFLICT(actor_key, session_id, peer_key) DO UPDATE SET
          last_read_log_id = MAX(inbox_read_state.last_read_log_id, excluded.last_read_log_id),
          updated_at = datetime('now')`
@@ -1635,6 +1657,126 @@ function queryGroupedMessageLogs({
   });
   if (filter.empty) {
     return { rows: [], total: 0, page: 1, limit: Number(limit) || 25, totalPages: 1, groupScope: safeScope };
+  }
+
+  const canUseConversationsFastPath =
+    safeScope === 'session_peer' && !status && !direction && !q && !dateFrom && !dateTo;
+  if (canUseConversationsFastPath) {
+    const convClauses = ["c.peer_key IS NOT NULL AND c.peer_key != ''"];
+    const convParams = {};
+    if (session_id) {
+      convClauses.push('c.session_id = @session_id');
+      convParams.session_id = session_id;
+    } else if (Array.isArray(session_ids)) {
+      if (session_ids.length === 0) {
+        return { rows: [], total: 0, page: 1, limit: Number(limit) || 25, totalPages: 1, groupScope: safeScope };
+      }
+      const cleanSids = Array.from(new Set(session_ids.map((s) => String(s || '').trim()).filter(Boolean)));
+      const ph = cleanSids.map((_, i) => `@sid_${i}`).join(', ');
+      cleanSids.forEach((sid, i) => {
+        convParams[`sid_${i}`] = sid;
+      });
+      convClauses.push(`c.session_id IN (${ph})`);
+    }
+    const convWhere = `WHERE ${convClauses.join(' AND ')}`;
+    const convTotal = Number(db.prepare(`SELECT COUNT(*) AS cnt FROM conversations c ${convWhere}`).get(convParams)?.cnt || 0);
+    if (convTotal > 0) {
+      const pg = buildPaginationMeta(convTotal, page, limit, 200);
+      const pagedConvs = db
+        .prepare(
+          `SELECT c.session_id, c.peer_key, c.is_group, c.last_log_id, c.message_count AS total_count,
+                  m.direction AS last_direction, m.target_number AS last_target_number,
+                  m.sender_jid AS last_sender_jid, m.message_type AS last_message_type,
+                  m.content AS last_content, m.media_url AS last_media_url,
+                  m.media_filename AS last_media_filename, m.media_items_json AS last_media_items_json,
+                  m.status AS last_status, m.error_message AS last_error_message,
+                  m.is_revoked AS last_is_revoked, m.created_at AS last_at,
+                  COALESCE(
+                    CASE WHEN c.is_group = 1 THEN COALESCE(NULLIF(sg.name, ''), '') ELSE COALESCE(NULLIF(sc.name, ''), '') END,
+                    ''
+                  ) AS display_name,
+                  COALESCE(sc.is_opted_out, 0) AS is_opted_out
+           FROM conversations c
+           JOIN message_logs m ON m.id = c.last_log_id
+           LEFT JOIN session_contacts sc
+             ON sc.session_id = c.session_id AND sc.phone_number = c.peer_key AND c.is_group = 0
+           LEFT JOIN session_groups sg
+             ON sg.session_id = c.session_id AND sg.group_jid = c.peer_key AND c.is_group = 1
+           ${convWhere}
+           ORDER BY c.last_log_id DESC
+           LIMIT @limit OFFSET @offset`
+        )
+        .all({ ...convParams, limit: pg.limit, offset: pg.offset });
+
+      if (pagedConvs.length > 0) {
+        const pairSql = pagedConvs.map(() => '(?, ?)').join(', ');
+        const pairParams = [];
+        for (const item of pagedConvs) pairParams.push(item.session_id, item.peer_key);
+        const statsRows = db
+          .prepare(
+            `SELECT ml.session_id, COALESCE(NULLIF(ml.peer_key, ''), ml.target_number) AS norm_peer,
+                    MIN(ml.id) AS first_log_id,
+                    COUNT(*) AS total_count,
+                    COALESCE(SUM(CASE WHEN ml.direction = 'inbound' THEN 1 ELSE 0 END), 0) AS inbound_count,
+                    COALESCE(SUM(CASE WHEN ml.direction = 'outbound' THEN 1 ELSE 0 END), 0) AS outbound_count,
+                    COALESCE(SUM(CASE WHEN ml.status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_count,
+                    COALESCE(SUM(CASE WHEN ml.status IN ('queued', 'processing') THEN 1 ELSE 0 END), 0) AS queued_count,
+                    COALESCE(SUM(CASE WHEN ml.direction = 'outbound' AND ml.status IN ('sent', 'delivered', 'read', 'played') THEN 1 ELSE 0 END), 0) AS delivered_count
+             FROM message_logs ml
+             WHERE (ml.session_id, COALESCE(NULLIF(ml.peer_key, ''), ml.target_number)) IN (VALUES ${pairSql})
+             GROUP BY ml.session_id, norm_peer`
+          )
+          .all(...pairParams);
+        const statsMap = new Map(statsRows.map((s) => [`${s.session_id}:${s.norm_peer}`, s]));
+
+        const fastRows = pagedConvs.map((r) => {
+          const st = statsMap.get(`${r.session_id}:${r.peer_key}`) || {};
+          const lastItems = hydrateMediaItems({
+            id: r.last_log_id,
+            media_url: r.last_media_url,
+            media_filename: r.last_media_filename,
+            media_items_json: r.last_media_items_json,
+          });
+          return {
+            peer_key: r.peer_key,
+            is_group: Boolean(r.is_group),
+            session_id: r.session_id,
+            session_count: 1,
+            sessions: [r.session_id],
+            last_log_id: r.last_log_id,
+            first_log_id: Number(st.first_log_id || r.last_log_id),
+            total_count: Number(st.total_count ?? r.total_count ?? 1),
+            inbound_count: Number(st.inbound_count || 0),
+            outbound_count: Number(st.outbound_count || 0),
+            failed_count: Number(st.failed_count || 0),
+            queued_count: Number(st.queued_count || 0),
+            delivered_count: Number(st.delivered_count || 0),
+            last_direction: r.last_direction,
+            last_target_number: r.last_target_number,
+            last_sender_jid: r.last_sender_jid || null,
+            last_message_type: r.last_message_type,
+            last_content: r.last_content || '',
+            last_media_url: r.last_media_url || null,
+            last_media_filename: r.last_media_filename || null,
+            last_media_items: lastItems,
+            last_status: r.last_status,
+            last_error_message: r.last_error_message || null,
+            last_is_revoked: Boolean(r.last_is_revoked),
+            last_at: r.last_at,
+            display_name: r.display_name || '',
+            is_opted_out: Boolean(r.is_opted_out),
+          };
+        });
+        return {
+          rows: fastRows,
+          total: convTotal,
+          page: pg.page,
+          limit: pg.limit,
+          totalPages: pg.totalPages,
+          groupScope: safeScope,
+        };
+      }
+    }
   }
 
   const normPeerExpr = "COALESCE(NULLIF(message_logs.peer_key, ''), message_logs.target_number)";
@@ -2607,6 +2749,7 @@ module.exports = {
   getRecentMessageLogs,
   getGatewaySummaryStats,
   getMessageLogById,
+  getMessageLogsByIds,
   queryMessageLogs,
   queryGroupedMessageLogs,
   queryGroupedPeerThread,

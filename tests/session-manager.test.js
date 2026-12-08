@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+if (!process.env.NODE_ENV) process.env.NODE_ENV = 'test';
+if (process.env.REDIS_ENABLED === undefined) process.env.REDIS_ENABLED = 'false';
+
 const db = require('../src/config/db');
 const { SessionManager, normalizePhoneDigits } = require('../src/services/SessionManager');
 

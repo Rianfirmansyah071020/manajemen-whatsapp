@@ -22,6 +22,7 @@ module.exports = {
   invalidateMessageTokenCache: core.invalidateMessageTokenCache,
   invalidateRuntimeCaches: core.invalidateRuntimeCaches,
   setCacheInvalidationPublisher: core.setCacheInvalidationPublisher,
+  setCustomSynonymsInvalidator: core.setCustomSynonymsInvalidator,
   getGatewaySetting: core.getGatewaySetting,
   getAllGatewaySettings: core.getAllGatewaySettings,
   setGatewaySettings: core.setGatewaySettings,

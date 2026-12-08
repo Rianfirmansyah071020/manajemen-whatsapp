@@ -9,7 +9,7 @@ const { getDriverCapabilities } = require('../services/drivers/WaTransportAdapte
 const { isAdminOrMaster, canAccessTemplate, hasMinSessionPermission } = require('../middlewares/authMiddleware');
 const mediaStore = require('../utils/mediaStore');
 const { streamCsvExport } = require('../utils/csvStream');
-const { sendServerError } = require('../utils/errorSanitizer');
+const { sendServerError, sanitizeClientErrorMessage } = require('../utils/errorSanitizer');
 const { formatRichContentSummary, validateRichPayloads } = require('../utils/richPayload');
 
 function extractPersonalDigitsForOptOut(rawTarget) {
@@ -1445,7 +1445,8 @@ async function retryBulkMessages(req, res) {
       return res.status(400).json({ success: false, error: 'Pilih minimal 1 pesan gagal (logIds) untuk dikirim ulang' });
     }
 
-    const candidates = uniqueIds.map((id) => ({ id, oldLog: db.getMessageLogById(id) }));
+    const logsById = new Map(db.getMessageLogsByIds(uniqueIds).map((row) => [row.id, row]));
+    const candidates = uniqueIds.map((id) => ({ id, oldLog: logsById.get(id) || null }));
     const { queued, skipped } = await executeBatchRetryLogs(req, candidates, {
       triggerSuffix: 'retry_bulk',
       auditAction: 'message.retry_bulk',
@@ -1812,7 +1813,7 @@ async function reactMessage(req, res) {
     }
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -1893,7 +1894,7 @@ async function revokeMessage(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -1921,7 +1922,7 @@ async function editMessage(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -1949,7 +1950,7 @@ async function forwardMessage(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -1979,7 +1980,7 @@ async function checkNumbersRegistered(req, res) {
     const results = await SessionManager.checkNumbersRegistered(sessionId, numbers);
     return res.json({ success: true, data: results });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 

@@ -2,7 +2,7 @@ const db = require('../config/db');
 const SessionManager = require('../services/SessionManager');
 const { normalizePhoneDigits } = require('../services/SessionManager');
 const { streamCsvExport } = require('../utils/csvStream');
-const { sendServerError } = require('../utils/errorSanitizer');
+const { sendServerError, sanitizeClientErrorMessage } = require('../utils/errorSanitizer');
 const { parseXlsxBuffer } = require('../utils/xlsxParser');
 
 function requireSessionOr404(sessionId, res) {
@@ -16,19 +16,23 @@ function requireSessionOr404(sessionId, res) {
 
 function validateSessionTagIds(sessionId, rawTagIds) {
   if (!Array.isArray(rawTagIds)) return [];
-  const validIds = [];
+  const requestedIds = [];
   for (const rawId of rawTagIds) {
     const tid = Number(rawId);
     if (!Number.isFinite(tid) || tid <= 0) continue;
-    const tag = db.getContactTagById(tid);
-    if (!tag || tag.session_id !== sessionId) {
+    requestedIds.push(tid);
+  }
+  if (requestedIds.length === 0) return [];
+  const tags = db.getContactTagsByIds(sessionId, requestedIds);
+  const foundSet = new Set(tags.map((t) => t.id));
+  for (const tid of requestedIds) {
+    if (!foundSet.has(tid)) {
       const err = new Error(`Tag kontak #${tid} tidak ditemukan pada sesi ini`);
       err.statusCode = 400;
       throw err;
     }
-    validIds.push(tid);
   }
-  return validIds;
+  return Array.from(new Set(requestedIds));
 }
 
 function parseCsvRow(line, delimiter = ',') {
@@ -209,7 +213,10 @@ function mapImportObjectRows(rawRecords = [], columnMap = null, { sheetName = nu
       });
       return;
     }
-    if (seen.has(digits)) duplicateCount += 1;
+    if (seen.has(digits)) {
+      duplicateCount += 1;
+      return;
+    }
     seen.add(digits);
     const rawName = nameCol ? rec[nameCol] ?? '' : rec.name ?? rec.nama ?? '';
     const rawNotes = notesCol ? rec[notesCol] ?? null : rec.notes ?? rec.catatan ?? null;
@@ -608,7 +615,7 @@ async function syncContactsFromWhatsApp(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -870,7 +877,7 @@ async function blockOrUnblockContact(req, res) {
       waResult = { ...r, waSynced: true };
     } catch (waErr) {
       if (!addToGlobal) {
-        return res.status(409).json({ success: false, error: waErr.message });
+        return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(waErr) });
       }
     }
 
@@ -947,7 +954,7 @@ async function listBlockedContacts(req, res) {
     const list = await SessionManager.getWaBlockedContacts(sessionId);
     return res.json({ success: true, data: list });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 

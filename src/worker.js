@@ -1,6 +1,6 @@
 'use strict';
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 if (!process.env.GATEWAY_ROLE) {
   process.env.GATEWAY_ROLE = 'worker';
 }

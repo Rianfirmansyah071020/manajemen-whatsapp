@@ -726,6 +726,9 @@ function buildMessageInboxPaths({ jsonReq, jsonAndMultipartReq, okRes, createdRe
             required: ['to'],
             properties: {
               session_id: { type: 'string', example: 'cs-utama' },
+              session_pool: { type: 'string', description: 'JSON array ID sesi pool failover' },
+              session_category: { type: 'string' },
+              routing_strategy: { type: 'string', enum: ['round_robin', 'least_used_quota', 'sticky_peer'] },
               to: { type: 'string', example: '6281234567890' },
               message: { type: 'string' },
               caption: { type: 'string' },
@@ -739,6 +742,8 @@ function buildMessageInboxPaths({ jsonReq, jsonAndMultipartReq, okRes, createdRe
               poll: { type: 'string', description: 'JSON string {title,options,allowMultipleAnswers}' },
               contact: { type: 'string', description: 'JSON string {name,phone} atau {vcard}' },
               event: { type: 'string', description: 'JSON string {name,startTime,endTime,description,location}' },
+              template: { type: 'string', description: 'JSON string Cloud API HSM {name,language,components}' },
+              interactive: { type: 'string', description: 'JSON string Cloud API interactive {type,body,action}' },
               forceQueue: { type: 'boolean' },
             },
           }
@@ -767,6 +772,8 @@ function buildMessageInboxPaths({ jsonReq, jsonAndMultipartReq, okRes, createdRe
               poll: { type: 'string', description: 'JSON string {title,options,allowMultipleAnswers}' },
               contact: { type: 'string', description: 'JSON string {name,phone} atau {vcard}' },
               event: { type: 'string', description: 'JSON string {name,startTime,endTime,description,location}' },
+              template: { type: 'string', description: 'JSON string Cloud API HSM {name,language,components}' },
+              interactive: { type: 'string', description: 'JSON string Cloud API interactive {type,body,action}' },
               forceQueue: { type: 'boolean' },
             },
           }
@@ -942,6 +949,13 @@ function buildMessageInboxPaths({ jsonReq, jsonAndMultipartReq, okRes, createdRe
         summary: 'Verifikasi nomor terdaftar di WhatsApp (1-50 nomor per cek)',
         requestBody: jsonReq({ type: 'object', required: ['session_id'], properties: { session_id: { type: 'string' }, numbers: { type: 'array', items: { type: 'string' } }, to: { type: 'string' } } }),
         responses: okRes('Verification results'),
+      },
+    },
+    '/api/messages/probe-media-url': {
+      post: {
+        summary: 'Pre-flight cek MIME & ukuran URL media eksternal sebelum pengiriman',
+        requestBody: jsonReq({ type: 'object', required: ['url'], properties: { url: { type: 'string', example: 'https://example.com/file.pdf' } } }),
+        responses: okRes('Media URL metadata'),
       },
     },
   };
@@ -1357,7 +1371,18 @@ function buildOpenApiSpec(origin = 'http://localhost:3000') {
             contact: { type: 'object', properties: { name: { type: 'string' }, phone: { type: 'string' }, vcard: { type: 'string' } } },
             location: { type: 'object', properties: { latitude: { type: 'number' }, longitude: { type: 'number' }, name: { type: 'string' }, address: { type: 'string' } } },
             poll: { type: 'object', properties: { title: { type: 'string' }, options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 12 }, allowMultipleAnswers: { type: 'boolean' } } },
-            event: { type: 'object', properties: { name: { type: 'string' }, startTime: { type: 'string', format: 'date-time' }, endTime: { type: 'string', format: 'date-time' }, description: { type: 'string' }, location: { type: 'string' } } },
+            event: {
+              type: 'object',
+              properties: { name: { type: 'string' }, startTime: { type: 'string', format: 'date-time' }, endTime: { type: 'string', format: 'date-time' }, description: { type: 'string' }, location: { type: 'string' } },
+            },
+            template: {
+              type: 'object',
+              properties: { name: { type: 'string' }, language: { type: 'object' }, components: { type: 'array', items: { type: 'object' } } },
+            },
+            interactive: {
+              type: 'object',
+              properties: { type: { type: 'string' }, body: { type: 'object' }, action: { type: 'object' } },
+            },
             forceQueue: { type: 'boolean' },
             simulateTyping: { type: 'boolean' },
             delayMs: { type: 'integer', minimum: 0, maximum: 600000 },

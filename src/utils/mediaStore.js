@@ -887,10 +887,20 @@ async function pruneChromiumAndGeoCachesAsync({
   pruneChromiumCaches = true,
   wwebjsCacheMaxAgeMs = 14 * 24 * 60 * 60 * 1000,
   geoTileMaxAgeMs = 30 * 24 * 60 * 60 * 1000,
+  wwebjsMaxAgeDays = undefined,
+  geoMaxAgeDays = undefined,
 } = {}) {
   let removedFiles = 0;
   let freedBytes = 0;
   const activeSet = activeSessionIds instanceof Set ? activeSessionIds : null;
+  const resolvedWwebjsMaxAgeMs =
+    wwebjsMaxAgeDays !== undefined && wwebjsMaxAgeDays !== null && Number.isFinite(Number(wwebjsMaxAgeDays))
+      ? Math.max(0, Number(wwebjsMaxAgeDays)) * 24 * 60 * 60 * 1000
+      : wwebjsCacheMaxAgeMs;
+  const resolvedGeoMaxAgeMs =
+    geoMaxAgeDays !== undefined && geoMaxAgeDays !== null && Number.isFinite(Number(geoMaxAgeDays))
+      ? Math.max(0, Number(geoMaxAgeDays)) * 24 * 60 * 60 * 1000
+      : geoTileMaxAgeMs;
 
   if (pruneChromiumCaches) {
     const authRoot = path.resolve(getAuthStorageDir());
@@ -919,7 +929,7 @@ async function pruneChromiumAndGeoCachesAsync({
 
   const wwebjsCacheDir = path.resolve(getWwebjsCacheDir());
   try {
-    const cacheRes = await clearDirectoryContentsAsync(wwebjsCacheDir, { maxAgeMs: wwebjsCacheMaxAgeMs });
+    const cacheRes = await clearDirectoryContentsAsync(wwebjsCacheDir, { maxAgeMs: resolvedWwebjsMaxAgeMs });
     removedFiles += cacheRes.removedFiles;
     freedBytes += cacheRes.freedBytes;
   } catch {
@@ -928,7 +938,7 @@ async function pruneChromiumAndGeoCachesAsync({
 
   const geoDir = path.resolve(getGeoCacheStorageDir());
   try {
-    const geoRes = await clearDirectoryContentsAsync(geoDir, { maxAgeMs: geoTileMaxAgeMs });
+    const geoRes = await clearDirectoryContentsAsync(geoDir, { maxAgeMs: resolvedGeoMaxAgeMs });
     removedFiles += geoRes.removedFiles;
     freedBytes += geoRes.freedBytes;
   } catch {

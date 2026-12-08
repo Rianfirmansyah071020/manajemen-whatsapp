@@ -317,6 +317,13 @@ const MIGRATIONS = [
       addColumnIfMissing(db, 'inbox_conversations_meta', 'human_handled_until', 'TEXT');
     },
   },
+  {
+    version: '006',
+    name: 'restore_campaigns_session_due_index',
+    up(db) {
+      db.exec('CREATE INDEX IF NOT EXISTS idx_campaigns_session_due ON scheduled_campaigns(session_id, status, id DESC)');
+    },
+  },
 ];
 
 function computeMigrationChecksum(m) {

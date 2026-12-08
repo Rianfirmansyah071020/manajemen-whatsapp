@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('path');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const { WaTransportAdapter, sanitizeProxyUrl } = require('./WaTransportAdapter');
 
@@ -65,11 +66,15 @@ class WwebjsDriver extends WaTransportAdapter {
   createClient({ sessionId, dataPath, proxyUrl = null } = {}) {
     const executablePath = resolveExecutablePath();
     const { args, proxyAuth } = this.buildPuppeteerArgs({ proxyUrl });
+    const cachePath = String(process.env.WWEBJS_CACHE_PATH || '').trim();
+    const authTimeoutMs = Number(process.env.WWEBJS_AUTH_TIMEOUT_MS || 0);
     const client = new Client({
       authStrategy: new LocalAuth({
         clientId: sessionId,
         dataPath,
       }),
+      ...(cachePath ? { webVersionCache: { type: 'local', path: path.resolve(cachePath) } } : {}),
+      ...(Number.isFinite(authTimeoutMs) && authTimeoutMs > 0 ? { authTimeoutMs: Math.floor(authTimeoutMs) } : {}),
       puppeteer: {
         headless: true,
         ...(executablePath ? { executablePath } : {}),

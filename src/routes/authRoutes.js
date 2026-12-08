@@ -21,10 +21,10 @@ const registerIpLimiter = createApiRateLimiter({
   useIpOnly: true,
 });
 
-router.post('/login', loginIpLimiter, authController.login);
+router.post('/login', authController.login);
 router.post('/login-key', loginIpLimiter, authController.loginWithApiKey);
 router.post('/2fa/verify-login', loginIpLimiter, authController.verify2faLogin);
-router.post('/register', registerIpLimiter, authController.register);
+router.post('/register', authController.register);
 router.post('/logout', authController.logout);
 router.post('/logout-all', authenticate, authController.logoutAll);
 router.get('/status', authController.status);

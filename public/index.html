@@ -127,31 +127,31 @@
         </nav>
 
         <div id="headerPillWrap" class="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <div id="dashboardQuickSearchWrap" class="hidden relative w-36 2xl:w-52">
+          <div id="dashboardQuickSearchWrap" class="hidden relative w-44 lg:w-52 xl:w-64">
             <label for="dashboardQuickSearchInput" class="sr-only">Cari cepat di menu aktif</label>
             <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
             <input
               id="dashboardQuickSearchInput"
               type="search"
               placeholder="Cari cepat..."
-              class="app-input app-input-pill pl-9 text-xs"
+              class="app-input app-input-pill pl-9 pr-3 text-xs"
             />
           </div>
 
           <span
             id="socketStatusBadge"
             title="Status koneksi real-time Socket.IO"
-            class="hidden app-badge app-badge-neutral shrink-0 px-2.5 2xl:px-3"
+            class="hidden app-badge app-badge-neutral shrink-0 min-h-[36px] px-2.5 xl:px-3"
           >
             <span id="socketStatusDot" class="app-live-dot" aria-hidden="true"></span>
-            <span id="socketStatusText" class="hidden 2xl:inline">Belum Masuk</span>
+            <span id="socketStatusText" class="hidden xl:inline">Belum Masuk</span>
           </span>
 
           <a
             href="/dashboard"
             data-route="/dashboard"
             id="btnOpenDashboard"
-            class="hidden app-btn app-btn-primary text-xs sm:text-sm"
+            class="hidden app-btn app-btn-primary text-xs sm:text-sm rounded-full"
           >
             <i data-lucide="layout-grid" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
             <span>Buka Konsol</span>
@@ -161,11 +161,13 @@
             type="button"
             id="btnNewSession"
             aria-label="Tambah akun WhatsApp"
-            class="hidden app-btn app-btn-primary text-xs sm:text-sm rounded-full"
+            class="hidden app-btn app-btn-primary text-xs sm:text-sm rounded-full whitespace-nowrap"
           >
             <i data-lucide="plus" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
             <span id="btnNewSessionLabel" class="hidden sm:inline">Tambah Akun</span>
           </button>
+
+          <span id="headerPillDivider" class="hidden h-6 w-px bg-[var(--border-subtle)] shrink-0 mx-0.5" aria-hidden="true"></span>
 
           <button
             type="button"
@@ -179,26 +181,61 @@
             <span class="sr-only" id="themeToggleText">Mode Gelap</span>
           </button>
 
-          <button
-            type="button"
-            id="btnLogoutAuth"
-            aria-label="Keluar dari konsol"
-            title="Keluar dari konsol"
-            class="hidden app-btn app-btn-ghost rounded-full hover:bg-[var(--danger-surface)] hover:text-[var(--danger-text)] text-xs sm:text-sm px-2.5 2xl:px-3.5"
-          >
-            <i data-lucide="log-out" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-            <span class="hidden 2xl:inline">Keluar</span>
-          </button>
+          <div id="userAccountDropdownWrap" class="hidden relative shrink-0">
+            <button
+              type="button"
+              id="btnUserAccountMenu"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="userAccountMenuPanel"
+              aria-label="Menu akun pengguna dan keluar"
+              class="app-btn app-btn-secondary app-topbar-account-trigger rounded-full text-xs sm:text-sm pl-1.5 pr-2 sm:pr-3"
+            >
+              <span id="authAvatarInitial" class="w-8 h-8 rounded-full bg-[var(--brand-primary)] text-[var(--brand-ink)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">AK</span>
+              <span id="authRoleLabel" class="hidden sm:inline max-w-[160px] xl:max-w-[200px] truncate font-semibold">Akun</span>
+              <i data-lucide="chevron-down" id="userAccountChevron" class="w-3.5 h-3.5 app-text-muted shrink-0 transition-transform duration-150" aria-hidden="true"></i>
+            </button>
 
-          <button
-            type="button"
-            id="btnProfileModal"
-            aria-label="Profil dan keamanan akun"
-            class="hidden app-btn app-btn-secondary rounded-full text-xs sm:text-sm pl-1.5 pr-1.5 2xl:pr-3"
-          >
-            <span id="authAvatarInitial" class="w-8 h-8 rounded-full bg-[var(--brand-primary)] text-[var(--brand-ink)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">AK</span>
-            <span id="authRoleLabel" class="hidden 2xl:inline max-w-[140px] truncate">Akun</span>
-          </button>
+            <div
+              id="userAccountMenuPanel"
+              role="menu"
+              aria-labelledby="btnUserAccountMenu"
+              class="hidden app-topbar-menu absolute right-0 mt-2 w-72 sm:w-80 z-40 overflow-hidden"
+            >
+              <div id="userAccountMenuSummary" class="app-topbar-menu-header"></div>
+              <div class="p-2 space-y-1">
+                <button
+                  type="button"
+                  id="btnProfileModal"
+                  role="menuitem"
+                  class="app-nav-item w-full text-xs sm:text-sm"
+                >
+                  <i data-lucide="user-cog" class="w-4 h-4 shrink-0 text-[var(--brand-primary)]" aria-hidden="true"></i>
+                  <span class="flex-1 text-left truncate">Kelola Profil &amp; 2FA</span>
+                </button>
+                <button
+                  type="button"
+                  id="btnAccountApiAccess"
+                  role="menuitem"
+                  class="hidden app-nav-item w-full text-xs sm:text-sm"
+                >
+                  <i data-lucide="webhook" class="w-4 h-4 shrink-0 text-[var(--brand-primary)]" aria-hidden="true"></i>
+                  <span class="flex-1 text-left truncate">Webhook &amp; API</span>
+                </button>
+                <div class="my-1 border-t border-[var(--border-subtle)]" aria-hidden="true"></div>
+                <button
+                  type="button"
+                  id="btnLogoutAuth"
+                  role="menuitem"
+                  aria-label="Keluar dari konsol"
+                  class="app-nav-item w-full text-xs sm:text-sm text-[var(--danger-text)] hover:bg-[var(--danger-surface)]"
+                >
+                  <i data-lucide="log-out" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                  <span class="flex-1 text-left font-semibold">Keluar dari Konsol</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -1377,7 +1414,6 @@
         </a>
 
         <nav id="desktopNavList" aria-label="Menu utama konsol" class="app-scroll-thin app-sidebar-nav flex-1 overflow-y-auto space-y-4 -mr-5 pr-5"></nav>
-        <div id="sidebarAccountSummary" class="app-sidebar-promo text-xs shrink-0"></div>
       </aside>
 
       <!-- Workspace Main Content -->
@@ -1829,7 +1865,7 @@
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label for="singleSessionSelect" class="app-label">Akun Pengirim</label>
-                        <select id="singleSessionSelect" required class="app-input text-xs"></select>
+                        <select id="singleSessionSelect" class="app-input text-xs"></select>
                       </div>
                       <div>
                         <label for="singleTemplateSelect" class="app-label">Gunakan Template (opsional)</label>
@@ -2271,7 +2307,7 @@
               <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
                 <div>
                   <label for="bulkSessionSelect" class="app-label">Akun Pengirim</label>
-                  <select id="bulkSessionSelect" required class="app-input text-xs"></select>
+                  <select id="bulkSessionSelect" class="app-input text-xs"></select>
                 </div>
                 <div>
                   <label for="bulkTargetMode" class="app-label">Sumber Target</label>
@@ -3384,8 +3420,8 @@
                       </div>
                     </div>
                     <div>
-                      <label for="contactCustomFieldsInput" class="app-label">Atribut Custom (mis. <code class="font-mono">poli=Anak, unit=IGD</code>)</label>
-                      <input id="contactCustomFieldsInput" type="text" placeholder="poli=Poli Umum, unit=Rawat Jalan" class="app-input font-mono text-xs" />
+                      <label for="contactCustomFieldsInput" class="app-label">Atribut Custom (1 baris per entri, mis. <code class="font-mono">poli=Anak</code>)</label>
+                      <textarea id="contactCustomFieldsInput" rows="2" placeholder="poli=Poli Umum&#10;alamat=Jl. Sudirman No. 1, Pariaman" class="app-textarea font-mono text-xs"></textarea>
                     </div>
                     <div>
                       <label for="contactNotesInput" class="app-label">Catatan Kontak (opsional)</label>
@@ -3664,7 +3700,7 @@
                   <div id="historyPaginationBar"></div>
                 </div>
 
-                <div id="historyThreadPane" class="hidden lg:flex lg:col-span-7 flex-col min-w-0 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3 sm:p-4 space-y-3 lg:sticky lg:top-4 lg:h-[calc(100vh-14.5rem)] lg:min-h-[480px] lg:max-h-[760px]">
+                <div id="historyThreadPane" class="hidden lg:flex lg:col-span-7 flex-col min-w-0 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3 sm:p-4 space-y-3 lg:sticky lg:top-24 lg:h-[calc(100vh-14.5rem)] lg:min-h-[480px] lg:max-h-[760px]">
                   <div class="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
@@ -4509,6 +4545,20 @@
                       <label for="integMultiWhSecret" class="app-label">Secret HMAC (opsional)</label>
                       <input id="integMultiWhSecret" type="text" placeholder="Kosongkan untuk default sesi" class="app-input font-mono text-xs" />
                     </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div class="sm:col-span-3">
+                        <label for="integMultiWhEvents" class="app-label">Filter Event (pisah koma, opsional)</label>
+                        <input id="integMultiWhEvents" type="text" placeholder="message.received, message.ack" class="app-input font-mono text-xs" />
+                      </div>
+                      <div>
+                        <label for="integMultiWhRetries" class="app-label">Maks Retry</label>
+                        <input id="integMultiWhRetries" type="number" min="0" max="10" value="3" class="app-input font-mono text-xs" />
+                      </div>
+                      <div class="sm:col-span-2">
+                        <label for="integMultiWhTimeout" class="app-label">Timeout (ms)</label>
+                        <input id="integMultiWhTimeout" type="number" min="1000" max="30000" value="8000" class="app-input font-mono text-xs" />
+                      </div>
+                    </div>
                     <button type="submit" class="app-btn app-btn-sm app-btn-secondary w-full">Tambah Endpoint Webhook</button>
                   </form>
                   <div id="integMultiWebhookList" class="space-y-1.5"></div>
@@ -4561,6 +4611,8 @@
                     <button type="button" data-integ-type="poll" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">Polling</button>
                     <button type="button" data-integ-type="contact" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">Kontak vCard</button>
                     <button type="button" data-integ-type="event" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">Acara</button>
+                    <button type="button" data-integ-type="template" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">Template HSM</button>
+                    <button type="button" data-integ-type="interactive" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">Interaktif Cloud</button>
                   </div>
 
                   <form id="integApiTesterForm" class="space-y-3 pt-1 border-t border-[var(--border-subtle)]" novalidate>
@@ -4717,6 +4769,44 @@ Reschedule</textarea>
                           <label for="integEventDesc" class="app-label">Deskripsi</label>
                           <input id="integEventDesc" type="text" value="Koordinasi layanan mingguan" class="app-input text-xs" />
                         </div>
+                      </div>
+                    </div>
+
+                    <div data-integ-panel="template" class="hidden space-y-2.5">
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label for="integTplName" class="app-label">Nama Template Meta HSM</label>
+                          <input id="integTplName" type="text" value="hello_world" placeholder="jadwal_kontrol_poli" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="integTplLang" class="app-label">Kode Bahasa (language.code)</label>
+                          <input id="integTplLang" type="text" value="id" placeholder="id / en_US" class="app-input font-mono text-xs" />
+                        </div>
+                      </div>
+                      <div>
+                        <label for="integTplParams" class="app-label">Parameter Body Template (1 nilai per baris, opsional)</label>
+                        <textarea id="integTplParams" rows="2" placeholder="Budi Santoso&#10;Poli Penyakit Dalam" class="app-textarea font-mono text-xs"></textarea>
+                      </div>
+                    </div>
+
+                    <div data-integ-panel="interactive" class="hidden space-y-2.5">
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label for="integInterType" class="app-label">Tipe Interaktif Cloud API</label>
+                          <select id="integInterType" class="app-input text-xs">
+                            <option value="button">Reply Buttons (button)</option>
+                            <option value="list">Interactive List (list)</option>
+                            <option value="cta_url">CTA URL Button (cta_url)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label for="integInterBody" class="app-label">Isi Teks Utama (body.text)</label>
+                          <input id="integInterBody" type="text" value="Silakan pilih konfirmasi kehadiran Anda:" class="app-input text-xs" />
+                        </div>
+                      </div>
+                      <div>
+                        <label for="integInterActionJson" class="app-label">Object action (JSON sesuai spesifikasi Meta Cloud API)</label>
+                        <textarea id="integInterActionJson" rows="3" class="app-textarea font-mono text-xs">{"buttons":[{"type":"reply","reply":{"id":"hadir","title":"Ya, Hadir"}},{"type":"reply","reply":{"id":"batal","title":"Reschedule"}}]}</textarea>
                       </div>
                     </div>
 
@@ -5024,6 +5114,10 @@ Reschedule</textarea>
                       <input id="setHumanHandoffMinutes" type="number" min="1" max="10080" value="60" class="app-input font-mono text-xs" />
                     </div>
                   </div>
+                  <label class="min-h-[44px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer">
+                    <input id="setHumanHandoffOnManualReply" type="checkbox" class="app-checkbox" />
+                    <span>Aktifkan Mode Petugas (Human Handoff) otomatis saat admin/API membalas manual</span>
+                  </label>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label for="setAutoOptOutReply" class="app-label">Balasan Konfirmasi Opt-Out</label>
@@ -5444,6 +5538,16 @@ Reschedule</textarea>
             </div>
           </div>
         </details>
+        <div id="createSessionOptsRow" class="space-y-2.5 pt-1 border-t border-[var(--border-subtle)]">
+          <label class="inline-flex items-center gap-2 min-h-[44px] text-xs font-semibold app-text-primary cursor-pointer">
+            <input id="inputSessionAutoStart" type="checkbox" checked class="app-checkbox" />
+            <span>Mulai otomatis koneksi / QR setelah sesi dibuat</span>
+          </label>
+          <div>
+            <label for="inputCustomSessionApiKey" class="app-label">API Key Sesi Kustom (opsional, min. 8 karakter)</label>
+            <input id="inputCustomSessionApiKey" type="text" autocomplete="off" placeholder="Kosongkan untuk generate otomatis" class="app-input font-mono text-xs" />
+          </div>
+        </div>
         <div id="editRotateKeyRow" class="hidden pt-1">
           <button type="button" id="btnRotateSessionApiKey" class="app-btn app-btn-sm app-btn-amber">
             Putar / Reset API Key Sesi Ini
@@ -6045,7 +6149,7 @@ Reschedule</textarea>
     <div class="app-modal-panel app-surface-elevated rounded-[20px] max-w-md w-full p-5 space-y-4 my-auto">
       <div class="flex items-start justify-between gap-3">
         <div class="flex items-center gap-3 min-w-0">
-          <img id="inboxProfileAvatar" alt="Foto profil kontak" class="hidden w-12 h-12 rounded-full object-cover border border-[var(--border-subtle)] shrink-0" />
+          <img id="inboxProfileAvatar" alt="Foto profil kontak" loading="lazy" class="hidden w-12 h-12 rounded-full object-cover border border-[var(--border-subtle)] shrink-0" />
           <div id="inboxProfileInitial" class="w-12 h-12 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-base shrink-0">?</div>
           <div class="min-w-0">
             <h3 id="inboxProfileTitle" class="text-sm font-bold app-text-primary truncate">Profil Kontak</h3>
@@ -6445,6 +6549,14 @@ Reschedule</textarea>
       </div>
     </form>
   </div>
+
+  <div
+    id="columnMapperModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="colMapperHeading"
+    class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop"
+  ></div>
 
   <div
     id="sessionCardMenuPortal"

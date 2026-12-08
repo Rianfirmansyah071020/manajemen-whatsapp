@@ -1,6 +1,6 @@
 import { state } from './modules/state.js';
 import { apiFetch, registerOnUnauthorized } from './modules/api.js';
-import { bindTablistKeyboardNavigation, byId, closeModal, openModal, refreshIcons, syncThemeUI, toggleTheme } from './modules/ui.js';
+import { bindTablistKeyboardNavigation, byId, closeFloatingMenus, closeModal, openModal, refreshIcons, syncThemeUI, toggleTheme } from './modules/ui.js';
 import {
   applyDashboardHashState,
   bindDashboardQuickSearch,
@@ -10,6 +10,7 @@ import {
   registerPolicyUiRenderer,
   registerViewLoader,
   switchView,
+  toggleUserAccountMenu,
   updateAuthChrome,
 } from './modules/router.js';
 import { initSocketCallbacks } from './modules/socket.js';
@@ -116,6 +117,7 @@ const MODAL_IDS = [
   'sessionAccessModal',
   'sessionModal',
   'profileModal',
+  'columnMapperModal',
   'mobileNavDrawer',
 ];
 
@@ -181,24 +183,16 @@ function wireModuleBridges() {
 
   registerViewLoader('kontak', () => {
     switchKontakSubtab(state.activeKontakSubtab);
-    loadContactsViewData(1);
   });
 
   registerViewLoader('riwayat', () => {
     if (state.templateOptions.length === 0) loadTemplateOptions();
-    switchRiwayatSubtab(state.activeRiwayatSubtab);
     loadQueueControls();
-    loadHistoryTable(1);
+    switchRiwayatSubtab(state.activeRiwayatSubtab);
   });
 
   registerViewLoader('otomasi', () => {
     switchOtomasiSubtab(state.activeOtomasiSubtab);
-    loadTemplates(1);
-    loadAutoReplies(1);
-    loadMessageTokenOptions();
-    loadMessageTokens(1);
-    loadFlows();
-    loadSmartSynonyms();
   });
 
   registerViewLoader('integrasi', () => {
@@ -207,10 +201,8 @@ function wireModuleBridges() {
 
   registerViewLoader('sistem', () => {
     if (!isAdminRole()) return;
-    switchSistemSubtab(state.activeSistemSubtab);
     resetUserForm();
-    loadUsersForAdmin(1);
-    loadSystemAdminData();
+    switchSistemSubtab(state.activeSistemSubtab);
   });
 
   registerSessionCallbacks({
@@ -276,6 +268,16 @@ function wireModuleBridges() {
 function bindGlobalShellEvents() {
   byId('btnThemeToggle')?.addEventListener('click', toggleTheme);
 
+  byId('btnUserAccountMenu')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleUserAccountMenu();
+  });
+
+  byId('btnAccountApiAccess')?.addEventListener('click', () => {
+    closeFloatingMenus();
+    switchView('integrasi');
+  });
+
   byId('btnMobileMenu')?.addEventListener('click', () => {
     byId('btnMobileMenu').setAttribute('aria-expanded', 'true');
     openModal('mobileNavDrawer');
@@ -314,19 +316,15 @@ function bindGlobalShellEvents() {
       closeModal('mobileNavDrawer');
       if (drawerAction.dataset.drawerAction === 'profile') {
         byId('btnProfileModal')?.click();
+      } else if (drawerAction.dataset.drawerAction === 'integrasi') {
+        switchView('integrasi');
       } else if (drawerAction.dataset.drawerAction === 'logout') {
         byId('btnLogoutAuth')?.click();
       }
       return;
     }
-    const sidebarAction = e.target.closest('button[data-sidebar-action]');
-    if (sidebarAction) {
-      if (sidebarAction.dataset.sidebarAction === 'profile') {
-        byId('btnProfileModal')?.click();
-      } else if (sidebarAction.dataset.sidebarAction === 'integrasi') {
-        switchView('integrasi');
-      }
-      return;
+    if (!e.target.closest('#userAccountDropdownWrap')) {
+      toggleUserAccountMenu(false);
     }
     const shortcut = e.target.closest('button[data-nav-target]');
     if (shortcut) {
@@ -349,6 +347,12 @@ function bindGlobalShellEvents() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    const accMenu = byId('userAccountMenuPanel');
+    if (accMenu && !accMenu.classList.contains('hidden')) {
+      toggleUserAccountMenu(false);
+      byId('btnUserAccountMenu')?.focus();
+      return;
+    }
     if (window.Swal && window.Swal.isVisible?.()) {
       const popup = typeof window.Swal.getPopup === 'function' ? window.Swal.getPopup() : null;
       if (popup && !popup.classList.contains('swal2-toast')) return;

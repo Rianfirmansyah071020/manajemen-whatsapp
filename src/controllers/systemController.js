@@ -215,6 +215,11 @@ async function updateSettings(req, res) {
       patch.human_handoff_minutes = String(Math.floor(hm));
     }
 
+    if (body.human_handoff_on_manual_reply !== undefined) {
+      patch.human_handoff_on_manual_reply =
+        db.parseStrictBoolean(body.human_handoff_on_manual_reply, false) === true ? 'true' : 'false';
+    }
+
     if (body.auto_backup_enabled !== undefined) {
       patch.auto_backup_enabled = db.parseStrictBoolean(body.auto_backup_enabled, false) === true ? 'true' : 'false';
     }

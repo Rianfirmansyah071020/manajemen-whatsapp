@@ -298,6 +298,27 @@ function getWebhookLogById(id) {
 }
 
 
+function getWebhookLogsByIds(ids = []) {
+  const db = getDb();
+  const cleanIds = Array.from(new Set((Array.isArray(ids) ? ids : []).map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)));
+  if (cleanIds.length === 0) return [];
+  const out = [];
+  for (let i = 0; i < cleanIds.length; i += 200) {
+    const chunk = cleanIds.slice(i, i + 200);
+    const ph = chunk.map(() => '?').join(', ');
+    const rows = db.prepare(`SELECT * FROM webhook_logs WHERE id IN (${ph})`).all(...chunk);
+    for (const row of rows) {
+      out.push({
+        ...row,
+        success: Boolean(row.success),
+        full_payload_json: decompressWebhookPayload(row),
+      });
+    }
+  }
+  return out;
+}
+
+
 const WEBHOOK_LOG_SUMMARY_COLUMNS = `
   id, session_id, endpoint_id, delivery_id, event, target_url,
   http_status, response_snippet, success, attempt, max_attempts,
@@ -838,6 +859,7 @@ module.exports = {
   updateWebhookEndpoint,
   deleteWebhookEndpoint,
   getWebhookLogById,
+  getWebhookLogsByIds,
   listWebhookLogs,
   queryWebhookLogs,
   createAuditLog,

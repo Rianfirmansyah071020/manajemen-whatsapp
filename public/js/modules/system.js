@@ -42,6 +42,14 @@ export function switchSistemSubtab(tab) {
     panel.classList.toggle('hidden', !show);
     if (show && wasHidden) animatePanelEntrance(panel);
   });
+  if (state.activeView === 'sistem') {
+    if (valid === 'users') {
+      loadUsersForAdmin(state.usersPagination.page || 1);
+    } else {
+      loadSystemAdminData();
+    }
+  }
+  window.dispatchEvent(new CustomEvent('gw:subtab-changed'));
 }
 
 function renderUserAssignmentOptions(currentAssignments = []) {
@@ -57,8 +65,8 @@ function renderUserAssignmentOptions(currentAssignments = []) {
       const perm = assignedMap.get(s.session_id) || 'none';
       return `
         <div class="flex items-center justify-between gap-2 text-xs">
-          <span class="font-medium app-text-primary truncate">${escapeHtml(s.account_name)} <span class="font-mono app-text-muted">(${escapeHtml(s.session_id)})</span></span>
-          <select data-assign-session="${escapeHtml(s.session_id)}" class="app-input w-44 text-xs shrink-0">
+          <label for="assignSess_${escapeHtml(s.session_id)}" class="font-medium app-text-primary truncate cursor-pointer">${escapeHtml(s.account_name)} <span class="font-mono app-text-muted">(${escapeHtml(s.session_id)})</span></label>
+          <select id="assignSess_${escapeHtml(s.session_id)}" data-assign-session="${escapeHtml(s.session_id)}" class="app-input w-44 text-xs shrink-0">
             <option value="none" ${perm === 'none' ? 'selected' : ''}>Tidak ada akses</option>
             <option value="viewer" ${perm === 'viewer' ? 'selected' : ''}>Viewer (Baca)</option>
             <option value="agent" ${perm === 'agent' ? 'selected' : ''}>Agent (Inbox)</option>
@@ -447,6 +455,9 @@ export async function loadSystemAdminData() {
     if (byId('setAutoOptOutReply')) byId('setAutoOptOutReply').value = cfg.auto_optout_reply ?? '';
     if (byId('setAutoResubReply')) byId('setAutoResubReply').value = cfg.auto_resubscribe_reply ?? '';
     if (byId('setHumanHandoffMinutes')) byId('setHumanHandoffMinutes').value = cfg.human_handoff_minutes ?? '60';
+    if (byId('setHumanHandoffOnManualReply')) {
+      byId('setHumanHandoffOnManualReply').checked = cfg.human_handoff_on_manual_reply === 'true';
+    }
     if (byId('setAiFallbackEnabled')) byId('setAiFallbackEnabled').checked = cfg.ai_fallback_enabled === 'true';
     if (byId('setAiFallbackUrl')) byId('setAiFallbackUrl').value = cfg.ai_fallback_webhook_url ?? '';
     if (byId('setAutoBackupEnabled')) byId('setAutoBackupEnabled').checked = cfg.auto_backup_enabled === 'true';
@@ -517,7 +528,7 @@ export async function loadSystemAdminData() {
         </div>
         <div>
           <dt class="app-text-muted">Webhook &amp; Circuit Breaker</dt>
-          <dd class="font-mono font-semibold app-text-primary">Sukses ${m.webhooks?.delivered ?? 0} | Gagal ${m.webhooks?.failed ?? 0} | Circuit Open ${m.webhooks?.openCircuits ?? 0}</dd>
+          <dd class="font-mono font-semibold app-text-primary">Sukses ${m.webhooks?.deliveredTotal ?? m.webhooks?.delivered ?? 0} | Gagal ${m.webhooks?.failedTotal ?? m.webhooks?.failed ?? 0} | Circuit Open ${m.webhooks?.openCircuits ?? 0}</dd>
         </div>
       </dl>
       ${chartRows}
@@ -747,6 +758,7 @@ export function bindSystemEvents() {
           auto_optout_reply: byId('setAutoOptOutReply')?.value.trim() || '',
           auto_resubscribe_reply: byId('setAutoResubReply')?.value.trim() || '',
           human_handoff_minutes: Math.max(1, Number(byId('setHumanHandoffMinutes')?.value || 60)),
+          human_handoff_on_manual_reply: Boolean(byId('setHumanHandoffOnManualReply')?.checked),
           ai_fallback_enabled: Boolean(byId('setAiFallbackEnabled')?.checked),
           ai_fallback_webhook_url: byId('setAiFallbackUrl')?.value.trim() || '',
           auto_backup_enabled: Boolean(byId('setAutoBackupEnabled')?.checked),

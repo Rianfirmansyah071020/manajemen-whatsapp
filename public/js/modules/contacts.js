@@ -145,7 +145,7 @@ function renderContactTags() {
     bulkTagSel.value = prevBulkTag;
   }
   updateContactSelectionToolbar();
-  refreshIcons();
+  refreshIcons(byId('contactTagsList') || document);
 }
 
 function renderContactsDirectory() {
@@ -387,6 +387,23 @@ export async function refreshTargetPickersIfSessionMatches(sid) {
   }
 }
 
+export async function refreshBlockedContactsCount(sid = '') {
+  const targetSid = sid || byId('contactsSessionSelect')?.value || state.sessions[0]?.session_id || '';
+  const countBadge = byId('blockedContactsTabCount');
+  if (!countBadge) return;
+  if (!targetSid) {
+    countBadge.textContent = '0';
+    return;
+  }
+  try {
+    const res = await apiFetch(`/api/sessions/${encodeURIComponent(targetSid)}/contacts/blocked`);
+    const rows = Array.isArray(res.data) ? res.data : [];
+    countBadge.textContent = String(rows.length);
+  } catch {
+    // Keep existing badge text if live blocked check cannot run right now.
+  }
+}
+
 export function switchKontakSubtab(subtab) {
   const cleanSub = ['groups', 'blocked'].includes(subtab) ? subtab : 'contacts';
   state.activeKontakSubtab = cleanSub;
@@ -408,8 +425,12 @@ export function switchKontakSubtab(subtab) {
   const tabBlocked = byId('tabKontakBlocked');
   const activeTabEl = cleanSub === 'groups' ? tabGroups : cleanSub === 'blocked' ? tabBlocked : tabMain;
   setTabActive([tabMain, tabGroups, tabBlocked].filter(Boolean), (b) => b === activeTabEl);
+  if (cleanSub === 'contacts' && state.activeView === 'kontak') {
+    loadContactsViewData(state.contactsPagination.page || 1);
+  }
   if (cleanSub === 'groups') loadSyncedGroupsDirectory(1);
   if (cleanSub === 'blocked') loadBlockedContactsList();
+  window.dispatchEvent(new CustomEvent('gw:subtab-changed'));
 }
 
 export async function loadBlockedContactsList() {
@@ -502,6 +523,9 @@ export async function loadContactsViewData(page = 1) {
     renderContactTags();
     renderContactsDirectory();
     renderSyncedGroupsDirectory();
+    if (state.activeKontakSubtab !== 'blocked') {
+      refreshBlockedContactsCount(sid);
+    }
   } catch (err) {
     if (err?.isAborted || err?.name === 'AbortError' || !contactsTracker.isLatest(token)) return;
     if (listEl) listEl.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-4">${escapeHtml(err.message)}</p>`;
@@ -544,17 +568,31 @@ export function bindContactEvents() {
     if (!sid || !peer) return;
     unblockBtn.disabled = true;
     try {
-      await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/block`, {
-        method: 'POST',
-        body: JSON.stringify({ peer, block: false }),
-      }).catch(() => null);
+      let waErr = null;
       if (contactId > 0) {
         await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/${contactId}`, {
           method: 'PATCH',
           body: JSON.stringify({ is_opted_out: false }),
-        }).catch(() => null);
+        });
+        try {
+          await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/block`, {
+            method: 'POST',
+            body: JSON.stringify({ peer, block: false }),
+          });
+        } catch (err) {
+          waErr = err;
+        }
+      } else {
+        await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/block`, {
+          method: 'POST',
+          body: JSON.stringify({ peer, block: false }),
+        });
       }
-      showToast(`Kontak ${peer} diaktifkan kembali`, 'success');
+      if (waErr) {
+        showToast(`Status Opt-Out kontak ${peer} dibuka, namun blokir WhatsApp gagal dilepas: ${waErr.message}`, 'warn');
+      } else {
+        showToast(`Kontak ${peer} diaktifkan kembali`, 'success');
+      }
       await loadBlockedContactsList();
       await loadContactsViewData(state.contactsPagination.page);
     } catch (err) {
@@ -848,7 +886,7 @@ export function bindContactEvents() {
     if (!sid) return showToast('Pilih akun WhatsApp dahulu', 'warn');
 
     const custom_fields = {};
-    for (const pair of String(byId('contactCustomFieldsInput').value || '').split(',')) {
+    for (const pair of String(byId('contactCustomFieldsInput').value || '').split(/[\r\n]+/)) {
       const eqIdx = pair.indexOf('=');
       if (eqIdx > 0) {
         const k = pair.slice(0, eqIdx).trim().toLowerCase();
@@ -1325,7 +1363,7 @@ export function bindContactEvents() {
         if (byId('contactNotesInput')) byId('contactNotesInput').value = c.notes || '';
         byId('contactCustomFieldsInput').value = Object.entries(c.custom_fields || {})
           .map(([k, v]) => `${k}=${v}`)
-          .join(', ');
+          .join('\n');
         byId('contactOptOutCheck').checked = Boolean(c.is_opted_out);
         const tagSet = new Set((c.tags || []).map((t) => String(t.id)));
         document.querySelectorAll('.contact-tag-check').forEach((cb) => {

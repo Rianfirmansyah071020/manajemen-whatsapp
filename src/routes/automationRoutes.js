@@ -32,10 +32,10 @@ function canWriteAutomation(req, res, next) {
       }
       const userSessions = db.getSessionsForUser(req.auth.userId);
       const hasOp = userSessions.some((s) => hasMinSessionPermission(s.my_permission || s.permission, 'operator'));
-      if (userSessions.length > 0 && !hasOp && !req.auth.canCreateSessions) {
+      if (!hasOp && !req.auth.canCreateSessions) {
         return res.status(403).json({
           success: false,
-          error: 'Peran akses Anda (viewer/agent) hanya bersifat baca/kotak masuk',
+          error: 'Peran akses Anda tidak memiliki izin operator pada sesi mana pun',
         });
       }
     }

@@ -96,6 +96,12 @@
     clearBtnEl = portalEl.querySelector('#liveSelectClearSearch');
     countLabelEl = portalEl.querySelector('#liveSelectCountLabel');
     listboxEl = portalEl.querySelector('#liveSelectListbox');
+    if (searchInputEl) {
+      searchInputEl.setAttribute('role', 'combobox');
+      searchInputEl.setAttribute('aria-autocomplete', 'list');
+      searchInputEl.setAttribute('aria-expanded', 'true');
+      searchInputEl.setAttribute('aria-controls', 'liveSelectListbox');
+    }
 
     searchInputEl.addEventListener('input', () => {
       clearBtnEl.classList.toggle('hidden', !searchInputEl.value);
@@ -134,8 +140,6 @@
       } else if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        closeActive(true);
-      } else if (e.key === 'Tab') {
         closeActive(true);
       }
     });
@@ -239,7 +243,10 @@
     meta.trigger.disabled = Boolean(selectEl.disabled);
     meta.trigger.classList.toggle('opacity-60', Boolean(selectEl.disabled));
     meta.trigger.classList.toggle('cursor-not-allowed', Boolean(selectEl.disabled));
-    const isHidden = selectEl.classList.contains('hidden') || Boolean(selectEl.hidden);
+    const isHidden =
+      selectEl.classList.contains('hidden') ||
+      Boolean(selectEl.hidden) ||
+      selectEl.style.display === 'none';
     meta.wrap.classList.toggle('hidden', isHidden);
 
     if (activeSelect === selectEl && portalEl && !portalEl.classList.contains('hidden')) {
@@ -282,10 +289,17 @@
     }
   }
 
+  let lastRenderedSelect = null;
+  let lastRenderedQuery = '';
+
   function renderFilteredOptions() {
     if (!activeSelect) return;
     const allItems = readOptionsFromSelect(activeSelect);
     const query = (searchInputEl.value || '').trim().toLowerCase();
+    const isSameState = activeSelect === lastRenderedSelect && query === lastRenderedQuery;
+    const prevScrollTop = isSameState ? listboxEl.scrollTop : 0;
+    lastRenderedSelect = activeSelect;
+    lastRenderedQuery = query;
     const tokens = query ? query.split(/\s+/).filter(Boolean) : [];
     const currentValue = VALUE_DESCRIPTOR.get.call(activeSelect);
 
@@ -355,6 +369,9 @@
 
     if (activeHighlightIdx >= 0 && searchInputEl) {
       searchInputEl.setAttribute('aria-activedescendant', `ls-opt-${activeHighlightIdx}`);
+    }
+    if (isSameState && prevScrollTop > 0) {
+      listboxEl.scrollTop = prevScrollTop;
     }
   }
 
@@ -492,8 +509,9 @@
         btnTokens.push(tok);
       }
     }
-    if (!wrapTokens.some((t) => t.startsWith('w-') || t.startsWith('flex-'))) {
-      wrapTokens.push(btnTokens.includes('app-input') ? 'w-full' : 'min-w-[120px]');
+    if (!wrapTokens.some((t) => t === 'w-auto' || t.startsWith('w-') || t.startsWith('flex-'))) {
+      const isInlineCompact = btnTokens.includes('py-1') || wrapTokens.some((t) => t.startsWith('min-w-'));
+      wrapTokens.push(btnTokens.includes('app-input') && !isInlineCompact ? 'w-full' : 'w-auto min-w-[120px]');
     }
     if (!btnTokens.includes('app-input')) {
       btnTokens.unshift('app-input');
@@ -629,7 +647,7 @@
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['disabled', 'selected', 'class', 'hidden'],
+      attributeFilter: ['disabled', 'selected', 'class', 'hidden', 'style'],
     });
     instances.get(selectEl).observer = optObserver;
 
@@ -672,6 +690,10 @@
     if (rootObserver || !document.body) return;
     rootObserver = new MutationObserver((mutations) => {
       for (const m of mutations) {
+        if (m.type === 'attributes' && m.target?.tagName === 'SELECT') {
+          enhanceSelect(m.target);
+          continue;
+        }
         for (const node of m.removedNodes) {
           cleanupRemoved(node);
         }
@@ -682,12 +704,18 @@
         }
       }
     });
-    rootObserver.observe(document.body, { childList: true, subtree: true });
+    rootObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['hidden', 'style'],
+    });
   }
 
   window.LiveSelect = {
     enhanceAll,
     enhanceSelect,
+    refresh: () => enhanceAll(document),
     syncSelect: syncSelectDisplay,
     isOpen: () => Boolean(activeSelect && portalEl && !portalEl.classList.contains('hidden')),
     closeActive,
@@ -695,13 +723,35 @@
       ensurePortal();
       if (portalEl && portalEl.dataset.tabBound !== '1') {
         portalEl.dataset.tabBound = '1';
-        // Return focus to trigger right before browser Tab continues form navigation cleanly.
+        // Return focus to trigger right before browser Tab continues form navigation cleanly,
+        // and mirror arrow/escape navigation when focus sits on the clear button or option rows.
         portalEl.addEventListener('keydown', (e) => {
-          if (e.key !== 'Tab' || !activeSelect) return;
-          const meta = instances.get(activeSelect);
-          closeActive(false);
-          if (meta?.trigger && meta.trigger.offsetParent !== null) {
-            meta.trigger.focus({ preventScroll: true });
+          if (!activeSelect) return;
+          if (e.key === 'Tab') {
+            if (
+              e.target === searchInputEl &&
+              !e.shiftKey &&
+              clearBtnEl &&
+              !clearBtnEl.classList.contains('hidden')
+            ) {
+              return;
+            }
+            const meta = instances.get(activeSelect);
+            closeActive(false);
+            if (meta?.trigger && meta.trigger.offsetParent !== null) {
+              meta.trigger.focus({ preventScroll: true });
+            }
+            return;
+          }
+          if (e.target !== searchInputEl) {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              closeActive(true);
+            } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              searchInputEl.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, bubbles: true, cancelable: true }));
+              e.preventDefault();
+            }
           }
         });
       }

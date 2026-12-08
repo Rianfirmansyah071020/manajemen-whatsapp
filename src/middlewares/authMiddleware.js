@@ -299,6 +299,9 @@ function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, client
         }
         throttledTouchApiKey(scopedKey.id);
         if (scopedKey.session_id) {
+          if (owner.role !== 'admin' && db.getUserSessionPermission(owner.id, scopedKey.session_id) !== 'owner') {
+            return { ok: false, error: 'Pemilik API key tidak lagi memiliki izin owner pada sesi ini' };
+          }
           const sess = db.getSessionById(scopedKey.session_id);
           if (!sess) return { ok: false, error: 'Sesi untuk API key ini tidak ditemukan' };
           return {
@@ -440,7 +443,7 @@ function canAccessTemplate(auth, templateRow, { forWrite = false } = {}) {
       return templateRow.session_id !== null && templateRow.session_id === auth.sessionId;
     }
     if (auth.userId) {
-      if (templateRow.session_id && !db.getUserSessionPermission(auth.userId, templateRow.session_id)) {
+      if (templateRow.session_id && !hasMinSessionPermission(db.getUserSessionPermission(auth.userId, templateRow.session_id), 'operator')) {
         return false;
       }
       if (templateRow.owner_user_id === auth.userId) return true;

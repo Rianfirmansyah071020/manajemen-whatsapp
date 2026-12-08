@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const { WaTransportAdapter } = require('./WaTransportAdapter');
 const mediaStore = require('../../utils/mediaStore');
@@ -55,7 +56,7 @@ class CloudApiDriver extends WaTransportAdapter {
     form.append('type', mimetype || 'application/octet-stream');
     form.append('file', new Blob([buffer], { type: mimetype || 'application/octet-stream' }), filename || 'attachment');
 
-    const res = await fetch(`${baseUrl}/${encodeURIComponent(phoneNumberId)}/media`, {
+    const res = await this._fetch(`${baseUrl}/${encodeURIComponent(phoneNumberId)}/media`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -144,7 +145,7 @@ class CloudApiDriver extends WaTransportAdapter {
   }
 
   async _postMessage(baseUrl, phoneNumberId, accessToken, requestBody) {
-    const res = await fetch(`${baseUrl}/${encodeURIComponent(phoneNumberId)}/messages`, {
+    const res = await this._fetch(`${baseUrl}/${encodeURIComponent(phoneNumberId)}/messages`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -237,30 +238,45 @@ class CloudApiDriver extends WaTransportAdapter {
         ...(contextObj ? { context: contextObj } : {}),
       });
       if (msgId) sentIds.push(msgId);
-    } else if (payload.contact && payload.contact.name && payload.contact.phone) {
-      const cPhone = normalizeDigits(payload.contact.phone);
-      const contactObj = {
-        name: { formatted_name: String(payload.contact.name), first_name: String(payload.contact.name) },
-        phones: [{ phone: `+${cPhone}`, wa_id: cPhone, type: 'CELL' }],
-      };
-      if (payload.contact.org || payload.contact.title) {
-        contactObj.org = {
-          ...(payload.contact.org ? { company: String(payload.contact.org) } : {}),
-          ...(payload.contact.title ? { title: String(payload.contact.title) } : {}),
+    } else if (payload.contact && (payload.contact.name || payload.contact.vcard)) {
+      let cName = payload.contact.name ? String(payload.contact.name).trim() : '';
+      let cPhoneRaw = payload.contact.phone ? String(payload.contact.phone).trim() : '';
+      let cOrg = payload.contact.org ? String(payload.contact.org).trim() : '';
+      let cTitle = payload.contact.title ? String(payload.contact.title).trim() : '';
+      let cEmail = payload.contact.email ? String(payload.contact.email).trim() : '';
+      if ((!cName || !cPhoneRaw) && payload.contact.vcard) {
+        const vcard = String(payload.contact.vcard);
+        if (!cName) cName = (vcard.match(/^FN(?::|;[^:]*:)(.+)$/im)?.[1] || '').trim() || 'Kontak';
+        if (!cPhoneRaw) cPhoneRaw = (vcard.match(/^TEL(?::|;[^:]*:)(.+)$/im)?.[1] || '').trim();
+        if (!cOrg) cOrg = (vcard.match(/^ORG(?::|;[^:]*:)(.+)$/im)?.[1] || '').trim();
+        if (!cTitle) cTitle = (vcard.match(/^TITLE(?::|;[^:]*:)(.+)$/im)?.[1] || '').trim();
+        if (!cEmail) cEmail = (vcard.match(/^EMAIL(?::|;[^:]*:)(.+)$/im)?.[1] || '').trim();
+      }
+      const cPhone = normalizeDigits(cPhoneRaw);
+      if (cName && cPhone) {
+        const contactObj = {
+          name: { formatted_name: cName, first_name: cName },
+          phones: [{ phone: `+${cPhone}`, wa_id: cPhone, type: 'CELL' }],
         };
+        if (cOrg || cTitle) {
+          contactObj.org = {
+            ...(cOrg ? { company: cOrg } : {}),
+            ...(cTitle ? { title: cTitle } : {}),
+          };
+        }
+        if (cEmail) {
+          contactObj.emails = [{ email: cEmail, type: 'WORK' }];
+        }
+        const msgId = await this._postMessage(baseUrl, phoneNumberId, accessToken, {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: digits,
+          type: 'contacts',
+          contacts: [contactObj],
+          ...(contextObj ? { context: contextObj } : {}),
+        });
+        if (msgId) sentIds.push(msgId);
       }
-      if (payload.contact.email) {
-        contactObj.emails = [{ email: String(payload.contact.email), type: 'WORK' }];
-      }
-      const msgId = await this._postMessage(baseUrl, phoneNumberId, accessToken, {
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to: digits,
-        type: 'contacts',
-        contacts: [contactObj],
-        ...(contextObj ? { context: contextObj } : {}),
-      });
-      if (msgId) sentIds.push(msgId);
     } else if (payload.template && payload.template.name) {
       const msgId = await this._postMessage(baseUrl, phoneNumberId, accessToken, {
         messaging_product: 'whatsapp',
@@ -359,6 +375,16 @@ class CloudApiDriver extends WaTransportAdapter {
           else if (msgType === 'button') bodyText = m.button?.text || '';
           else if (msgType === 'interactive') {
             bodyText = m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '';
+          } else if (msgType === 'location' && m.location) {
+            const locLabel = [m.location.name, m.location.address].filter(Boolean).join(' - ');
+            bodyText = locLabel
+              ? `[Lokasi] ${locLabel} (${m.location.latitude}, ${m.location.longitude})`
+              : `[Lokasi] ${m.location.latitude}, ${m.location.longitude}`;
+          } else if (msgType === 'contacts' && Array.isArray(m.contacts)) {
+            const names = m.contacts.map((c) => c?.name?.formatted_name || c?.phones?.[0]?.phone).filter(Boolean);
+            bodyText = names.length > 0 ? `[Kontak] ${names.join(', ')}` : '[Kontak]';
+          } else if (msgType === 'reaction' && m.reaction) {
+            bodyText = m.reaction.emoji ? `[Reaksi] ${m.reaction.emoji}` : '[Reaksi Dihapus]';
           } else if (m[msgType]?.caption) {
             bodyText = m[msgType].caption;
           } else {
@@ -455,10 +481,34 @@ class CloudApiDriver extends WaTransportAdapter {
     if (!fileRes.ok) {
       throw new Error(`Gagal mengunduh media Cloud API (${fileRes.status})`);
     }
-    const ab = await fileRes.arrayBuffer();
-    const buffer = Buffer.from(ab);
-    if (buffer.length > maxBytes) {
+    const contentLength = Number(fileRes.headers?.get?.('content-length') || 0);
+    if (contentLength > maxBytes) {
       throw new Error(`Ukuran media Cloud API melebihi batas (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+    }
+    let buffer;
+    if (fileRes.body && typeof fileRes.body.getReader === 'function') {
+      const reader = fileRes.body.getReader();
+      const chunks = [];
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          received += value.byteLength;
+          if (received > maxBytes) {
+            try { await reader.cancel(); } catch {}
+            throw new Error(`Ukuran media Cloud API melebihi batas (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+      buffer = Buffer.concat(chunks, received);
+    } else {
+      const ab = await fileRes.arrayBuffer();
+      buffer = Buffer.from(ab);
+      if (buffer.length > maxBytes) {
+        throw new Error(`Ukuran media Cloud API melebihi batas (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+      }
     }
     return {
       buffer,

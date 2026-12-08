@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const SessionManager = require('../services/SessionManager');
+const { sanitizeClientErrorMessage } = require('../utils/errorSanitizer');
 
 function resolveSessionOr404(req, res) {
   const { sessionId } = req.params;
@@ -57,7 +58,7 @@ async function createGroup(req, res) {
 
     return res.status(201).json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -69,7 +70,7 @@ async function getGroupDetail(req, res) {
     const detail = await SessionManager.getWhatsAppGroupDetail(session.session_id, groupId);
     return res.json({ success: true, data: detail });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -100,7 +101,7 @@ async function updateGroup(req, res) {
 
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -146,7 +147,7 @@ async function modifyParticipants(req, res) {
 
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -165,7 +166,7 @@ async function revokeInvite(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -177,7 +178,7 @@ async function listRequests(req, res) {
     const requests = await SessionManager.getWhatsAppGroupRequests(session.session_id, groupId);
     return res.json({ success: true, data: requests });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -205,7 +206,7 @@ async function resolveRequests(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 
@@ -224,7 +225,7 @@ async function leaveGroup(req, res) {
     });
     return res.json({ success: true, data: result });
   } catch (err) {
-    return res.status(409).json({ success: false, error: err.message });
+    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }
 }
 

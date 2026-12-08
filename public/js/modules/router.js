@@ -69,8 +69,11 @@ function getInitials(label) {
 
 function resolveActiveSearchInputId() {
   if (state.activeView === 'dasbor') return 'sessionSearchInput';
-  if (state.activeView === 'kirim') return 'campSearchInput';
+  if (state.activeView === 'kirim') {
+    return state.activeSendTab === 'schedule' ? 'campSearchInput' : null;
+  }
   if (state.activeView === 'kontak') {
+    if (state.activeKontakSubtab === 'blocked') return null;
     return state.activeKontakSubtab === 'groups' ? 'groupSearchInput' : 'contactSearchInput';
   }
   if (state.activeView === 'riwayat') {
@@ -79,11 +82,14 @@ function resolveActiveSearchInputId() {
   if (state.activeView === 'otomasi') {
     if (state.activeOtomasiSubtab === 'autoreply') return 'arSearchInput';
     if (state.activeOtomasiSubtab === 'tokens') return 'tokenSearchInput';
+    if (state.activeOtomasiSubtab === 'flows') return null;
     return 'templateSearchInput';
   }
   if (state.activeView === 'integrasi') return 'apiExplorerSearchInput';
   if (state.activeView === 'sistem') {
-    return state.activeSistemSubtab === 'metrics' ? 'auditSearchInput' : 'userSearchInput';
+    if (state.activeSistemSubtab === 'metrics') return 'auditSearchInput';
+    if (state.activeSistemSubtab === 'settings') return null;
+    return 'userSearchInput';
   }
   return 'sessionSearchInput';
 }
@@ -91,20 +97,20 @@ function resolveActiveSearchInputId() {
 function syncQuickSearchFromActiveView() {
   const quickEl = byId('dashboardQuickSearchInput');
   if (!quickEl) return;
-  const targetInput = byId(resolveActiveSearchInputId());
-  quickEl.value = targetInput ? targetInput.value : '';
-}
-
-function renderSidebarAccountCard(targetEl) {
-  if (!targetEl) return;
-  if (!state.authType) {
-    targetEl.classList.add('hidden');
-    targetEl.innerHTML = '';
+  const targetId = resolveActiveSearchInputId();
+  const targetInput = targetId ? byId(targetId) : null;
+  if (!targetInput) {
+    quickEl.value = '';
+    quickEl.disabled = true;
+    quickEl.placeholder = 'Tidak ada filter pencarian di tab ini';
     return;
   }
+  quickEl.disabled = false;
+  quickEl.placeholder = targetInput.placeholder || 'Cari cepat di halaman ini...';
+  quickEl.value = targetInput.value || '';
+}
 
-  targetEl.classList.remove('hidden');
-  const isPromoCard = targetEl.id === 'sidebarAccountSummary';
+function getAccountDisplayMeta() {
   if (state.authType === 'user' && state.currentUser) {
     const u = state.currentUser;
     const roleLabel = u.role === 'admin' ? 'Administrator' : 'Operator';
@@ -120,102 +126,119 @@ function renderSidebarAccountCard(targetEl) {
           ? `Kuota sesi: ${owned} / ${maxSess === 0 ? 'Bebas' : maxSess}`
           : 'Sesi ditugaskan Admin';
 
-    if (isPromoCard) {
-      targetEl.innerHTML = `
-        <div class="app-sidebar-promo-badge font-mono text-sm" aria-hidden="true">${escapeHtml(initials)}</div>
-        <div class="space-y-1 text-center">
-          <p class="font-bold text-sm text-white truncate">${escapeHtml(u.full_name)}</p>
-          <p class="font-mono text-[11px] text-white/80 truncate">@${escapeHtml(u.username)} | ${escapeHtml(roleLabel)}</p>
-        </div>
-        <div class="space-y-1.5 pt-2.5">
-          <p class="text-[11px] font-medium text-white/90 text-center tabular-nums">${escapeHtml(quotaLine)}</p>
-          ${
-            showQuotaBar
-              ? `<div class="w-full h-1.5 rounded-full bg-white/25 overflow-hidden">
-                   <div class="h-full rounded-full bg-white" style="width: ${quotaPct}%"></div>
-                 </div>`
-              : ''
-          }
-        </div>
-        <div class="pt-3">
-          <button
-            type="button"
-            data-sidebar-action="profile"
-            class="w-full min-h-[44px] px-4 py-2 rounded-full bg-white/20 hover:bg-white/30 text-white text-xs font-semibold transition-colors"
-          >
-            Kelola Profil &amp; 2FA
-          </button>
-        </div>
-      `;
-      return;
-    }
+    return {
+      isUser: true,
+      initials,
+      displayName: u.full_name || u.username,
+      subLine: `@${u.username} | ${roleLabel}`,
+      quotaLine,
+      showQuotaBar,
+      quotaPct,
+    };
+  }
 
-    targetEl.innerHTML = `
-      <div class="flex items-center gap-2.5 min-w-0">
-        <span class="w-9 h-9 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">${escapeHtml(initials)}</span>
-        <div class="min-w-0 flex-1">
-          <p class="font-bold app-text-primary truncate">${escapeHtml(u.full_name)}</p>
-          <p class="font-mono text-[11px] app-text-muted truncate">@${escapeHtml(u.username)} | ${escapeHtml(roleLabel)}</p>
-        </div>
+  const roleLabel = state.role === 'master' ? 'Master API Key' : `API Key (${state.role})`;
+  return {
+    isUser: false,
+    initials: 'AK',
+    displayName: roleLabel,
+    subLine: 'Autentikasi via X-API-Key',
+    quotaLine: state.role === 'master' ? 'Akses Master Key penuh' : `Scope akses: ${state.role || 'terbatas'}`,
+    showQuotaBar: false,
+    quotaPct: 0,
+  };
+}
+
+function renderAccountMenuSummary(targetEl) {
+  if (!targetEl) return;
+  if (!state.authType) {
+    targetEl.innerHTML = '';
+    return;
+  }
+  const meta = getAccountDisplayMeta();
+  targetEl.innerHTML = `
+    <div class="flex items-center gap-3 min-w-0">
+      <span class="w-10 h-10 rounded-full bg-white/20 border border-white/30 flex items-center justify-center font-mono font-bold text-sm text-white shrink-0" aria-hidden="true">${escapeHtml(meta.initials)}</span>
+      <div class="min-w-0 flex-1">
+        <p class="font-bold text-sm text-white truncate">${escapeHtml(meta.displayName)}</p>
+        <p class="font-mono text-[11px] text-white/85 truncate">${escapeHtml(meta.subLine)}</p>
       </div>
-      <div class="space-y-1.5 pt-1">
-        <p class="text-[11px] app-text-secondary tabular-nums">${escapeHtml(quotaLine)}</p>
-        ${
-          showQuotaBar
-            ? `<div class="w-full h-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
-                 <div class="h-full rounded-full ${quotaPct >= 100 ? 'bg-[var(--danger-solid)]' : 'bg-[var(--brand-primary)]'}" style="width: ${quotaPct}%"></div>
-               </div>`
-            : ''
-        }
-      </div>
+    </div>
+    <div class="mt-2.5 pt-2.5 border-t border-white/20 space-y-1.5">
+      <p class="text-[11px] font-medium text-white/95 tabular-nums">${escapeHtml(meta.quotaLine)}</p>
       ${
-        targetEl.id === 'mobileDrawerAccountBox'
+        meta.showQuotaBar
+          ? `<div class="w-full h-1.5 rounded-full bg-white/25 overflow-hidden">
+               <div class="h-full rounded-full bg-white" style="width: ${meta.quotaPct}%"></div>
+             </div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+export function toggleUserAccountMenu(forceOpen = null) {
+  const panel = byId('userAccountMenuPanel');
+  const trigger = byId('btnUserAccountMenu');
+  const chevron = byId('userAccountChevron');
+  if (!panel || !trigger) return false;
+  const isCurrentlyHidden = panel.classList.contains('hidden');
+  const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : isCurrentlyHidden;
+  if (nextOpen) {
+    closeFloatingMenus();
+    panel.classList.remove('hidden');
+    trigger.setAttribute('aria-expanded', 'true');
+    chevron?.classList.add('rotate-180');
+  } else {
+    panel.classList.add('hidden');
+    trigger.setAttribute('aria-expanded', 'false');
+    chevron?.classList.remove('rotate-180');
+  }
+  return nextOpen;
+}
+
+function renderSidebarAccountCard(targetEl) {
+  if (!targetEl) return;
+  if (!state.authType) {
+    targetEl.classList.add('hidden');
+    targetEl.innerHTML = '';
+    return;
+  }
+
+  targetEl.classList.remove('hidden');
+  const meta = getAccountDisplayMeta();
+  targetEl.innerHTML = `
+    <div class="flex items-center gap-2.5 min-w-0">
+      <span class="w-9 h-9 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">${escapeHtml(meta.initials)}</span>
+      <div class="min-w-0 flex-1">
+        <p class="font-bold app-text-primary truncate">${escapeHtml(meta.displayName)}</p>
+        <p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(meta.subLine)}</p>
+      </div>
+    </div>
+    <div class="space-y-1.5 pt-1">
+      <p class="text-[11px] app-text-secondary tabular-nums">${escapeHtml(meta.quotaLine)}</p>
+      ${
+        meta.showQuotaBar
+          ? `<div class="w-full h-1.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
+               <div class="h-full rounded-full ${meta.quotaPct >= 100 ? 'bg-[var(--danger-solid)]' : 'bg-[var(--brand-primary)]'}" style="width: ${meta.quotaPct}%"></div>
+             </div>`
+          : ''
+      }
+    </div>
+    ${
+      targetEl.id === 'mobileDrawerAccountBox'
+        ? meta.isUser
           ? `<div class="flex gap-2 pt-2">
                <button type="button" data-drawer-action="profile" class="app-btn app-btn-sm app-btn-secondary flex-1">Profil</button>
                <button type="button" data-drawer-action="logout" class="app-btn app-btn-sm app-btn-danger flex-1">Keluar</button>
              </div>`
-          : ''
-      }
-    `;
-  } else {
-    const roleLabel = state.role === 'master' ? 'Master API Key' : `API Key (${state.role})`;
-    if (isPromoCard) {
-      targetEl.innerHTML = `
-        <div class="app-sidebar-promo-badge font-mono text-sm" aria-hidden="true">AK</div>
-        <div class="space-y-1 text-center">
-          <p class="font-bold text-sm text-white truncate">${escapeHtml(roleLabel)}</p>
-          <p class="text-[11px] text-white/80">Autentikasi via X-API-Key</p>
-        </div>
-        <div class="pt-3">
-          <button
-            type="button"
-            data-sidebar-action="integrasi"
-            class="w-full min-h-[44px] px-4 py-2 rounded-full bg-white/20 hover:bg-white/30 text-white text-xs font-semibold transition-colors"
-          >
-            Webhook &amp; API
-          </button>
-        </div>
-      `;
-      return;
-    }
-
-    targetEl.innerHTML = `
-      <div class="flex items-center gap-2.5 min-w-0">
-        <span class="w-9 h-9 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">AK</span>
-        <div class="min-w-0 flex-1">
-          <p class="font-bold app-text-primary truncate">${escapeHtml(roleLabel)}</p>
-          <p class="text-[11px] app-text-muted">Autentikasi via X-API-Key</p>
-        </div>
-      </div>
-      ${
-        targetEl.id === 'mobileDrawerAccountBox'
-          ? `<div class="pt-2">
-               <button type="button" data-drawer-action="logout" class="app-btn app-btn-sm app-btn-danger w-full">Keluar</button>
+          : `<div class="flex gap-2 pt-2">
+               <button type="button" data-drawer-action="integrasi" class="app-btn app-btn-sm app-btn-secondary flex-1">API</button>
+               <button type="button" data-drawer-action="logout" class="app-btn app-btn-sm app-btn-danger flex-1">Keluar</button>
              </div>`
-          : ''
-      }
-    `;
-  }
+        : ''
+    }
+  `;
 }
 
 export function getTotalInboxUnread() {
@@ -235,7 +258,7 @@ export function getTotalSidebarMessages() {
 export function renderNavMenus() {
   const desktopNavList = byId('desktopNavList');
   const mobileNavList = byId('mobileNavList');
-  const sidebarAccount = byId('sidebarAccountSummary');
+  const topbarAccountSummary = byId('userAccountMenuSummary');
   const mobileAccount = byId('mobileDrawerAccountBox');
   const loggedIn = Boolean(state.authType);
 
@@ -264,7 +287,7 @@ export function renderNavMenus() {
         })
         .join('');
     }
-    renderSidebarAccountCard(sidebarAccount);
+    renderAccountMenuSummary(topbarAccountSummary);
     renderSidebarAccountCard(mobileAccount);
     lastNavSignature = `home:${state.currentRoute}:${Boolean(state.authType)}`;
     if (desktopNavList) refreshIcons(desktopNavList);
@@ -299,7 +322,7 @@ export function renderNavMenus() {
         pill.remove();
       }
     }
-    renderSidebarAccountCard(sidebarAccount);
+    renderAccountMenuSummary(topbarAccountSummary);
     renderSidebarAccountCard(mobileAccount);
     return;
   }
@@ -369,7 +392,7 @@ export function renderNavMenus() {
     mobileNavList.innerHTML = buildNavHtml(true);
     refreshIcons(mobileNavList);
   }
-  renderSidebarAccountCard(sidebarAccount);
+  renderAccountMenuSummary(topbarAccountSummary);
   renderSidebarAccountCard(mobileAccount);
 }
 
@@ -389,8 +412,10 @@ export function updateAuthChrome() {
   const dashboardWorkspace = byId('dashboardWorkspace');
   const publicNavLinks = byId('publicNavLinks');
   const btnOpenDashboard = byId('btnOpenDashboard');
-  const btnLogoutAuth = byId('btnLogoutAuth');
+  const userAccountDropdownWrap = byId('userAccountDropdownWrap');
   const btnProfileModal = byId('btnProfileModal');
+  const btnAccountApiAccess = byId('btnAccountApiAccess');
+  const headerPillDivider = byId('headerPillDivider');
   const btnNewSession = byId('btnNewSession');
   const btnNewSessionLabel = byId('btnNewSessionLabel');
   const defaultPasswordBanner = byId('defaultPasswordBanner');
@@ -459,14 +484,12 @@ export function updateAuthChrome() {
       publicNavLinks.classList.add('hidden', 'md:flex');
     }
     if (btnOpenDashboard) btnOpenDashboard.classList.add('hidden');
-    if (btnLogoutAuth) {
-      btnLogoutAuth.classList.add('hidden');
-      btnLogoutAuth.classList.remove('sm:inline-flex');
+    if (userAccountDropdownWrap) userAccountDropdownWrap.classList.add('hidden');
+    if (headerPillDivider) {
+      headerPillDivider.classList.add('hidden');
+      headerPillDivider.classList.remove('sm:block');
     }
-    if (btnProfileModal) {
-      btnProfileModal.classList.add('hidden');
-      btnProfileModal.classList.remove('sm:inline-flex');
-    }
+    toggleUserAccountMenu(false);
     if (btnNewSession) btnNewSession.classList.add('hidden');
     if (defaultPasswordBanner) defaultPasswordBanner.classList.add('hidden');
     if (socketStatusBadge) {
@@ -551,14 +574,14 @@ export function updateAuthChrome() {
     publicNavLinks.classList.remove('md:flex');
   }
   if (btnOpenDashboard) btnOpenDashboard.classList.toggle('hidden', !onHomePage);
-  if (btnLogoutAuth) {
-    btnLogoutAuth.classList.remove('hidden');
-    btnLogoutAuth.classList.add('hidden', 'sm:inline-flex');
+  if (userAccountDropdownWrap) userAccountDropdownWrap.classList.remove('hidden');
+  if (headerPillDivider) {
+    headerPillDivider.classList.remove('hidden');
+    headerPillDivider.classList.add('hidden', 'sm:block');
   }
-  if (btnProfileModal) {
-    btnProfileModal.classList.remove('hidden');
-    btnProfileModal.classList.add('hidden', 'sm:inline-flex');
-  }
+  const isUserSession = state.authType === 'user' && Boolean(state.currentUser);
+  if (btnProfileModal) btnProfileModal.classList.toggle('hidden', !isUserSession);
+  if (btnAccountApiAccess) btnAccountApiAccess.classList.toggle('hidden', isUserSession);
   if (socketStatusBadge) {
     socketStatusBadge.classList.remove('hidden');
     socketStatusBadge.classList.add('hidden', 'sm:inline-flex');
@@ -579,9 +602,8 @@ export function updateAuthChrome() {
 
   const authAvatarInitial = byId('authAvatarInitial');
   if (state.authType === 'user' && state.currentUser) {
-    const roleTag = state.currentUser.role === 'admin' ? 'Admin' : 'Pengguna';
     if (authAvatarInitial) authAvatarInitial.textContent = getInitials(state.currentUser.full_name || state.currentUser.username);
-    if (authRoleLabel) authRoleLabel.textContent = `${state.currentUser.username} (${roleTag})`;
+    if (authRoleLabel) authRoleLabel.textContent = state.currentUser.full_name || state.currentUser.username;
     if (homeSignedInBanner) {
       homeSignedInBanner.textContent = `Anda masuk sebagai ${state.currentUser.full_name} (@${state.currentUser.username}).`;
     }
@@ -752,8 +774,10 @@ export function bindDashboardQuickSearch() {
   const quickEl = byId('dashboardQuickSearchInput');
   if (!quickEl || quickEl.dataset.bound === '1') return;
   quickEl.dataset.bound = '1';
+  window.addEventListener('gw:subtab-changed', syncQuickSearchFromActiveView);
   quickEl.addEventListener('input', () => {
-    const targetInput = byId(resolveActiveSearchInputId());
+    const targetId = resolveActiveSearchInputId();
+    const targetInput = targetId ? byId(targetId) : null;
     if (!targetInput) return;
     targetInput.value = quickEl.value;
     targetInput.dispatchEvent(new Event('input', { bubbles: true }));

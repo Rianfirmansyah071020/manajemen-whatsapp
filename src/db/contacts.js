@@ -80,6 +80,17 @@ function getContactTagById(id) {
 }
 
 
+function getContactTagsByIds(sessionId, ids = []) {
+  const db = getDb();
+  const cleanIds = Array.from(new Set((Array.isArray(ids) ? ids : []).map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)));
+  if (!sessionId || cleanIds.length === 0) return [];
+  const ph = cleanIds.map(() => '?').join(', ');
+  return db
+    .prepare(`SELECT * FROM session_contact_tags WHERE session_id = ? AND id IN (${ph})`)
+    .all(sessionId, ...cleanIds);
+}
+
+
 function listContactTags(sessionId) {
   const db = getDb();
   return db
@@ -353,7 +364,9 @@ function listSessionContacts(sessionId, { q, tagId, optedOut, page = 1, limit = 
     const cleanQ = String(q).trim();
     const ftsExpr = isFts5Available() ? buildFts5MatchExpr(cleanQ) : null;
     if (ftsExpr) {
-      clauses.push('c.id IN (SELECT rowid FROM session_contacts_fts WHERE session_contacts_fts MATCH @qFts)');
+      clauses.push(
+        'c.id IN (SELECT f.rowid FROM session_contacts_fts f JOIN session_contacts sc ON sc.id = f.rowid WHERE sc.session_id = @session_id AND session_contacts_fts MATCH @qFts)'
+      );
       params.qFts = ftsExpr;
     } else {
       clauses.push(
@@ -682,7 +695,9 @@ function buildContactsExportFilter(sessionId, { q, tagId, optedOut } = {}) {
     const cleanQ = String(q).trim();
     const ftsExpr = isFts5Available() ? buildFts5MatchExpr(cleanQ) : null;
     if (ftsExpr) {
-      clauses.push('c.id IN (SELECT rowid FROM session_contacts_fts WHERE session_contacts_fts MATCH @qFts)');
+      clauses.push(
+        'c.id IN (SELECT f.rowid FROM session_contacts_fts f JOIN session_contacts sc ON sc.id = f.rowid WHERE sc.session_id = @session_id AND session_contacts_fts MATCH @qFts)'
+      );
       params.qFts = ftsExpr;
     } else {
       clauses.push(
@@ -739,17 +754,7 @@ function prepareContactsCsvExport(sessionId, { q, tagId, optedOut, maxRows = 500
 
   const iterator = db
     .prepare(
-      `SELECT DISTINCT c.id, c.phone_number, c.name, c.is_opted_out, c.notes, c.custom_fields_json,
-              (
-                SELECT GROUP_CONCAT(name, ' | ')
-                FROM (
-                  SELECT t.name
-                  FROM session_contact_tag_map m
-                  JOIN session_contact_tags t ON t.id = m.tag_id
-                  WHERE m.contact_id = c.id
-                  ORDER BY t.name ASC
-                )
-              ) AS tag_names
+      `SELECT DISTINCT c.id, c.phone_number, c.name, c.is_opted_out, c.notes, c.custom_fields_json
        FROM session_contacts c ${filter.joinSql}
        ${filter.whereSql}
        ORDER BY c.id DESC LIMIT @maxRows`
@@ -1064,6 +1069,7 @@ module.exports = {
   getTagsMapForContactIds,
   createContactTag,
   getContactTagById,
+  getContactTagsByIds,
   listContactTags,
   deleteContactTag,
   updateContactTag,

@@ -54,9 +54,14 @@ class WebhookService {
   _isCircuitOpen(key) {
     const st = this.circuitState.get(key);
     if (!st) return false;
-    if (st.openUntil && st.openUntil > Date.now()) return true;
-    if (st.openUntil && st.openUntil <= Date.now()) {
-      // Allow half-open single probe after cooldown expires.
+    const now = Date.now();
+    if (st.openUntil && st.openUntil > now) return true;
+    if (st.openUntil && st.openUntil <= now) {
+      if (st.halfOpenProbeUntil && st.halfOpenProbeUntil > now) {
+        return true;
+      }
+      // Allow a single half-open probe after cooldown expires; siblings remain blocked until probe completes.
+      st.halfOpenProbeUntil = now + 15000;
       st.openUntil = 0;
       st.consecutiveFailures = Math.max(0, Number(process.env.WEBHOOK_CB_THRESHOLD || 5) - 1);
     }
@@ -77,6 +82,7 @@ class WebhookService {
     this.circuitState.set(key, {
       consecutiveFailures: nextFailures,
       openUntil,
+      halfOpenProbeUntil: 0,
       lastFailureAt: Date.now(),
     });
     if (openUntil > 0 && prev.openUntil === 0) {
@@ -664,12 +670,17 @@ class WebhookService {
           });
     const rawRetries = Number(options.retries ?? options.maxRetries ?? process.env.WEBHOOK_RETRIES ?? 2);
     const maxRetries = Number.isFinite(rawRetries) ? Math.max(0, Math.min(5, Math.floor(rawRetries))) : 2;
-    const maxAttempts = Math.max(maxRetries + 1, Math.min(8, Number(options.maxAttempts || 4)));
+    const syncCap = maxRetries + 1;
+    const maxAttempts =
+      options.maxAttempts !== undefined
+        ? Math.max(syncCap, Math.min(12, Number(options.maxAttempts)))
+        : Math.max(syncCap + 2, 5);
 
     const circuitKey = this._getCircuitKey(session.session_id, initialUrl);
     if (!options.bypassCircuitBreaker && this._isCircuitOpen(circuitKey)) {
       this.metrics.circuitBlockedTotal += 1;
-      this._recordWebhookLog({
+      if (!options.existingLogId) {
+        this._recordWebhookLog({
         session_id: session.session_id,
         endpoint_id: options.endpointId || null,
         delivery_id: options.deliveryId || crypto.randomUUID(),
@@ -686,6 +697,7 @@ class WebhookService {
         payload_json: storedPayloadJson,
         full_payload_json: rawBody,
       });
+      }
       return { delivered: false, success: false, skipped: true, reason: 'circuit_open' };
     }
     const maxConcurrent = Math.max(5, Number(process.env.WEBHOOK_MAX_CONCURRENT || 25));
@@ -960,8 +972,9 @@ class WebhookService {
           existingLogId: row.id,
           deliveryId: row.delivery_id || crypto.randomUUID(),
           startingAttempt: Number(row.attempt || 0),
-          maxAttempts: Number(row.max_attempts || 4),
+          maxAttempts: Number(row.max_attempts || 5),
           enableDurableRetry: false,
+          bypassCircuitBreaker: true,
         });
         processed += 1;
         const nextAttempt = Number(row.attempt || 0) + 1;

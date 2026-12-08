@@ -81,6 +81,20 @@ export function switchOtomasiSubtab(tab) {
     panel.classList.toggle('hidden', !show);
     if (show && wasHidden) animatePanelEntrance(panel);
   });
+  if (state.activeView === 'otomasi') {
+    if (valid === 'templates') {
+      loadTemplates(state.templatesPagination.page || 1);
+    } else if (valid === 'autoreply') {
+      loadAutoReplies(state.autoRepliesPagination.page || 1);
+      loadSmartSynonyms();
+    } else if (valid === 'tokens') {
+      loadMessageTokens(state.tokensPagination.page || 1);
+      loadMessageTokenOptions();
+    } else if (valid === 'flows') {
+      loadFlows();
+    }
+  }
+  window.dispatchEvent(new CustomEvent('gw:subtab-changed'));
 }
 
 export async function requestBackendVariations(targetBox, { body, variants, variables, session_id }) {
@@ -1452,19 +1466,44 @@ function resetTemplateFormFields() {
             type === 'http_lookup'
               ? `
             <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-              <div class="sm:col-span-3">
+              <div class="sm:col-span-2">
                 <select data-step-http="method" data-step-idx="${idx}" aria-label="Metode HTTP" class="app-input text-xs">
                   <option value="GET" ${(s.http?.method || 'GET').toUpperCase() === 'GET' ? 'selected' : ''}>GET</option>
                   <option value="POST" ${(s.http?.method || 'GET').toUpperCase() === 'POST' ? 'selected' : ''}>POST</option>
                 </select>
               </div>
-              <div class="sm:col-span-6">
+              <div class="sm:col-span-5">
                 <input type="text" data-step-http="urlTemplate" data-step-idx="${idx}" value="${escapeHtml(s.http?.urlTemplate || '')}" aria-label="URL Template API" placeholder="https://simrs.internal.local/api?rm={{rm}}" class="app-input font-mono text-xs" />
               </div>
               <div class="sm:col-span-3">
                 <input type="text" data-step-http="resultVar" data-step-idx="${idx}" value="${escapeHtml(s.http?.resultVar || 'api')}" aria-label="Nama variabel hasil" placeholder="resultVar" class="app-input font-mono text-xs" />
               </div>
+              <div class="sm:col-span-2">
+                <input type="number" min="1000" max="20000" step="500" data-step-http="timeoutMs" data-step-idx="${idx}" value="${Number(s.http?.timeoutMs || 5000)}" aria-label="Timeout HTTP (ms)" placeholder="5000" class="app-input font-mono text-xs" />
+              </div>
             </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <span class="block text-[11px] app-text-muted mb-0.5">Headers JSON (opsional)</span>
+                <textarea rows="2" data-step-http-json="headers" data-step-idx="${idx}" aria-label="HTTP Headers JSON" placeholder='{"Authorization":"Bearer {{token}}"}' class="app-textarea font-mono text-xs">${escapeHtml(s.http?.headers ? JSON.stringify(s.http.headers) : '')}</textarea>
+              </div>
+              ${
+                (s.http?.method || 'GET').toUpperCase() === 'POST'
+                  ? `<div>
+                       <span class="block text-[11px] app-text-muted mb-0.5">Body Template POST (JSON/teks)</span>
+                       <textarea rows="2" data-step-http="bodyTemplate" data-step-idx="${idx}" aria-label="Body Template POST" placeholder='{"rm":"{{rm}}"}' class="app-textarea font-mono text-xs">${escapeHtml(s.http?.bodyTemplate || '')}</textarea>
+                     </div>`
+                  : `<div>
+                       <span class="block text-[11px] app-text-muted mb-0.5">Pesan Fallback Jika API Gagal (errorPrompt)</span>
+                       <input type="text" data-step-field="errorPrompt" data-step-idx="${idx}" value="${escapeHtml(s.errorPrompt || '')}" aria-label="Pesan fallback jika HTTP gagal" placeholder="Maaf layanan sedang sibuk." class="app-input text-xs" />
+                     </div>`
+              }
+            </div>
+            ${
+              (s.http?.method || 'GET').toUpperCase() === 'POST'
+                ? `<input type="text" data-step-field="errorPrompt" data-step-idx="${idx}" value="${escapeHtml(s.errorPrompt || '')}" aria-label="Pesan fallback jika HTTP gagal" placeholder="Pesan fallback jika HTTP POST gagal (errorPrompt)" class="app-input text-xs" />`
+                : ''
+            }
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div>
                 <span class="block text-[11px] app-text-muted mb-0.5">Jika Sukses Ke:</span>
@@ -1509,7 +1548,7 @@ function resetTemplateFormFields() {
                 .map(
                   (br, bIdx) => `
                 <div class="flex items-center gap-1.5">
-                  <input type="text" data-branch-match="${idx}" data-branch-idx="${bIdx}" value="${escapeHtml(br.match ?? '')}" aria-label="Input pemicu cabang" placeholder="1 / ya" class="app-input font-mono text-xs w-20" />
+                  <input type="text" data-branch-match="${idx}" data-branch-idx="${bIdx}" value="${escapeHtml(br.match ?? '')}" aria-label="Input pemicu cabang (angka, kata, atau regex:...)" placeholder="1 / ya / regex:^poli" class="app-input font-mono text-xs w-32" />
                   ${buildNextSelect(String(br.next || ''), 'data-branch-next', idx, bIdx)}
                   <button type="button" data-del-branch="${idx}" data-branch-idx="${bIdx}" class="app-btn app-btn-xs app-btn-danger shrink-0">x</button>
                 </div>`
@@ -1650,8 +1689,35 @@ function resetTemplateFormFields() {
       const key = target.dataset.stepHttp;
       if (!steps[idx]) return;
       steps[idx].http = steps[idx].http || { method: 'GET', urlTemplate: '', resultVar: 'simrs' };
-      steps[idx].http[key] = target.value;
-      writeFlowStepsToJsonAndRender(steps, { renderVisual: false });
+      if (key === 'timeoutMs') {
+        const n = Number(target.value);
+        steps[idx].http.timeoutMs = Number.isFinite(n) && n > 0 ? Math.min(20000, Math.max(1000, Math.floor(n))) : 5000;
+      } else {
+        steps[idx].http[key] = target.value;
+      }
+      writeFlowStepsToJsonAndRender(steps, { renderVisual: key === 'method' });
+      return;
+    }
+    if (target.dataset.stepHttpJson) {
+      const idx = Number(target.dataset.stepIdx);
+      const key = target.dataset.stepHttpJson;
+      if (!steps[idx]) return;
+      const raw = String(target.value || '').trim();
+      steps[idx].http = steps[idx].http || { method: 'GET', urlTemplate: '', resultVar: 'simrs' };
+      if (!raw) {
+        delete steps[idx].http[key];
+        writeFlowStepsToJsonAndRender(steps, { renderVisual: false });
+      } else {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            steps[idx].http[key] = parsed;
+            writeFlowStepsToJsonAndRender(steps, { renderVisual: false });
+          }
+        } catch {
+          // Wait until valid JSON before syncing headers into JSON steps.
+        }
+      }
       return;
     }
     if (target.dataset.branchMatch !== undefined) {

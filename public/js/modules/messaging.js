@@ -2168,7 +2168,7 @@ export function bindMessagingEvents() {
           method: 'POST',
           body: JSON.stringify({}),
         });
-        showToast('Jadwal berhasil diduplikasi ke +1 hari', 'success');
+        showToast('Jadwal berhasil diduplikasi ke +1 jam', 'success');
         await loadSchedules(1);
       } catch (err) {
         showToast(err.message, 'error');
@@ -2234,7 +2234,9 @@ export function bindMessagingEvents() {
   byId('btnExportCampaignRunsCsv')?.addEventListener('click', () => {
     const cid = state.campaignRunsState?.campaignId;
     if (!cid) return;
-    downloadAuthorizedFile(`/api/campaigns/${encodeURIComponent(cid)}/runs/export`, `campaign-${cid}-runs.csv`);
+    const status = byId('campaignRunsStatusFilter')?.value || '';
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    downloadAuthorizedFile(`/api/campaigns/${encodeURIComponent(cid)}/runs/export${qs}`, `campaign-${cid}-runs.csv`);
   });
 
   const sendTabs = document.querySelectorAll('[data-send-tab]');
@@ -2248,6 +2250,7 @@ export function bindMessagingEvents() {
         p.classList.toggle('hidden', !show);
         if (show && wasHidden) animatePanelEntrance(p);
       });
+      window.dispatchEvent(new CustomEvent('gw:subtab-changed'));
     });
   });
 

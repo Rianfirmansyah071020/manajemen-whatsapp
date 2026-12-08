@@ -442,6 +442,8 @@ class SchedulerService {
         poll: campaignSendOpts.poll,
         contact: campaignSendOpts.contact,
         event: campaignSendOpts.event,
+        template: campaignSendOpts.template,
+        interactive: campaignSendOpts.interactive,
       });
 
       const priorDispatched = campaign.dispatched_count || 0;
@@ -645,7 +647,7 @@ class SchedulerService {
         delivery_state: initialDeliveryState,
         next_run_at: allFailedOnce ? campaign.next_run_at : nextRun,
         recurrence_anchor_at: allFailedOnce ? anchorAt : nextRun,
-        active_batch_id: allFailedOnce ? null : batchId,
+        active_batch_id: allFailedOnce || nextRun ? null : batchId,
         last_run_at: nowSqliteUtc(),
         first_due_at: null,
         total_targets: allTargets.length,
@@ -792,6 +794,8 @@ class SchedulerService {
             poll: schedSendOpts.poll,
             contact: schedSendOpts.contact,
             event: schedSendOpts.event,
+            template: schedSendOpts.template,
+            interactive: schedSendOpts.interactive,
           });
           const dailyLimit = db.getSessionEffectiveDailyLimit(session);
           const schedLogEntry = {
@@ -954,9 +958,10 @@ class SchedulerService {
 
     if (!this.lastDiskCheckAt || now - this.lastDiskCheckAt >= 15 * 60 * 1000) {
       this.lastDiskCheckAt = now;
-      (async () => {
+      if (!this._autoPrunePromises) this._autoPrunePromises = new Set();
+      const diskTask = (async () => {
         try {
-          if (maxMediaDiskMb > 0) {
+          if (maxMediaDiskMb > 0 && !this.shuttingDown && db.isDbOpen()) {
             const protectedRefs = db.getProtectedLocalMediaRefs();
             const quotaRes = mediaStore.enforceMediaDiskLimit(maxMediaDiskMb, protectedRefs);
             if (quotaRes.removed > 0) {
@@ -966,8 +971,9 @@ class SchedulerService {
               );
             }
           }
-          if (alertDiskMb > 0 && typeof mediaStore.getGatewayDiskMetricsAsync === 'function') {
+          if (alertDiskMb > 0 && !this.shuttingDown && db.isDbOpen() && typeof mediaStore.getGatewayDiskMetricsAsync === 'function') {
             const disk = await mediaStore.getGatewayDiskMetricsAsync();
+            if (this.shuttingDown || !db.isDbOpen()) return;
             const dbMeta = db.getDbStatsMeta();
             const totalMb = Number((((disk.totalNonDbBytes || 0) + (dbMeta.sizeBytes || 0)) / (1024 * 1024)).toFixed(2));
             if (totalMb >= alertDiskMb) {
@@ -982,13 +988,17 @@ class SchedulerService {
         } catch {
           // Ignore background disk maintenance error
         }
-      })();
+      })().finally(() => {
+        this._autoPrunePromises?.delete(diskTask);
+      });
+      this._autoPrunePromises.add(diskTask);
     }
 
     if (!this.lastCachePruneAt || now - this.lastCachePruneAt >= 24 * 60 * 60 * 1000) {
       this.lastCachePruneAt = now;
       if (chromiumCachePrune && typeof mediaStore.pruneChromiumAndGeoCachesAsync === 'function') {
-        mediaStore
+        if (!this._autoPrunePromises) this._autoPrunePromises = new Set();
+        const cacheTask = mediaStore
           .pruneChromiumAndGeoCachesAsync({
             activeSessionIds: new Set(SessionManager.clients.keys()),
             pruneChromiumCaches: true,
@@ -1001,7 +1011,11 @@ class SchedulerService {
               );
             }
           })
-          .catch(() => {});
+          .catch(() => {})
+          .finally(() => {
+            this._autoPrunePromises?.delete(cacheTask);
+          });
+        this._autoPrunePromises.add(cacheTask);
       }
     }
 
@@ -1048,6 +1062,12 @@ class SchedulerService {
       const deadline = Date.now() + Math.max(200, Number(timeoutMs) || 5000);
       while (this.running && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (this._autoPrunePromises && this._autoPrunePromises.size > 0) {
+        await Promise.race([
+          Promise.allSettled(Array.from(this._autoPrunePromises)),
+          new Promise((resolve) => setTimeout(resolve, Math.max(200, deadline - Date.now()))),
+        ]);
       }
     } finally {
       this.shuttingDown = false;

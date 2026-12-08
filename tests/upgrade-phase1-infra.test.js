@@ -77,10 +77,12 @@ test('Upgrade Phase 1 Infra: migrations, materialized conversations/SLA, @lid hi
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
   try {
-    // Verify schema_migrations recorded 001..005 cleanly
+    // Verify schema_migrations recorded 001..006 cleanly and idx_campaigns_session_due exists
     const migrations = db.listSchemaMigrations();
     const versions = migrations.map((m) => m.version);
-    assert.deepEqual(versions, ['001', '002', '003', '004', '005']);
+    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006']);
+    const campIdx = db.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_campaigns_session_due'").get();
+    assert.ok(campIdx, 'idx_campaigns_session_due must exist after migrations');
 
     const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',

@@ -1,4 +1,4 @@
-import { showToast } from './ui.js';
+import { byId, closeModal, openModal, showToast } from './ui.js';
 
 function readUint16LE(view, offset) {
   return view.getUint16(offset, true);
@@ -415,16 +415,13 @@ export function openColumnMapperModal(parsedTable, { mode = 'contacts' } = {}) {
     .join('');
 
   return new Promise((resolve) => {
-    const overlay = document.createElement('div');
-    overlay.className =
-      'fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop';
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
-    overlay.innerHTML = `
+    const modal = byId('columnMapperModal');
+    if (!modal) return resolve(null);
+    modal.innerHTML = `
       <div class="app-modal-panel app-surface-elevated rounded-[20px] max-w-2xl w-full p-5 space-y-4 my-auto text-xs">
         <div class="flex items-start justify-between gap-2">
           <div>
-            <h3 class="text-base font-bold app-text-primary">Petakan Kolom File (${escapeHtml(parsedTable.fileName || 'Spreadsheet')})</h3>
+            <h3 id="colMapperHeading" class="text-base font-bold app-text-primary">Petakan Kolom File (${escapeHtml(parsedTable.fileName || 'Spreadsheet')})</h3>
             <p class="text-xs app-text-muted">${parsedTable.sheetName ? `Sheet: ${escapeHtml(parsedTable.sheetName)} | ` : ''}${Number(parsedTable.records?.length || 0)} baris data terdeteksi.</p>
           </div>
           <button type="button" data-map-cancel="1" aria-label="Tutup pemetaan kolom" class="app-btn app-btn-ghost p-2">Tutup</button>
@@ -465,29 +462,51 @@ export function openColumnMapperModal(parsedTable, { mode = 'contacts' } = {}) {
       </div>
     `;
 
-    const cleanup = (result) => {
-      overlay.remove();
+    let closed = false;
+    let classObserver = null;
+    const finish = (result, shouldCloseModal = true) => {
+      if (closed) return;
+      closed = true;
+      modal.removeEventListener('click', onModalClick);
+      if (classObserver) {
+        classObserver.disconnect();
+        classObserver = null;
+      }
+      if (shouldCloseModal) {
+        closeModal('columnMapperModal');
+      }
       resolve(result);
     };
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay || e.target.closest('[data-map-cancel]')) {
-        cleanup(null);
+    const onModalClick = (e) => {
+      if (e.target.closest('[data-map-cancel]')) {
+        finish(null);
         return;
       }
       if (e.target.closest('[data-map-confirm]')) {
-        const phoneCol = overlay.querySelector('#colMapPhone')?.value || '';
+        const phoneCol = modal.querySelector('#colMapPhone')?.value || '';
         if (!phoneCol) {
           showToast('Pilih kolom nomor WhatsApp terlebih dahulu', 'warn');
           return;
         }
-        cleanup({
+        finish({
           phoneCol,
-          nameCol: overlay.querySelector('#colMapName')?.value || '',
-          notesCol: overlay.querySelector('#colMapNotes')?.value || '',
-          msgCol: overlay.querySelector('#colMapMsg')?.value || '',
+          nameCol: modal.querySelector('#colMapName')?.value || '',
+          notesCol: modal.querySelector('#colMapNotes')?.value || '',
+          msgCol: modal.querySelector('#colMapMsg')?.value || '',
         });
       }
-    });
-    document.body.appendChild(overlay);
+    };
+    modal.addEventListener('click', onModalClick);
+    openModal('columnMapperModal');
+    if (typeof MutationObserver === 'function') {
+      classObserver = new MutationObserver(() => {
+        if (modal.classList.contains('hidden') || modal.classList.contains('is-closing')) {
+          finish(null, false);
+        }
+      });
+      classObserver.observe(modal, { attributes: true, attributeFilter: ['class'] });
+    }
+    window.LiveSelect?.refresh?.();
+    modal.querySelector('#colMapPhone')?.focus({ preventScroll: true });
   });
 }

@@ -1127,6 +1127,38 @@ function queryScheduledCampaignRuns(campaignId, { page = 1, limit = 50, status =
 }
 
 
+function prepareCampaignRunsCsvExport(campaignId, { status = '', maxRows = 50000 } = {}) {
+  const db = getDb();
+  const safeMax = Math.min(Math.max(Math.floor(Number(maxRows) || 50000), 1), 200000);
+  const clauses = ['r.campaign_id = @campaign_id'];
+  const params = { campaign_id: Number(campaignId), maxRows: safeMax };
+  if (status && String(status).trim()) {
+    clauses.push('COALESCE(ml.status, r.status) = @status');
+    params.status = String(status).trim();
+  }
+  const whereSql = `WHERE ${clauses.join(' AND ')}`;
+  const total = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM scheduled_campaign_runs r
+       LEFT JOIN message_logs ml ON ml.id = r.log_id
+       ${whereSql}`
+    )
+    .get(params).cnt;
+  const iterator = db
+    .prepare(
+      `SELECT r.*, ml.status AS delivery_status, ml.error_message AS delivery_error
+       FROM scheduled_campaign_runs r
+       LEFT JOIN message_logs ml ON ml.id = r.log_id
+       ${whereSql}
+       ORDER BY r.id DESC
+       LIMIT @maxRows`
+    )
+    .iterate(params);
+  return { total, maxRows: safeMax, iterator };
+}
+
+
 function deleteScheduledCampaign(id) {
   const db = getDb();
   return db.prepare('DELETE FROM scheduled_campaigns WHERE id = ?').run(Number(id)).changes > 0;
@@ -1145,7 +1177,8 @@ function hydrateSmartSynonym(row) {
 
 
 function bumpCustomSynonymsVersion() {
-  global.__waCustomSynonymsVersion = (global.__waCustomSynonymsVersion || 0) + 1;
+  core.invalidateRuntimeCaches('synonyms');
+  core.publishRuntimeCacheInvalidation('synonyms');
 }
 
 
@@ -1530,6 +1563,7 @@ module.exports = {
   recordScheduledCampaignRunsBulk,
   listScheduledCampaignRuns,
   queryScheduledCampaignRuns,
+  prepareCampaignRunsCsvExport,
   deleteScheduledCampaign,
   listSmartSynonyms,
   getSmartSynonymById,

@@ -59,7 +59,7 @@ export function initPaginationBar(hostEl, { idPrefix = 'pg', defaultLimit = 25, 
         <button type="button" id="${escapeHtml(idPrefix)}NextBtn" data-pg-next class="app-btn app-btn-xs app-btn-secondary"><span>Berikutnya</span><i data-lucide="chevron-right" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></button>
       </div>
     `;
-    refreshIcons();
+    refreshIcons(hostEl);
     hostEl.dataset.pgBound = '1';
     hostEl._pgHandlers = { onPageChange, onLimitChange };
 
@@ -289,6 +289,9 @@ export function closeFloatingMenus() {
     .forEach((btn) => btn.setAttribute('aria-expanded', 'false'));
   byId('singleTargetSuggestions')?.classList.add('hidden');
   byId('singleTargetInput')?.setAttribute('aria-expanded', 'false');
+  byId('userAccountMenuPanel')?.classList.add('hidden');
+  byId('btnUserAccountMenu')?.setAttribute('aria-expanded', 'false');
+  byId('userAccountChevron')?.classList.remove('rotate-180');
 }
 
 export function openModal(modalId) {
@@ -585,7 +588,7 @@ export function renderMediaPreviewBox(previewBoxEl, items, onRemoveAt, onClearAl
     <div>${itemsHtml}</div>
   `;
   if (wasHidden) animatePanelEntrance(previewBoxEl);
-  refreshIcons();
+  refreshIcons(previewBoxEl);
 
   previewBoxEl.querySelectorAll('[data-remove-media-idx]').forEach((btn) => {
     btn.addEventListener('click', () => {

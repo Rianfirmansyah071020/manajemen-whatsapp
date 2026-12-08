@@ -26,6 +26,7 @@ function formatStamp(d = new Date()) {
 class BackupService {
   constructor() {
     this.lastAutoBackupAttemptAt = 0;
+    this.restoringPromise = null;
   }
 
   resolveBackupDir() {
@@ -43,7 +44,9 @@ class BackupService {
   _ensureSafeChildPath(backupDir, candidatePath) {
     const root = path.resolve(backupDir);
     const resolved = path.resolve(candidatePath);
-    if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+    const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+    const norm = process.platform === 'win32' ? (s) => s.toLowerCase() : (s) => s;
+    if (norm(resolved) !== norm(root) && !norm(resolved).startsWith(norm(prefix))) {
       throw new Error('Lokasi file backup tidak valid (traversal ditolak)');
     }
     return resolved;
@@ -160,6 +163,23 @@ class BackupService {
   }
 
   async restoreFromBackup({ backupId = null, filename = null, actor = 'system' } = {}) {
+    if (this.restoringPromise) {
+      const busyErr = new Error('Proses restore backup lain sedang berlangsung. Tunggu hingga selesai.');
+      busyErr.statusCode = 409;
+      throw busyErr;
+    }
+    const run = this._executeRestoreFromBackup({ backupId, filename, actor });
+    this.restoringPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (this.restoringPromise === run) {
+        this.restoringPromise = null;
+      }
+    }
+  }
+
+  async _executeRestoreFromBackup({ backupId = null, filename = null, actor = 'system' } = {}) {
     const backupDir = this.resolveBackupDir();
     let targetPath = '';
 
@@ -214,6 +234,9 @@ class BackupService {
       }
       await fs.promises.copyFile(candidateTmp, activeDbPath);
       db.initDb(activeDbPath);
+      if (typeof db.invalidateRuntimeCaches === 'function') {
+        db.invalidateRuntimeCaches('all');
+      }
 
       return {
         restoredFrom: path.basename(safeTargetPath),

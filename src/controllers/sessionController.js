@@ -7,6 +7,11 @@ const mediaStore = require('../utils/mediaStore');
 const { isAdminOrMaster, redactSessionForAuth, timingSafeEqualStr } = require('../middlewares/authMiddleware');
 const { syncUserSocketRooms } = require('./userController');
 const { sendServerError } = require('../utils/errorSanitizer');
+const {
+  normalizeDriverType,
+  validateDriverConfig,
+  redactDriverConfig,
+} = require('../services/drivers/WaTransportAdapter');
 
 function generateSessionApiKey() {
   return `wa_sk_${crypto.randomBytes(24).toString('hex')}`;
@@ -188,6 +193,9 @@ async function createSession(req, res) {
       warmup_initial_limit = 20,
       warmup_daily_increment = 20,
       warmup_max_limit = 500,
+      driver_type = 'wwebjs',
+      driver_config = null,
+      idle_hibernate_minutes = 0,
       api_key,
       autoStart = true,
       assigned_user_ids,
@@ -235,6 +243,28 @@ async function createSession(req, res) {
       return res.status(400).json({
         success: false,
         error: 'daily_limit harus berupa angka >= 0',
+      });
+    }
+
+    const cleanDriverType = normalizeDriverType(driver_type);
+    if (!cleanDriverType) {
+      return res.status(400).json({
+        success: false,
+        error: 'driver_type harus wwebjs atau cloud_api',
+      });
+    }
+    const driverCfgCheck = validateDriverConfig(cleanDriverType, driver_config || {});
+    if (!driverCfgCheck.ok) {
+      return res.status(400).json({
+        success: false,
+        error: driverCfgCheck.error,
+      });
+    }
+    const parsedIdleHibernate = Number(idle_hibernate_minutes ?? 0);
+    if (!Number.isFinite(parsedIdleHibernate) || parsedIdleHibernate < 0 || parsedIdleHibernate > 10080) {
+      return res.status(400).json({
+        success: false,
+        error: 'idle_hibernate_minutes harus berupa angka 0 hingga 10080 menit',
       });
     }
 
@@ -325,6 +355,9 @@ async function createSession(req, res) {
           warmup_initial_limit,
           warmup_daily_increment,
           warmup_max_limit,
+          driver_type: cleanDriverType,
+          driver_config: driverCfgCheck.config,
+          idle_hibernate_minutes: Math.floor(parsedIdleHibernate),
           api_key: finalApiKey,
           status: autoStartEnabled ? 'connecting' : 'disconnected',
           created_by_user_id: req.auth.userId || null,
@@ -452,6 +485,9 @@ async function updateSession(req, res) {
       warmup_initial_limit,
       warmup_daily_increment,
       warmup_max_limit,
+      driver_type,
+      driver_config,
+      idle_hibernate_minutes,
     } = req.body || {};
     if (webhook_url !== undefined && webhook_url !== null && String(webhook_url).trim() !== '') {
       const urlCheck = await WebhookService.validateResolvedUrl(String(webhook_url).trim());
@@ -560,6 +596,33 @@ async function updateSession(req, res) {
     if (warmup_max_limit !== undefined) {
       patch.warmup_max_limit = Math.max(0, Math.floor(Number(warmup_max_limit) || 0));
     }
+    const targetDriverType =
+      driver_type !== undefined ? normalizeDriverType(driver_type, { defaultType: '' }) : existing.driver_type || 'wwebjs';
+    if (driver_type !== undefined && !targetDriverType) {
+      return res.status(400).json({ success: false, error: 'driver_type harus wwebjs atau cloud_api' });
+    }
+    if (driver_type !== undefined) {
+      patch.driver_type = targetDriverType;
+    }
+    if (driver_config !== undefined || (driver_type !== undefined && targetDriverType !== existing.driver_type)) {
+      const cfgRes = validateDriverConfig(targetDriverType, driver_config, {
+        existingConfig: existing.driver_config || {},
+      });
+      if (!cfgRes.ok) {
+        return res.status(400).json({ success: false, error: cfgRes.error });
+      }
+      patch.driver_config = cfgRes.config;
+    }
+    if (idle_hibernate_minutes !== undefined) {
+      const parsedIdle = Number(idle_hibernate_minutes);
+      if (!Number.isFinite(parsedIdle) || parsedIdle < 0 || parsedIdle > 10080) {
+        return res.status(400).json({
+          success: false,
+          error: 'idle_hibernate_minutes harus berupa angka 0 hingga 10080 menit',
+        });
+      }
+      patch.idle_hibernate_minutes = Math.floor(parsedIdle);
+    }
     if (regenerateApiKey === true) {
       patch.api_key = generateSessionApiKey();
     }
@@ -586,7 +649,8 @@ async function updateSession(req, res) {
     });
 
     if (SessionManager.io) {
-      const { api_key: _ak, webhook_secret: _ws, ...safeSocketView } = rawView;
+      const { api_key: _ak, webhook_secret: _ws, driver_config_enc: _enc, ...safeSocketView } = rawView;
+      safeSocketView.driver_config = redactDriverConfig(rawView.driver_config || {});
       safeSocketView.webhook_secret_configured = Boolean(rawView.webhook_secret || rawView.webhook_secret_configured);
       SessionManager.io.to('master').to(`session:${sessionId}`).emit('session:updated', safeSocketView);
     }
@@ -761,7 +825,11 @@ async function upsertSessionAccess(req, res) {
     }
 
     const userId = Number(req.body?.user_id);
-    const permission = req.body?.permission === 'owner' ? 'owner' : 'operator';
+    const permission = db.normalizeSessionPermission
+      ? db.normalizeSessionPermission(req.body?.permission, 'operator')
+      : req.body?.permission === 'owner'
+        ? 'owner'
+        : 'operator';
     const user = db.getUserById(userId);
     if (!user) {
       return res.status(404).json({ success: false, error: 'Pengguna tidak ditemukan' });
@@ -1037,7 +1105,8 @@ async function retrySessionWebhookLog(req, res) {
     }
     let parsedPayload = {};
     try {
-      const parsed = logRow.payload_json ? JSON.parse(logRow.payload_json) : {};
+      const rawJsonText = logRow.full_payload_json || logRow.payload_json;
+      const parsed = rawJsonText ? JSON.parse(rawJsonText) : {};
       parsedPayload = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
     } catch {}
     const result = await WebhookService.dispatch(
@@ -1089,7 +1158,12 @@ async function syncSessionHistory(req, res) {
     const rawChatLimit = req.body?.chatLimit ?? req.body?.maxChats;
     const chatLimit = rawChatLimit ? Number(rawChatLimit) : 15;
     const messagesPerChat = req.body?.messagesPerChat ? Number(req.body.messagesPerChat) : 20;
-    const result = await SessionManager.syncSessionHistory(sessionId, { chatLimit, messagesPerChat });
+    const downloadMedia = db.parseStrictBoolean(req.body?.downloadMedia, false) === true;
+    const result = await SessionManager.syncSessionHistory(sessionId, {
+      chatLimit,
+      messagesPerChat,
+      downloadMedia,
+    });
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'session.sync_history',
@@ -1214,6 +1288,96 @@ async function updateSessionWaProfile(req, res) {
   }
 }
 
+async function listSessionWebhookEndpoints(req, res) {
+  try {
+    const { sessionId } = req.params;
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const list = db.listWebhookEndpoints(sessionId).map((ep) => {
+      const { secret: _sec, ...safe } = ep;
+      return safe;
+    });
+    return res.json({ success: true, data: list });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function createSessionWebhookEndpoint(req, res) {
+  try {
+    const { sessionId } = req.params;
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const url = String(req.body?.url || '').trim();
+    const urlCheck = url ? await WebhookService.validateResolvedUrl(url) : { ok: false, reason: 'URL wajib diisi' };
+    if (!urlCheck.ok) {
+      return res.status(400).json({ success: false, error: `Webhook URL tidak valid: ${urlCheck.reason}` });
+    }
+    const created = db.createWebhookEndpoint({
+      session_id: sessionId,
+      name: req.body?.name || 'Endpoint Webhook',
+      url,
+      secret: req.body?.secret || null,
+      events: Array.isArray(req.body?.events) ? req.body.events : null,
+      is_active: db.parseStrictBoolean(req.body?.is_active, true) !== false,
+      max_retries: req.body?.max_retries ?? 3,
+      timeout_ms: req.body?.timeout_ms ?? 5000,
+    });
+    const { secret: _sec, ...safe } = created;
+    return res.status(201).json({ success: true, data: safe });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function updateSessionWebhookEndpoint(req, res) {
+  try {
+    const { sessionId, endpointId } = req.params;
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const patch = {};
+    if (req.body?.name !== undefined) patch.name = req.body.name;
+    if (req.body?.url !== undefined) {
+      const url = String(req.body.url || '').trim();
+      const urlCheck = await WebhookService.validateResolvedUrl(url);
+      if (!urlCheck.ok) {
+        return res.status(400).json({ success: false, error: `Webhook URL tidak valid: ${urlCheck.reason}` });
+      }
+      patch.url = url;
+    }
+    if (req.body?.secret !== undefined) patch.secret = req.body.secret;
+    if (req.body?.events !== undefined) patch.events = Array.isArray(req.body.events) ? req.body.events : [];
+    if (req.body?.is_active !== undefined) patch.is_active = db.parseStrictBoolean(req.body.is_active, true) === true;
+    if (req.body?.max_retries !== undefined) patch.max_retries = req.body.max_retries;
+    if (req.body?.timeout_ms !== undefined) patch.timeout_ms = req.body.timeout_ms;
+
+    const updated = db.updateWebhookEndpoint(Number(endpointId), sessionId, patch);
+    if (!updated) {
+      return res.status(404).json({ success: false, error: 'Endpoint webhook tidak ditemukan' });
+    }
+    const { secret: _sec, ...safe } = updated;
+    return res.json({ success: true, data: safe });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteSessionWebhookEndpoint(req, res) {
+  try {
+    const { sessionId, endpointId } = req.params;
+    const deleted = db.deleteWebhookEndpoint(Number(endpointId), sessionId);
+    if (!deleted) {
+      return res.status(404).json({ success: false, error: 'Endpoint webhook tidak ditemukan' });
+    }
+    return res.json({ success: true, data: { deleted: true } });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 module.exports = {
   listSessions,
   createSession,
@@ -1237,6 +1401,10 @@ module.exports = {
   testSessionWebhook,
   getSessionWebhookLogs,
   retrySessionWebhookLog,
+  listSessionWebhookEndpoints,
+  createSessionWebhookEndpoint,
+  updateSessionWebhookEndpoint,
+  deleteSessionWebhookEndpoint,
   listSessionStatuses,
   postSessionStatus,
   revokeSessionStatus,

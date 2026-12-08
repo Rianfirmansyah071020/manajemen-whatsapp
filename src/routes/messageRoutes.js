@@ -16,12 +16,15 @@ const canReadMessages = requireScope(['messages:read', 'messages:send']);
 
 router.use(authenticate);
 
-router.post('/send', canSendMessages, authorizeSessionParam('session_id'), sendRateLimiter, messageController.sendMessage);
-router.post('/send-bulk', canSendMessages, authorizeSessionParam('session_id'), sendRateLimiter, messageController.sendBulkMessages);
-router.post('/react', canSendMessages, authorizeSessionParam('session_id'), sendRateLimiter, messageController.reactMessage);
-router.post('/revoke', canSendMessages, authorizeSessionParam('session_id'), sendRateLimiter, messageController.revokeMessage);
-router.post('/edit', canSendMessages, authorizeSessionParam('session_id'), sendRateLimiter, messageController.editMessage);
-router.post('/forward', canSendMessages, authorizeSessionParam('session_id'), sendRateLimiter, messageController.forwardMessage);
+const sendAgentAccess = authorizeSessionParam('session_id', { minPermission: 'agent' });
+const sendOperatorAccess = authorizeSessionParam('session_id', { minPermission: 'operator' });
+
+router.post('/send', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.sendMessage);
+router.post('/send-bulk', canSendMessages, sendOperatorAccess, sendRateLimiter, messageController.sendBulkMessages);
+router.post('/react', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.reactMessage);
+router.post('/revoke', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.revokeMessage);
+router.post('/edit', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.editMessage);
+router.post('/forward', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.forwardMessage);
 router.post('/check-numbers', canReadMessages, authorizeSessionParam('session_id'), sendRateLimiter, messageController.checkNumbersRegistered);
 router.get('/logs', canReadMessages, authorizeSessionParam('session_id'), messageController.getMessageLogs);
 router.get('/logs/export', canReadMessages, authorizeSessionParam('session_id'), exportRateLimiter, messageController.exportMessageLogsCsv);
@@ -33,20 +36,21 @@ router.post('/retry-bulk', canSendMessages, retryRateLimiter, messageController.
 router.get('/conversations', canReadMessages, authorizeSessionParam('session_id'), messageController.getConversations);
 router.get('/inbox/agents', canReadMessages, authorizeSessionParam('session_id'), messageController.getInboxAgents);
 router.get('/conversations/:peer/meta', canReadMessages, authorizeSessionParam('session_id'), messageController.getConversationMeta);
-router.patch('/conversations/:peer/meta', canSendMessages, authorizeSessionParam('session_id'), messageController.updateConversationMeta);
+router.patch('/conversations/:peer/meta', canSendMessages, sendAgentAccess, messageController.updateConversationMeta);
 router.get('/conversations/:peer/notes', canReadMessages, authorizeSessionParam('session_id'), messageController.getConversationNotes);
-router.post('/conversations/:peer/notes', canSendMessages, authorizeSessionParam('session_id'), messageController.addConversationNote);
-router.post('/conversations/:peer/archive', canSendMessages, authorizeSessionParam('session_id'), messageController.archiveConversation);
-router.post('/conversations/:peer/mute', canSendMessages, authorizeSessionParam('session_id'), messageController.muteConversation);
+router.post('/conversations/:peer/notes', canSendMessages, sendAgentAccess, messageController.addConversationNote);
+router.post('/conversations/:peer/archive', canSendMessages, sendAgentAccess, messageController.archiveConversation);
+router.post('/conversations/:peer/mute', canSendMessages, sendAgentAccess, messageController.muteConversation);
+router.post('/conversations/:peer/handoff', canSendMessages, sendAgentAccess, messageController.toggleConversationHandoff);
 router.delete('/notes/:noteId', canSendMessages, messageController.deleteConversationNote);
 router.post('/star', canSendMessages, messageController.starMessage);
 router.get('/conversations/:peer', canReadMessages, authorizeSessionParam('session_id'), messageController.getConversationThread);
-router.post('/inbox/read', canSendMessages, authorizeSessionParam('session_id'), messageController.markInboxRead);
+router.post('/inbox/read', canSendMessages, sendAgentAccess, messageController.markInboxRead);
 router.get('/inbox/unread', canReadMessages, messageController.getUnreadSummary);
 router.get('/queues', canReadMessages, authorizeSessionParam('session_id'), messageController.getQueueStats);
 router.get('/queues/:sessionId/jobs', canReadMessages, authorizeSessionParam('sessionId'), messageController.getSessionQueueJobs);
-router.post('/queues/:sessionId/pause', canSendMessages, authorizeSessionParam('sessionId'), messageController.pauseQueue);
-router.post('/queues/:sessionId/resume', canSendMessages, authorizeSessionParam('sessionId'), messageController.resumeQueue);
-router.post('/queues/:sessionId/drain', canSendMessages, authorizeSessionParam('sessionId'), messageController.drainQueue);
+router.post('/queues/:sessionId/pause', canSendMessages, authorizeSessionParam('sessionId', { minPermission: 'operator' }), messageController.pauseQueue);
+router.post('/queues/:sessionId/resume', canSendMessages, authorizeSessionParam('sessionId', { minPermission: 'operator' }), messageController.resumeQueue);
+router.post('/queues/:sessionId/drain', canSendMessages, authorizeSessionParam('sessionId', { requireOwner: true }), messageController.drainQueue);
 
 module.exports = router;

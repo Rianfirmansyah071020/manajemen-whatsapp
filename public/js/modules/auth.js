@@ -506,18 +506,20 @@ export function bindAuthEvents(onReset) {
         showToast(msg, 'warn');
         return;
       }
-      const prevKey = state.apiKey;
-      state.apiKey = key;
+      state.apiKey = '';
       try {
-        await apiFetch('/api/auth/me');
-        localStorage.setItem(STORAGE_KEY_API, key);
+        await apiFetch('/api/auth/login-key', {
+          method: 'POST',
+          body: JSON.stringify({ apiKey: key }),
+        });
+        localStorage.removeItem(STORAGE_KEY_API);
         inputEl.value = '';
         state.currentRoute = '/dashboard';
         window.history.replaceState({ path: '/dashboard' }, '', '/dashboard');
         await bootstrapAuthAndLoad(onReset);
         showToast('API Key terverifikasi', 'success');
       } catch (err) {
-        state.apiKey = prevKey;
+        state.apiKey = '';
         const msg = err.message || 'API Key tidak diterima server.';
         errEl.textContent = msg;
         errEl.classList.remove('hidden');

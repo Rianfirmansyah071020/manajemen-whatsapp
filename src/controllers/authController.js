@@ -2,7 +2,7 @@ const QRCode = require('qrcode');
 const db = require('../config/db');
 const AuthService = require('../services/AuthService');
 const cryptoStore = require('../utils/cryptoStore');
-const { VALID_API_SCOPES, resolveAuthFromRequest } = require('../middlewares/authMiddleware');
+const { VALID_API_SCOPES, resolveApiKeyCredential, resolveAuthFromRequest } = require('../middlewares/authMiddleware');
 const { sendServerError } = require('../utils/errorSanitizer');
 
 const loginLimiter = new AuthService.LoginRateLimiter();
@@ -22,6 +22,21 @@ function getPublicRegistrationConfig() {
   return { enabled, canCreateSessions, maxSessions };
 }
 
+function setCsrfCookie(req, res, maxAgeSeconds) {
+  const token = AuthService.generateCsrfToken();
+  const parts = [
+    `${AuthService.CSRF_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'SameSite=Lax',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (req.secure || process.env.COOKIE_SECURE === 'true') {
+    parts.push('Secure');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+  return token;
+}
+
 function setAuthCookie(req, res, token, maxAgeSeconds) {
   const parts = [
     `${AuthService.COOKIE_NAME}=${encodeURIComponent(token)}`,
@@ -34,6 +49,7 @@ function setAuthCookie(req, res, token, maxAgeSeconds) {
     parts.push('Secure');
   }
   res.setHeader('Set-Cookie', parts.join('; '));
+  setCsrfCookie(req, res, maxAgeSeconds);
 }
 
 function clearAuthCookie(req, res) {
@@ -44,10 +60,64 @@ function clearAuthCookie(req, res) {
     'SameSite=Lax',
     'Max-Age=0',
   ];
+  const csrfParts = [
+    `${AuthService.CSRF_COOKIE_NAME}=`,
+    'Path=/',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
   if (req?.secure || process.env.COOKIE_SECURE === 'true') {
     parts.push('Secure');
+    csrfParts.push('Secure');
   }
   res.setHeader('Set-Cookie', parts.join('; '));
+  res.append('Set-Cookie', csrfParts.join('; '));
+}
+
+async function loginWithApiKey(req, res) {
+  try {
+    const rawKey = String(req.body?.apiKey || req.body?.api_key || req.get('X-API-Key') || '').trim();
+    if (!rawKey) {
+      return res.status(400).json({ success: false, error: 'API Key wajib diisi' });
+    }
+    const clientIp = req.ip || req.socket?.remoteAddress || null;
+    const rateKey = `key:${clientIp || 'local'}`;
+    if (!loginLimiter.check(rateKey).allowed) {
+      return res.status(429).json({
+        success: false,
+        error: 'Terlalu banyak percobaan login API key gagal. Tunggu 5 menit.',
+      });
+    }
+    const resolved = resolveApiKeyCredential(rawKey, clientIp);
+    if (!resolved || !resolved.ok) {
+      loginLimiter.recordFailure(rateKey);
+      return res.status(401).json({
+        success: false,
+        error: resolved?.error || 'API Key tidak valid atau ditolak',
+      });
+    }
+    loginLimiter.clear(rateKey);
+    const keyDigest = cryptoStore.hmacSha256Hex(rawKey);
+    const { token, expiresInSeconds, expiresAt } = AuthService.signApiKeyToken(resolved.auth, keyDigest);
+    setAuthCookie(req, res, token, expiresInSeconds);
+    db.createAuditLog({
+      actor: resolved.auth.actor || 'apikey:login',
+      action: 'auth.login_key',
+      target: resolved.auth.sessionId || resolved.auth.role,
+      ip_address: clientIp,
+    });
+    return res.json({
+      success: true,
+      data: {
+        type: 'apikey',
+        role: resolved.auth.role,
+        sessionId: resolved.auth.sessionId || null,
+        expiresAt,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
 }
 
 function verifyUserTotpOrRecovery(userRow, rawCode) {
@@ -580,6 +650,13 @@ async function status(req, res) {
     });
   }
 
+  if (resolved.ok) {
+    const reqCookies = AuthService.parseCookies(req.headers.cookie);
+    if (reqCookies[AuthService.COOKIE_NAME] && !reqCookies[AuthService.CSRF_COOKIE_NAME]) {
+      setCsrfCookie(req, res, AuthService.TOKEN_TTL_SECONDS);
+    }
+  }
+
   req.auth = resolved.auth;
   if (req.auth.type === 'user') {
     const user = db.getUserById(req.auth.userId);
@@ -983,6 +1060,7 @@ async function disable2fa(req, res) {
 
 module.exports = {
   login,
+  loginWithApiKey,
   register,
   logout,
   logoutAll,

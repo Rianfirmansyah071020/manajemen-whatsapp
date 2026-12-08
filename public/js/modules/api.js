@@ -19,6 +19,19 @@ export function invalidateApiCache() {
 
 const AUTH_EXEMPT_PREFIXES = ['/api/auth/login', '/api/auth/login-key', '/api/auth/status', '/api/auth/register'];
 
+function readCookieValue(name) {
+  try {
+    const prefix = `${encodeURIComponent(name)}=`;
+    for (const part of String(document.cookie || '').split(';')) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        return decodeURIComponent(trimmed.slice(prefix.length));
+      }
+    }
+  } catch {}
+  return '';
+}
+
 export async function apiFetch(url, options = {}) {
   const method = String(options.method || 'GET').toUpperCase();
   const isGet = method === 'GET';
@@ -37,6 +50,10 @@ export async function apiFetch(url, options = {}) {
 
   const headers = { ...(options.headers || {}) };
   if (state.apiKey) headers['X-API-Key'] = state.apiKey;
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !headers['X-CSRF-Token']) {
+    const csrfToken = readCookieValue('wa_gw_csrf');
+    if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  }
   if (options.body && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }

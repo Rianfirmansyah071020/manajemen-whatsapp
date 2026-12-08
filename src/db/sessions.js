@@ -86,10 +86,19 @@ function hydrateSessionRow(row) {
   const parsedEvents = row.webhook_events ? parseJsonSafe(row.webhook_events, null) : null;
   const plainApiKey = row.api_key ? decryptSecret(row.api_key) : row.api_key;
   const plainWebhookSecret = row.webhook_secret ? decryptSecret(row.webhook_secret) : null;
+  const plainDriverConfig = row.driver_config_enc
+    ? parseJsonSafe(decryptSecret(row.driver_config_enc), {})
+    : {};
+  const { driver_config_enc: _enc, ...rowWithoutEnc } = row;
   const hydrated = {
-    ...row,
+    ...rowWithoutEnc,
     api_key: plainApiKey,
     webhook_secret: plainWebhookSecret,
+    driver_type: row.driver_type || 'wwebjs',
+    driver_config: plainDriverConfig && typeof plainDriverConfig === 'object' ? plainDriverConfig : {},
+    driver_config_configured: Boolean(row.driver_config_enc),
+    idle_hibernate_minutes: Math.max(0, Number(row.idle_hibernate_minutes || 0)),
+    last_activity_at: row.last_activity_at || row.last_active || null,
     daily_limit: Number(row.daily_limit || 0),
     hourly_limit: Number(row.hourly_limit || 0),
     warmup_enabled: Boolean(row.warmup_enabled),
@@ -143,6 +152,9 @@ function createSession({
   warmup_initial_limit = 20,
   warmup_daily_increment = 20,
   warmup_max_limit = 500,
+  driver_type = 'wwebjs',
+  driver_config = null,
+  idle_hibernate_minutes = 0,
   created_by_user_id = null,
 }) {
   const db = getDb();
@@ -174,6 +186,12 @@ function createSession({
   const warmupMax = Math.max(0, Math.floor(Number(warmup_max_limit ?? 500) || 0));
   const cleanApiKey = api_key ? String(api_key).trim() : '';
   const cleanWebhookSecret = webhook_secret ? String(webhook_secret).trim() : null;
+  const cleanDriverType = driver_type === 'cloud_api' ? 'cloud_api' : 'wwebjs';
+  const cleanDriverConfigEnc =
+    driver_config && typeof driver_config === 'object' && Object.keys(driver_config).length > 0
+      ? encryptSecret(JSON.stringify(driver_config))
+      : null;
+  const safeIdleMinutes = Math.max(0, Math.floor(Number(idle_hibernate_minutes || 0) || 0));
   const stmt = db.prepare(`
     INSERT INTO sessions (
       session_id, account_name, category, phone_number, status, api_key, api_key_hash,
@@ -181,6 +199,7 @@ function createSession({
       queue_min_delay_ms, queue_max_delay_ms, quiet_hours_respect_override,
       auto_reject_calls, call_reject_message,
       warmup_enabled, warmup_start_date, warmup_initial_limit, warmup_daily_increment, warmup_max_limit,
+      driver_type, driver_config_enc, idle_hibernate_minutes, last_activity_at,
       created_by_user_id
     )
     VALUES (
@@ -189,6 +208,7 @@ function createSession({
       @queue_min_delay_ms, @queue_max_delay_ms, @quiet_hours_respect_override,
       @auto_reject_calls, @call_reject_message,
       @warmup_enabled, @warmup_start_date, @warmup_initial_limit, @warmup_daily_increment, @warmup_max_limit,
+      @driver_type, @driver_config_enc, @idle_hibernate_minutes, datetime('now'),
       @created_by_user_id
     )
   `);
@@ -215,6 +235,9 @@ function createSession({
     warmup_initial_limit: warmupInit,
     warmup_daily_increment: warmupInc,
     warmup_max_limit: warmupMax,
+    driver_type: cleanDriverType,
+    driver_config_enc: cleanDriverConfigEnc,
+    idle_hibernate_minutes: safeIdleMinutes,
     created_by_user_id: created_by_user_id || null,
   });
   invalidateGatewaySummaryStatsCache();
@@ -390,7 +413,7 @@ function updateSessionStatus(sessionId, status, extra = {}) {
     sets.push('is_hibernated = 0');
   }
   if (extra.touchLastActive) {
-    sets.push("last_active = datetime('now')");
+    sets.push("last_active = datetime('now')", "last_activity_at = datetime('now')");
   }
 
   db.prepare(`UPDATE sessions SET ${sets.join(', ')} WHERE session_id = @session_id`).run(params);
@@ -420,15 +443,35 @@ function updateSessionMeta(sessionId, fields = {}) {
     'warmup_initial_limit',
     'warmup_daily_increment',
     'warmup_max_limit',
+    'driver_type',
+    'driver_config',
+    'idle_hibernate_minutes',
   ];
   const sets = [];
   const params = { session_id: sessionId };
 
   for (const key of allowed) {
     if (Object.prototype.hasOwnProperty.call(fields, key) && fields[key] !== undefined) {
+      if (key === 'driver_config') {
+        sets.push('driver_config_enc = @driver_config_enc');
+        const cfgObj = fields.driver_config;
+        params.driver_config_enc =
+          cfgObj && typeof cfgObj === 'object' && Object.keys(cfgObj).length > 0
+            ? encryptSecret(JSON.stringify(cfgObj))
+            : null;
+        continue;
+      }
       sets.push(`${key} = @${key}`);
-      if (key === 'daily_limit' || key === 'hourly_limit' || key === 'warmup_daily_increment' || key === 'warmup_max_limit') {
+      if (
+        key === 'daily_limit' ||
+        key === 'hourly_limit' ||
+        key === 'warmup_daily_increment' ||
+        key === 'warmup_max_limit' ||
+        key === 'idle_hibernate_minutes'
+      ) {
         params[key] = Math.max(0, Math.floor(Number(fields[key]) || 0));
+      } else if (key === 'driver_type') {
+        params[key] = fields[key] === 'cloud_api' ? 'cloud_api' : 'wwebjs';
       } else if (key === 'warmup_initial_limit') {
         params[key] = Math.max(1, Math.floor(Number(fields[key]) || 20));
       } else if (key === 'queue_min_delay_ms' || key === 'queue_max_delay_ms') {
@@ -501,7 +544,8 @@ function incrementMessagesSent(sessionId) {
   db.prepare(
     `UPDATE sessions
      SET messages_sent = messages_sent + 1,
-         last_active = datetime('now')
+         last_active = datetime('now'),
+         last_activity_at = datetime('now')
      WHERE session_id = ?`
   ).run(sessionId);
   invalidateGatewaySummaryStatsCache();
@@ -510,8 +554,9 @@ function incrementMessagesSent(sessionId) {
 
 
 function touchSessionActivity(sessionId) {
+  if (!sessionId || !isDbOpen()) return;
   const db = getDb();
-  db.prepare("UPDATE sessions SET last_active = datetime('now') WHERE session_id = ?").run(sessionId);
+  db.prepare("UPDATE sessions SET last_active = datetime('now'), last_activity_at = datetime('now') WHERE session_id = ?").run(sessionId);
 }
 
 

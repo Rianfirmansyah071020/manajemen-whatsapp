@@ -4,6 +4,7 @@ const Database = require('better-sqlite3');
 const core = require('./core');
 const { seedDefaultMessageTokensInDb } = require('./tokens');
 const { encryptSecret, decryptSecret, hmacSha256Hex, isEncryptedSecret } = require('../utils/cryptoStore');
+const { runMigrations, listAppliedMigrations } = require('./migrator');
 
 const {
   closeDb,
@@ -104,7 +105,7 @@ function initDb(customPath) {
     CREATE TABLE IF NOT EXISTS user_sessions (
       user_id INTEGER NOT NULL,
       session_id TEXT NOT NULL,
-      permission TEXT NOT NULL DEFAULT 'operator' CHECK (permission IN ('owner', 'operator')),
+      permission TEXT NOT NULL DEFAULT 'operator' CHECK (permission IN ('owner', 'operator', 'agent', 'viewer')),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (user_id, session_id),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -624,6 +625,16 @@ function initDb(customPath) {
   seedSetting.run('auto_optout_enabled', 'true');
   seedSetting.run('global_optout_enabled', 'false');
   seedSetting.run('auto_optout_keywords', 'STOP,BERHENTI,UNSUB,UNSUBSCRIBE');
+  seedSetting.run('auto_optout_resubscribe_keywords', 'MULAI,AKTIFKAN,SUBSCRIBE');
+  seedSetting.run('auto_optout_reply', 'Anda telah berhenti menerima pesan siaran otomatis. Balas MULAI atau AKTIFKAN kapan saja untuk berlangganan kembali.');
+  seedSetting.run('auto_resubscribe_reply', 'Terima kasih, nomor Anda telah diaktifkan kembali untuk menerima pesan informasi.');
+  seedSetting.run('human_handoff_minutes', String(process.env.HUMAN_HANDOFF_MINUTES ?? '60'));
+  seedSetting.run('auto_backup_enabled', String(process.env.AUTO_BACKUP_ENABLED ?? 'false'));
+  seedSetting.run('auto_backup_interval_hours', String(process.env.AUTO_BACKUP_INTERVAL_HOURS ?? '24'));
+  seedSetting.run('auto_backup_keep_count', String(process.env.AUTO_BACKUP_KEEP_COUNT ?? '14'));
+  seedSetting.run('auto_backup_encrypt', String(process.env.AUTO_BACKUP_ENCRYPT ?? 'false'));
+  seedSetting.run('ai_fallback_enabled', 'false');
+  seedSetting.run('ai_fallback_webhook_url', '');
   seedSetting.run('default_daily_limit', '0');
   seedSetting.run('max_media_disk_mb', '0');
   seedSetting.run('admin_alert_webhook_url', '');
@@ -759,6 +770,8 @@ function initDb(customPath) {
     seedSetting.run('message_tokens_seeded_v2', '1');
   }
 
+  runMigrations(db);
+
   return db;
 }
 
@@ -767,4 +780,5 @@ core.registerInitDb(initDb);
 
 module.exports = {
   initDb,
+  listSchemaMigrations: () => listAppliedMigrations(core.getDb()),
 };

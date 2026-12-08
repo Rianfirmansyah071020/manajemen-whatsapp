@@ -20,7 +20,7 @@ const SessionManager = require('./services/SessionManager');
 const QueueService = require('./services/QueueService');
 const SchedulerService = require('./services/SchedulerService');
 const WebhookService = require('./services/WebhookService');
-const { appendFileLog } = require('./utils/logger');
+const { appendFileLog, runWithCorrelationContext } = require('./utils/logger');
 const { getSafeErrorMessage } = require('./utils/errorSanitizer');
 const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
@@ -28,7 +28,15 @@ const sessionRoutes = require('./routes/sessionRoutes');
 const messageRoutes = require('./routes/messageRoutes');
 const automationRoutes = require('./routes/automationRoutes');
 const systemRoutes = require('./routes/systemRoutes');
+const webhookIngressRoutes = require('./routes/webhookIngressRoutes');
 const systemController = require('./controllers/systemController');
+const { redactDriverConfig } = require('./services/drivers/WaTransportAdapter');
+
+function resolveGatewayRole(explicitRole) {
+  const raw = String(explicitRole || process.env.GATEWAY_ROLE || 'all').trim().toLowerCase();
+  if (raw === 'api' || raw === 'worker' || raw === 'all') return raw;
+  return 'all';
+}
 
 function createSocketAuthMiddleware() {
   return (socket, next) => {
@@ -91,6 +99,13 @@ function createApp(options = {}) {
         };
 
   app.use((req, res, next) => {
+    const incomingId = req.get('X-Request-Id');
+    const reqId =
+      incomingId && /^[a-zA-Z0-9_-]{4,64}$/.test(incomingId.trim())
+        ? incomingId.trim()
+        : require('crypto').randomUUID();
+    req.correlationId = reqId;
+    res.setHeader('X-Request-Id', reqId);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'same-origin');
@@ -102,10 +117,21 @@ function createApp(options = {}) {
       'Content-Security-Policy',
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
     );
-    next();
+    return runWithCorrelationContext({ correlationId: reqId, method: req.method, path: req.originalUrl || req.url }, next);
   });
   app.use(cors(corsOptions));
   app.use(createGzipMiddleware({ thresholdBytes: 1024 }));
+
+  app.use(
+    '/api/webhooks',
+    express.json({
+      limit: process.env.JSON_BODY_LIMIT || '2mb',
+      verify: (req, _res, buf) => {
+        req.rawBody = buf;
+      },
+    }),
+    webhookIngressRoutes
+  );
 
   const largeJsonParser = express.json({ limit: process.env.MEDIA_BODY_LIMIT || '45mb' });
   const defaultJsonParser = express.json({ limit: process.env.JSON_BODY_LIMIT || '2mb' });
@@ -239,10 +265,13 @@ function createApp(options = {}) {
 
   const sanitizeSocketPayload = (payload) => {
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-      if ('api_key' in payload || 'webhook_secret' in payload) {
-        const { api_key: _ak, webhook_secret: _ws, ...safe } = payload;
+      if ('api_key' in payload || 'webhook_secret' in payload || 'driver_config_enc' in payload || 'driver_config' in payload) {
+        const { api_key: _ak, webhook_secret: _ws, driver_config_enc: _enc, ...safe } = payload;
         if ('webhook_secret' in payload && safe.webhook_secret_configured === undefined) {
           safe.webhook_secret_configured = Boolean(payload.webhook_secret);
+        }
+        if ('driver_config' in safe) {
+          safe.driver_config = redactDriverConfig(safe.driver_config || {});
         }
         return safe;
       }
@@ -378,6 +407,7 @@ function createApp(options = {}) {
     }
     return res.json({
       status: 'ready',
+      role: resolveGatewayRole(),
       db: 'ok',
       queueMode,
       redis: redisStatus,
@@ -457,9 +487,18 @@ function createApp(options = {}) {
       '# HELP wa_gateway_webhooks_dispatched_total Total webhook delivery attempts initiated',
       '# TYPE wa_gateway_webhooks_dispatched_total counter',
       `wa_gateway_webhooks_dispatched_total ${webhookMetrics.dispatchedTotal || 0}`,
+      '# HELP wa_gateway_webhooks_delivered_total Total successful webhook deliveries',
+      '# TYPE wa_gateway_webhooks_delivered_total counter',
+      `wa_gateway_webhooks_delivered_total ${webhookMetrics.deliveredTotal || 0}`,
       '# HELP wa_gateway_webhooks_failed_total Total failed webhook dispatches',
       '# TYPE wa_gateway_webhooks_failed_total counter',
       `wa_gateway_webhooks_failed_total ${webhookMetrics.failedTotal || 0}`,
+      '# HELP wa_gateway_webhooks_durable_queued_total Total webhooks persisted into durable SQLite retry queue under saturation or backoff',
+      '# TYPE wa_gateway_webhooks_durable_queued_total counter',
+      `wa_gateway_webhooks_durable_queued_total ${webhookMetrics.durableQueuedTotal || 0}`,
+      '# HELP wa_gateway_webhooks_inflight Current in-flight webhook HTTP dispatches',
+      '# TYPE wa_gateway_webhooks_inflight gauge',
+      `wa_gateway_webhooks_inflight ${webhookMetrics.inFlightCount || 0}`,
       '# HELP wa_gateway_webhooks_circuit_open Number of webhook endpoints with open circuit breaker',
       '# TYPE wa_gateway_webhooks_circuit_open gauge',
       `wa_gateway_webhooks_circuit_open ${webhookMetrics.openCircuits || 0}`,
@@ -606,35 +645,25 @@ async function cleanupStartupResources() {
   db.closeDb();
 }
 
-async function startServer(options = {}) {
-  const port = resolveListenPort(options.port);
-
-  if (!process.env.MASTER_API_KEY) {
-    console.warn(
-      '[Auth] MASTER_API_KEY belum diatur di .env. Endpoint admin akan menolak permintaan hingga MASTER_API_KEY diisi.'
-    );
-  }
-  AuthService.warnMissingAuthSecrets();
-
-  const redisResult = await initRedis();
-  console.log(
-    `[Queue] Mode: ${redisResult.available ? 'BullMQ (Redis)' : 'In-Memory Fallback'} (${redisResult.reason})`
-  );
-
-  let server;
-  try {
-    ({ server } = createApp(options));
-    await listenServer(server, port, options.host);
-  } catch (err) {
-    await cleanupStartupResources();
-    throw err;
-  }
-
-  // Pause persisted BullMQ queues BEFORE workers attach, then restore WhatsApp sessions.
-  if (redisResult.available) {
+async function restoreBackgroundWorkersAndSessions({ restoreSessions = true, startScheduler = true } = {}) {
+  const redisStatus = getRedisStatus();
+  if (redisStatus.available) {
     const sessionsList = db.getAllSessions();
     const autoPauseIds = sessionsList
-      .filter((s) => ['connected', 'authenticated', 'connecting', 'qr_ready', 'disconnected'].includes(s.status))
+      .filter((s) =>
+        [
+          'connected',
+          'authenticated',
+          'connecting',
+          'qr_ready',
+          'disconnected',
+          'stopped',
+          'logged_out',
+          'auth_failed',
+          'error',
+          'hibernated',
+        ].includes(s.status)
+      )
       .map((s) => s.session_id);
     await QueueService.restoreKnownQueues(
       sessionsList.map((s) => s.session_id),
@@ -648,10 +677,94 @@ async function startServer(options = {}) {
       console.warn(`[Queue] ${recovered} pesan antrean memori yang tertinggal saat restart ditandai gagal`);
     }
   }
-  SessionManager.restoreAllSessions().catch((err) => {
-    console.error('[Restore] Gagal memulihkan sesi:', err.message);
-  });
-  SchedulerService.start(15000);
+  if (restoreSessions) {
+    SessionManager.restoreAllSessions().catch((err) => {
+      console.error('[Restore] Gagal memulihkan sesi:', err.message);
+    });
+  }
+  if (startScheduler) {
+    SchedulerService.start(15000);
+  }
+}
+
+async function startWorker(options = {}) {
+  db.initDb(options.dbPath);
+  AuthService.warnMissingAuthSecrets();
+  QueueService.setEnqueueOnly(false);
+
+  const redisResult = await initRedis();
+  console.log(
+    `[Worker] Mode: ${redisResult.available ? 'BullMQ (Redis)' : 'In-Memory Fallback'} (${redisResult.reason})`
+  );
+
+  await restoreBackgroundWorkersAndSessions({ restoreSessions: true, startScheduler: true });
+
+  let shuttingDown = false;
+  const gracefulShutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n[Worker Shutdown] Menerima ${signal}, menutup worker dan sesi...`);
+    await SchedulerService.stopAndDrain(5000);
+    await QueueService.shutdown();
+    await SessionManager.shutdownAll();
+    await closeRedis();
+    db.closeDb();
+    process.exit(0);
+  };
+
+  if (options.handleSignals !== false) {
+    process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+    process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  }
+
+  return { role: 'worker', stop: gracefulShutdown };
+}
+
+async function startServer(options = {}) {
+  const role = resolveGatewayRole(options.role);
+  if (role === 'worker') {
+    return startWorker(options);
+  }
+
+  const port = resolveListenPort(options.port);
+
+  if (!process.env.MASTER_API_KEY) {
+    console.warn(
+      '[Auth] MASTER_API_KEY belum diatur di .env. Endpoint admin akan menolak permintaan hingga MASTER_API_KEY diisi.'
+    );
+  }
+  AuthService.warnMissingAuthSecrets();
+
+  if (role === 'api') {
+    QueueService.setEnqueueOnly(true);
+    console.log('[Role] Berjalan sebagai API-only node (GATEWAY_ROLE=api); worker & Chromium ditangani proses worker');
+  } else {
+    QueueService.setEnqueueOnly(false);
+  }
+
+  const redisResult = await initRedis();
+  console.log(
+    `[Queue] Mode: ${redisResult.available ? 'BullMQ (Redis)' : 'In-Memory Fallback'} (${redisResult.reason})`
+  );
+
+  let server;
+  let app;
+  try {
+    ({ app, server } = createApp(options));
+    await listenServer(server, port, options.host);
+  } catch (err) {
+    await cleanupStartupResources();
+    throw err;
+  }
+
+  if (role !== 'api') {
+    await restoreBackgroundWorkersAndSessions({ restoreSessions: true, startScheduler: true });
+  } else if (redisResult.available) {
+    const sessionsList = db.getAllSessions();
+    for (const s of sessionsList) {
+      QueueService.ensureSessionQueue(s.session_id);
+    }
+  }
 
   let shuttingDown = false;
   const gracefulShutdown = async (signal) => {
@@ -721,5 +834,7 @@ if (require.main === module) {
 module.exports = {
   createApp,
   startServer,
+  startWorker,
+  resolveGatewayRole,
   wrapRoomScopedEmitter,
 };

@@ -26,7 +26,7 @@ function normalizeAssignments(rawAssignments) {
     if (!sid || !db.getSessionById(sid)) continue;
     unique.set(sid, {
       session_id: sid,
-      permission: item?.permission === 'owner' ? 'owner' : 'operator',
+      permission: db.normalizeSessionPermission ? db.normalizeSessionPermission(item?.permission, 'operator') : (item?.permission === 'owner' ? 'owner' : 'operator'),
     });
   }
   return Array.from(unique.values());

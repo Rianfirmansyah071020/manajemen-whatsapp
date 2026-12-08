@@ -2374,8 +2374,18 @@
                       <option value="daily">Berulang Harian</option>
                       <option value="weekly">Berulang Mingguan</option>
                       <option value="monthly">Berulang Bulanan</option>
+                      <option value="cron">Cron Ekspresi (WIB)</option>
                     </select>
                   </div>
+                </div>
+                <div id="campCronWrap" class="hidden grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label for="campCronInput" class="app-label">Ekspresi Cron 5-Field (WIB)</label>
+                    <input id="campCronInput" type="text" placeholder="0 8 * * 1-5" class="app-input font-mono text-xs" />
+                  </div>
+                  <p class="text-[11px] app-text-muted self-end pb-1">
+                    Format: <code class="font-mono">menit jam tgl bln hari</code> (WIB). Contoh <code class="font-mono">0 8 * * 1-5</code> = tiap Senin-Jumat pukul 08:00.
+                  </p>
                 </div>
 
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -2931,7 +2941,7 @@
                   <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
                   <input id="inboxSearchInput" type="search" placeholder="Cari nomor / nama kontak..." class="app-input app-input-pill pl-9 text-xs" />
                 </div>
-                <div class="grid grid-cols-3 gap-1.5 shrink-0">
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 shrink-0">
                   <select id="inboxAssignedFilter" aria-label="Filter penugasan operator" class="app-input text-[11px]">
                     <option value="all">Semua Tugas</option>
                     <option value="me">Tugas Saya</option>
@@ -2947,6 +2957,12 @@
                     <option value="exclude">Aktif</option>
                     <option value="only">Diarsipkan</option>
                     <option value="all">Semua</option>
+                  </select>
+                  <select id="inboxSlaFilter" aria-label="Filter SLA balasan" class="app-input text-[11px]">
+                    <option value="all">Semua SLA</option>
+                    <option value="unanswered_5m">Menunggu &gt;5m</option>
+                    <option value="unanswered_15m">Terlambat &gt;15m</option>
+                    <option value="handoff">Mode Petugas</option>
                   </select>
                 </div>
                 <div id="inboxConversationsList" class="app-scroll-thin flex-1 overflow-y-auto space-y-1.5 pr-1 max-h-[380px] lg:max-h-none"></div>
@@ -3040,7 +3056,7 @@
                   </div>
                   <div id="inboxSlashSuggestions" class="hidden app-surface-elevated border border-[var(--border-control)] rounded-xl p-1.5 max-h-40 overflow-y-auto space-y-1 text-xs shadow-lg"></div>
                   <div class="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
-                    <textarea id="inboxReplyInput" rows="2" placeholder="Ketik balasan (Enter kirim, Shift+Enter baris baru, / cari cepat template)..." disabled class="app-textarea flex-1 min-w-0 text-sm"></textarea>
+                    <textarea id="inboxReplyInput" rows="2" placeholder="Ketik balasan (Enter/Ctrl+Enter kirim, Shift+Enter baris baru, Alt+Atas/Bawah pindah utas, / template)..." disabled class="app-textarea flex-1 min-w-0 text-sm"></textarea>
                     <button type="submit" id="btnInboxSend" disabled class="app-btn app-btn-primary text-sm shrink-0">
                       <i data-lucide="send" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
                       <span>Kirim Balasan</span>
@@ -3063,6 +3079,9 @@
             </button>
             <button type="button" role="tab" id="tabOtomasiTokens" aria-selected="false" aria-controls="otomasiTokensPanel" class="app-tab text-xs sm:text-sm">
               Kata Kunci &amp; Token
+            </button>
+            <button type="button" role="tab" id="tabOtomasiFlows" aria-selected="false" aria-controls="otomasiFlowsPanel" class="app-tab text-xs sm:text-sm">
+              Flow &amp; Sinonim Cerdas
             </button>
           </div>
 
@@ -3448,6 +3467,107 @@
               <div id="tokensPaginationBar"></div>
             </div>
           </div>
+
+          <!-- Flows & Custom Synonyms Sub-panel -->
+          <div id="otomasiFlowsPanel" role="tabpanel" aria-labelledby="tabOtomasiFlows" class="hidden space-y-5">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div class="lg:col-span-5 app-card p-5 space-y-4 min-w-0">
+                <div>
+                  <h2 class="text-base font-bold app-text-primary">Chatbot Flow Multi-Langkah &amp; API SIMRS</h2>
+                  <p class="text-xs app-text-muted">Bangun dialog tanya-jawab berurutan (<code class="font-mono">question</code>, <code class="font-mono">menu</code>, <code class="font-mono">http_lookup</code>, <code class="font-mono">handoff</code>).</p>
+                </div>
+                <form id="flowForm" class="app-subcard p-4 space-y-3" novalidate>
+                  <input type="hidden" id="flowFormId" value="" />
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label for="flowSessionSelect" class="app-label">Akun WhatsApp</label>
+                      <select id="flowSessionSelect" required class="app-input text-xs"></select>
+                    </div>
+                    <div>
+                      <label for="flowTriggerTypeSelect" class="app-label">Tipe Pemicu</label>
+                      <select id="flowTriggerTypeSelect" class="app-input text-xs">
+                        <option value="keyword">Kata Kunci</option>
+                        <option value="regex">RegExp</option>
+                        <option value="fallback">Fallback</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label for="flowNameInput" class="app-label">Nama Flow</label>
+                      <input id="flowNameInput" type="text" required placeholder="Cek Antrean Poli" class="app-input text-xs" />
+                    </div>
+                    <div>
+                      <label for="flowTriggerKeywordInput" class="app-label">Kata Kunci Pemicu</label>
+                      <input id="flowTriggerKeywordInput" type="text" placeholder="cek antrean,info daftar" class="app-input text-xs" />
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2.5 items-end">
+                    <div>
+                      <label for="flowTimeoutInput" class="app-label">Timeout Sesi (mnt)</label>
+                      <input id="flowTimeoutInput" type="number" min="1" max="1440" value="30" class="app-input font-mono text-xs" />
+                    </div>
+                    <label class="min-h-[36px] inline-flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer">
+                      <input id="flowIsActiveCheck" type="checkbox" checked class="app-checkbox" />
+                      <span>Flow Aktif</span>
+                    </label>
+                  </div>
+                  <div class="space-y-1.5">
+                    <div class="flex flex-wrap items-center justify-between gap-1.5">
+                      <label for="flowStepsJsonInput" class="app-label mb-0">Definisi Langkah (JSON Array)</label>
+                      <div class="flex gap-1">
+                        <button type="button" id="btnFlowPresetMenu" class="app-btn app-btn-xs app-btn-secondary">Contoh Menu</button>
+                        <button type="button" id="btnFlowPresetSimrs" class="app-btn app-btn-xs app-btn-secondary">Contoh SIMRS</button>
+                      </div>
+                    </div>
+                    <textarea id="flowStepsJsonInput" rows="7" class="app-textarea font-mono text-[11px]" placeholder='[{"id":"ask_rm","type":"question","variable":"rm","prompt":"Ketik No. RM Anda:"}]'></textarea>
+                  </div>
+                  <div class="flex justify-end gap-2">
+                    <button type="button" id="btnResetFlowForm" class="app-btn app-btn-sm app-btn-secondary">Reset</button>
+                    <button type="submit" id="btnFlowSubmit" class="app-btn app-btn-sm app-btn-primary">Simpan Flow</button>
+                  </div>
+                </form>
+              </div>
+              <div class="lg:col-span-7 app-card p-5 space-y-3 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="text-base font-bold app-text-primary">Daftar Chatbot Flow Aktif</h2>
+                  <button type="button" id="btnRefreshFlows" class="app-btn app-btn-sm app-btn-secondary">Segarkan</button>
+                </div>
+                <div id="flowsListContainer" class="space-y-2.5"></div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div class="lg:col-span-5 app-card p-5 space-y-3 min-w-0">
+                <h3 class="text-base font-bold app-text-primary">Kamus Sinonim Cerdas Custom</h3>
+                <p class="text-xs app-text-muted">Tambahkan padanan kata/istilah lokal (mis. <code class="font-mono">poli_mata: optalmologi,katarak,cek minus</code>) untuk memperkuat Auto-Reply Cerdas.</p>
+                <form id="synonymForm" class="app-subcard p-4 space-y-3" novalidate>
+                  <div>
+                    <label for="synSessionSelect" class="app-label">Cakupan Akun</label>
+                    <select id="synSessionSelect" class="app-input text-xs">
+                      <option value="">Global (Semua Akun)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="synCanonicalInput" class="app-label">Kunci Kanonik</label>
+                    <input id="synCanonicalInput" type="text" required placeholder="poli_mata" class="app-input font-mono text-xs" />
+                  </div>
+                  <div>
+                    <label for="synWordsInput" class="app-label">Daftar Sinonim (pisah koma)</label>
+                    <input id="synWordsInput" type="text" required placeholder="katarak,optalmologi,periksa mata,cek minus" class="app-input text-xs" />
+                  </div>
+                  <button type="submit" class="app-btn app-btn-sm app-btn-primary w-full">Simpan Sinonim Cerdas</button>
+                </form>
+              </div>
+              <div class="lg:col-span-7 app-card p-5 space-y-3 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="text-base font-bold app-text-primary">Daftar Sinonim Terdaftar</h3>
+                  <button type="button" id="btnRefreshSynonyms" class="app-btn app-btn-sm app-btn-secondary">Segarkan</button>
+                </div>
+                <div id="synonymsListContainer" class="space-y-2"></div>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- VIEW 6: WEBHOOK & DOKUMENTASI API -->
@@ -3505,6 +3625,28 @@
                   </button>
                   <pre id="webhookTestResult" class="hidden app-code-block p-3 text-xs overflow-x-auto"></pre>
                 </form>
+
+                <div class="app-subcard p-4 space-y-3 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <p class="font-bold app-text-primary inline-flex items-center gap-1.5">
+                      <i data-lucide="git-fork" class="w-3.5 h-3.5 text-[var(--brand-surface-text)]" aria-hidden="true"></i>
+                      <span>Multi-Webhook Fan-Out (Endpoint Tambahan)</span>
+                    </p>
+                    <button type="button" id="btnRefreshMultiWebhooks" class="app-btn app-btn-xs app-btn-secondary">Segarkan</button>
+                  </div>
+                  <form id="integMultiWebhookForm" class="space-y-2" novalidate>
+                    <div>
+                      <label for="integMultiWhUrl" class="app-label">URL Tujuan Tambahan</label>
+                      <input id="integMultiWhUrl" type="url" placeholder="https://crm.rsud.local/webhook" class="app-input font-mono text-xs" />
+                    </div>
+                    <div>
+                      <label for="integMultiWhSecret" class="app-label">Secret HMAC (opsional)</label>
+                      <input id="integMultiWhSecret" type="text" placeholder="Kosongkan untuk default sesi" class="app-input font-mono text-xs" />
+                    </div>
+                    <button type="submit" class="app-btn app-btn-sm app-btn-secondary w-full">Tambah Endpoint Webhook</button>
+                  </form>
+                  <div id="integMultiWebhookList" class="space-y-1.5"></div>
+                </div>
 
                 <div class="app-subcard p-4 space-y-2.5 text-xs">
                   <div class="flex items-center justify-between gap-2">
@@ -3801,6 +3943,36 @@
                     <label for="setAutoOptOutKeywords" class="app-label">Kata Kunci Opt-Out (pisah koma)</label>
                     <input id="setAutoOptOutKeywords" type="text" placeholder="STOP,BERHENTI,UNSUB" class="app-input font-mono text-xs" />
                   </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label for="setAutoOptOutResubKeywords" class="app-label">Kata Kunci Aktifkan Ulang (Resubscribe)</label>
+                      <input id="setAutoOptOutResubKeywords" type="text" placeholder="MULAI,AKTIFKAN,SUBSCRIBE" class="app-input font-mono text-xs" />
+                    </div>
+                    <div>
+                      <label for="setHumanHandoffMinutes" class="app-label">Durasi Mode Petugas Handoff (Menit)</label>
+                      <input id="setHumanHandoffMinutes" type="number" min="1" max="10080" value="60" class="app-input font-mono text-xs" />
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label for="setAutoOptOutReply" class="app-label">Balasan Konfirmasi Opt-Out</label>
+                      <input id="setAutoOptOutReply" type="text" class="app-input text-xs" />
+                    </div>
+                    <div>
+                      <label for="setAutoResubReply" class="app-label">Balasan Konfirmasi Resubscribe</label>
+                      <input id="setAutoResubReply" type="text" class="app-input text-xs" />
+                    </div>
+                  </div>
+                  <div class="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                    <label class="min-h-[36px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer">
+                      <input id="setAiFallbackEnabled" type="checkbox" class="app-checkbox" />
+                      <span>Aktifkan AI/LLM Webhook Fallback (saat auto-reply tidak cocok)</span>
+                    </label>
+                    <div>
+                      <label for="setAiFallbackUrl" class="app-label">URL Endpoint AI/LLM Fallback (JSON POST {reply})</label>
+                      <input id="setAiFallbackUrl" type="url" placeholder="https://ai.rsud.local/whatsapp-fallback" class="app-input font-mono text-xs" />
+                    </div>
+                  </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[var(--border-subtle)]">
                     <label class="min-h-[44px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer">
                       <input id="setAllowRegistration" type="checkbox" class="app-checkbox" />
@@ -3850,7 +4022,33 @@
                     <input id="setStrictMediaMagic" type="checkbox" class="app-checkbox" />
                     <span>Validasi ketat Magic Bytes file media upload</span>
                   </label>
+                  <div class="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label class="min-h-[36px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer">
+                        <input id="setAutoBackupEnabled" type="checkbox" class="app-checkbox" />
+                        <span>Jadwalkan Auto-Backup SQLite</span>
+                      </label>
+                      <label class="min-h-[36px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer">
+                        <input id="setAutoBackupEncrypt" type="checkbox" class="app-checkbox" />
+                        <span>Enkripsi AES-256 Backup Otomatis</span>
+                      </label>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label for="setAutoBackupIntervalHours" class="app-label">Interval Auto-Backup (Jam)</label>
+                        <input id="setAutoBackupIntervalHours" type="number" min="1" max="720" value="24" class="app-input font-mono text-xs" />
+                      </div>
+                      <div>
+                        <label for="setAutoBackupKeepCount" class="app-label">Simpan Maks File Backup</label>
+                        <input id="setAutoBackupKeepCount" type="number" min="1" max="365" value="14" class="app-input font-mono text-xs" />
+                      </div>
+                    </div>
+                  </div>
                   <div class="flex flex-wrap gap-2 pt-2">
+                    <button type="button" id="btnRunBackupNow" class="app-btn app-btn-primary text-xs">
+                      <i data-lucide="hard-drive-download" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                      <span>Backup Tersimpan Sekarang</span>
+                    </button>
                     <button type="button" id="btnDownloadBackup" class="app-btn app-btn-secondary text-xs">
                       <i data-lucide="database" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
                       <span>Unduh Backup DB (.db)</span>
@@ -3859,6 +4057,7 @@
                       Bersihkan Log Lama
                     </button>
                   </div>
+                  <div id="backupHistoryContainer" class="pt-2 border-t border-[var(--border-subtle)] space-y-1.5 text-xs"></div>
                 </fieldset>
               </div>
 
@@ -3989,6 +4188,44 @@
             <i data-lucide="chevron-down" class="w-4 h-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true"></i>
           </summary>
           <div class="space-y-3 pt-2 border-t border-[var(--border-subtle)]">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label for="inputDriverType" class="app-label">Transport Driver WhatsApp</label>
+                <select id="inputDriverType" class="app-input text-xs">
+                  <option value="wwebjs">WhatsApp Web (Chromium LocalAuth)</option>
+                  <option value="cloud_api">Meta WhatsApp Cloud API (Resmi)</option>
+                </select>
+              </div>
+              <div id="sessionIdleHibernateWrap">
+                <label for="inputIdleHibernateMinutes" class="app-label">Auto-Hibernate Idle (Menit, 0 = Mati)</label>
+                <input id="inputIdleHibernateMinutes" type="number" min="0" max="10080" value="0" class="app-input font-mono text-xs" />
+              </div>
+            </div>
+            <div id="sessionDriverWwebjsWrap">
+              <label for="inputProxyUrl" class="app-label">HTTP / SOCKS5 Proxy URL Per Sesi (opsional)</label>
+              <input id="inputProxyUrl" type="text" autocomplete="off" placeholder="http://user:pass@proxy.internal:8080" class="app-input font-mono text-xs" />
+            </div>
+            <div id="sessionDriverCloudWrap" class="hidden space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+              <p class="text-[11px] font-bold app-text-primary">Konfigurasi Meta WhatsApp Cloud API v21.0</p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label for="inputCloudPhoneId" class="app-label">Phone Number ID</label>
+                  <input id="inputCloudPhoneId" type="text" placeholder="104928172635" class="app-input font-mono text-xs" />
+                </div>
+                <div>
+                  <label for="inputCloudVerifyToken" class="app-label">Webhook Verify Token</label>
+                  <input id="inputCloudVerifyToken" type="text" autocomplete="off" placeholder="token_verifikasi_meta" class="app-input font-mono text-xs" />
+                </div>
+              </div>
+              <div>
+                <label for="inputCloudAccessToken" class="app-label">System User Access Token (Bearer)</label>
+                <input id="inputCloudAccessToken" type="password" autocomplete="off" placeholder="EAAG... (kosongkan saat edit jika tetap)" class="app-input font-mono text-xs" />
+              </div>
+              <div>
+                <label for="inputCloudAppSecret" class="app-label">Meta App Secret (untuk X-Hub-Signature-256)</label>
+                <input id="inputCloudAppSecret" type="password" autocomplete="off" placeholder="app_secret (kosongkan saat edit jika tetap)" class="app-input font-mono text-xs" />
+              </div>
+            </div>
             <div>
               <label for="inputWebhookSecret" class="app-label">Webhook Secret HMAC-SHA256 (opsional)</label>
               <input id="inputWebhookSecret" type="text" autocomplete="off" placeholder="Kosongkan untuk pakai default / API key sesi" class="app-input font-mono text-xs" />
@@ -4303,8 +4540,10 @@
       <div id="sessionAccessList" class="app-scroll-thin space-y-2 max-h-56 overflow-y-auto pr-1"></div>
       <form id="sessionAccessAddForm" class="flex flex-col sm:flex-row gap-2 pt-3 border-t border-[var(--border-subtle)]" novalidate>
         <select id="sessionAccessUserSelect" aria-label="Pilih pengguna" class="app-input flex-1 min-w-0 text-xs"></select>
-        <select id="sessionAccessPermSelect" aria-label="Pilih peran sesi" class="app-input sm:w-44 text-xs">
-          <option value="operator">Operator (QR &amp; Kirim)</option>
+        <select id="sessionAccessPermSelect" aria-label="Pilih peran sesi" class="app-input sm:w-48 text-xs">
+          <option value="viewer">Viewer (Baca Saja)</option>
+          <option value="agent">Agent (Kotak Masuk)</option>
+          <option value="operator" selected>Operator (QR &amp; Kirim)</option>
           <option value="owner">Owner (Kelola Penuh)</option>
         </select>
         <button type="submit" class="app-btn app-btn-primary text-xs shrink-0">Berikan Akses</button>
@@ -4484,7 +4723,9 @@
       </div>
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div id="campaignRunsSummary" class="app-subcard p-3.5 text-xs flex-1 min-w-0"></div>
-        <select id="campaignRunsStatusFilter" aria-label="Filter status eksekusi campaign" class="app-input sm:w-40 text-xs shrink-0">
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" id="btnExportCampaignRunsCsv" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ekspor CSV</button>
+          <select id="campaignRunsStatusFilter" aria-label="Filter status eksekusi campaign" class="app-input sm:w-40 text-xs shrink-0">
           <option value="">Semua Status</option>
           <option value="queued">queued</option>
           <option value="sent">sent</option>
@@ -4492,6 +4733,7 @@
           <option value="read">read</option>
           <option value="failed">failed</option>
         </select>
+        </div>
       </div>
       <div id="campaignRunsList" class="app-scroll-thin space-y-2 max-h-72 overflow-y-auto pr-1"></div>
       <div id="campaignRunsPaginationBar"></div>

@@ -426,6 +426,19 @@ function createApiKeyRecord({
 }
 
 
+function getActiveApiKeyById(id) {
+  if (!id || !isDbOpen()) return null;
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM api_keys WHERE id = ? AND is_active = 1').get(Number(id));
+  if (!row) return null;
+  return {
+    ...row,
+    scopes: parseJsonSafe(row.scopes_json || '["*"]', ['*']),
+    is_active: Boolean(row.is_active),
+  };
+}
+
+
 function getActiveApiKeyByHash(keyHash) {
   if (!keyHash || !isDbOpen()) return null;
   const db = getDb();
@@ -481,6 +494,14 @@ function revokeApiKeyRecord(id, { userId = null, isAdmin = false } = {}) {
 }
 
 
+const VALID_SESSION_PERMISSIONS = new Set(['owner', 'operator', 'agent', 'viewer']);
+
+function normalizeSessionPermission(rawPerm, fallback = 'operator') {
+  const clean = String(rawPerm || '').trim().toLowerCase();
+  if (VALID_SESSION_PERMISSIONS.has(clean)) return clean;
+  return fallback;
+}
+
 function assignUserToSession({ user_id, session_id, permission = 'operator' }) {
   const db = getDb();
   db.prepare(
@@ -490,7 +511,7 @@ function assignUserToSession({ user_id, session_id, permission = 'operator' }) {
   ).run({
     user_id: Number(user_id),
     session_id,
-    permission: permission === 'owner' ? 'owner' : 'operator',
+    permission: normalizeSessionPermission(permission, 'operator'),
   });
 }
 
@@ -513,7 +534,7 @@ function setUserSessions(userId, assignments = []) {
        VALUES (?, ?, ?)`
     );
     for (const item of list) {
-      stmt.run(uid, item.session_id, item.permission === 'owner' ? 'owner' : 'operator');
+      stmt.run(uid, item.session_id, normalizeSessionPermission(item.permission, 'operator'));
     }
   });
   tx(Number(userId), assignments);
@@ -717,10 +738,13 @@ module.exports = {
   revokeAuthSession,
   revokeAllUserAuthSessions,
   createApiKeyRecord,
+  getActiveApiKeyById,
   getActiveApiKeyByHash,
   touchApiKeyLastUsed,
   listApiKeysForActor,
   revokeApiKeyRecord,
+  VALID_SESSION_PERMISSIONS,
+  normalizeSessionPermission,
   assignUserToSession,
   removeUserFromSession,
   setUserSessions,

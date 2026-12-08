@@ -5,8 +5,9 @@ const AutoReplySmartEngine = require('../services/AutoReplySmartEngine');
 const SessionManager = require('../services/SessionManager');
 const SchedulerService = require('../services/SchedulerService');
 const QueueService = require('../services/QueueService');
-const { isAdminOrMaster, canAccessTemplate } = require('../middlewares/authMiddleware');
+const { isAdminOrMaster, canAccessTemplate, hasMinSessionPermission } = require('../middlewares/authMiddleware');
 const mediaStore = require('../utils/mediaStore');
+const { streamCsvExport } = require('../utils/csvStream');
 const { sendServerError } = require('../utils/errorSanitizer');
 
 const HHMM_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -199,13 +200,14 @@ function pruneUnreferencedLocalRefs(candidateRefs = []) {
   }
 }
 
-function hasSessionAccess(auth, sessionId) {
+function hasSessionAccess(auth, sessionId, { minPermission = 'viewer' } = {}) {
   if (isAdminOrMaster(auth)) return true;
   if (auth.type === 'apikey' && auth.sessionId) {
     return auth.sessionId === sessionId;
   }
   if (auth.userId) {
-    return Boolean(db.getUserSessionPermission(auth.userId, sessionId));
+    const perm = db.getUserSessionPermission(auth.userId, sessionId);
+    return hasMinSessionPermission(perm, minPermission);
   }
   return false;
 }
@@ -1380,9 +1382,19 @@ async function createCampaign(req, res) {
       : 'csv';
     const tag_id = req.body?.tag_id ? Number(req.body.tag_id) : null;
     const static_targets = Array.isArray(req.body?.static_targets) ? req.body.static_targets : [];
-    const recurrence = ['once', 'daily', 'weekly', 'monthly'].includes(req.body?.recurrence)
+    const recurrence = ['once', 'daily', 'weekly', 'monthly', 'cron'].includes(req.body?.recurrence)
       ? req.body.recurrence
       : 'once';
+    let cron_expression = req.body?.cron_expression ? String(req.body.cron_expression).trim() : null;
+    if (recurrence === 'cron') {
+      const cronCheck = MessageComposer.validateCronExpression(cron_expression);
+      if (!cronCheck.ok) {
+        return res.status(400).json({ success: false, error: cronCheck.error });
+      }
+      cron_expression = cronCheck.expr;
+    } else {
+      cron_expression = null;
+    }
     const scheduled_at = normalizeScheduleDate(req.body?.scheduled_at);
     const quiet_hours_respect = db.parseStrictBoolean(req.body?.quiet_hours_respect, true) !== false;
 
@@ -1477,6 +1489,7 @@ async function createCampaign(req, res) {
       tag_id,
       static_targets,
       recurrence,
+      cron_expression,
       scheduled_at,
       quiet_hours_respect,
       total_targets,
@@ -1525,6 +1538,312 @@ async function getCampaignRuns(req, res) {
     });
   } catch (err) {
     return sendServerError(res, err);
+  }
+}
+
+function campaignCsvSafe(val) {
+  let str = String(val ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+function validateFlowStepsInput(steps) {
+  const FlowEngineService = require('../services/FlowEngineService');
+  return FlowEngineService.validateFlowSteps(steps);
+}
+
+async function listFlows(req, res) {
+  try {
+    const requestedSid = req.query.session_id ? String(req.query.session_id).trim() : null;
+    if (req.auth.type === 'apikey' && req.auth.sessionId) {
+      if (requestedSid && requestedSid !== req.auth.sessionId) {
+        return res.status(403).json({ success: false, error: 'API Key ini hanya untuk sesi tertentu' });
+      }
+      return res.json({ success: true, data: db.listChatbotFlows({ sessionId: req.auth.sessionId }) });
+    }
+    if (requestedSid) {
+      if (!hasSessionAccess(req.auth, requestedSid)) {
+        return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+      }
+      return res.json({ success: true, data: db.listChatbotFlows({ sessionId: requestedSid }) });
+    }
+    if (!isAdminOrMaster(req.auth) && req.auth.userId) {
+      const sids = db.getUserSessionIds(req.auth.userId);
+      return res.json({ success: true, data: db.listChatbotFlows({ sessionIds: sids }) });
+    }
+    return res.json({ success: true, data: db.listChatbotFlows() });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function createFlow(req, res) {
+  try {
+    const {
+      session_id,
+      name,
+      trigger_type = 'keyword',
+      trigger_keyword = '',
+      steps = [],
+      timeout_minutes = 30,
+      priority = 100,
+      is_active = true,
+    } = req.body || {};
+
+    const cleanSid = req.auth.type === 'apikey' && req.auth.sessionId ? req.auth.sessionId : String(session_id || '').trim();
+    if (!cleanSid || !name) {
+      return res.status(400).json({ success: false, error: 'session_id dan name flow wajib diisi' });
+    }
+    if (!db.getSessionById(cleanSid)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, cleanSid, { minPermission: 'operator' })) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    if (!['keyword', 'regex', 'fallback'].includes(trigger_type)) {
+      return res.status(400).json({ success: false, error: 'trigger_type harus keyword, regex, atau fallback' });
+    }
+    if (trigger_type !== 'fallback' && !String(trigger_keyword || '').trim()) {
+      return res.status(400).json({ success: false, error: 'trigger_keyword wajib diisi kecuali tipe fallback' });
+    }
+    if (trigger_type === 'regex') {
+      const rxChk = MessageComposer.validateSafeRegexPattern(trigger_keyword);
+      if (!rxChk.ok) {
+        return res.status(400).json({ success: false, error: rxChk.reason });
+      }
+    }
+    const stepsCheck = validateFlowStepsInput(steps);
+    if (!stepsCheck.ok) {
+      return res.status(400).json({ success: false, error: stepsCheck.error });
+    }
+
+    const row = db.createChatbotFlow({
+      session_id: cleanSid,
+      name: String(name).trim(),
+      trigger_type,
+      trigger_keyword: String(trigger_keyword || '').trim(),
+      steps,
+      timeout_minutes,
+      priority,
+      is_active: db.parseStrictBoolean(is_active, true) === true,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'flow.create',
+      target: cleanSid,
+      detail: `${row.name} (${row.steps.length} langkah)`,
+      ip_address: req.ip || null,
+    });
+    return res.status(201).json({ success: true, data: row });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function updateFlow(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'ID flow tidak valid' });
+    const existing = db.getChatbotFlowById(id);
+    if (!existing) return res.status(404).json({ success: false, error: 'Flow tidak ditemukan' });
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+
+    const nextType = req.body?.trigger_type !== undefined ? req.body.trigger_type : existing.trigger_type;
+    const nextKw = req.body?.trigger_keyword !== undefined ? req.body.trigger_keyword : existing.trigger_keyword;
+    if (!['keyword', 'regex', 'fallback'].includes(nextType)) {
+      return res.status(400).json({ success: false, error: 'trigger_type harus keyword, regex, atau fallback' });
+    }
+    if (nextType === 'regex') {
+      const rxChk = MessageComposer.validateSafeRegexPattern(nextKw);
+      if (!rxChk.ok) return res.status(400).json({ success: false, error: rxChk.reason });
+    }
+    if (req.body?.steps !== undefined) {
+      const stepsCheck = validateFlowStepsInput(req.body.steps);
+      if (!stepsCheck.ok) return res.status(400).json({ success: false, error: stepsCheck.error });
+    }
+
+    const updated = db.updateChatbotFlow(id, req.body || {});
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteFlow(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'ID flow tidak valid' });
+    const existing = db.getChatbotFlowById(id);
+    if (!existing) return res.status(404).json({ success: false, error: 'Flow tidak ditemukan' });
+    if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    db.deleteChatbotFlow(id);
+    return res.json({ success: true, data: { deleted: true } });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function listSmartSynonyms(req, res) {
+  try {
+    const requestedSid = req.query.session_id ? String(req.query.session_id).trim() : null;
+    if (req.auth.type === 'apikey' && req.auth.sessionId) {
+      return res.json({ success: true, data: db.listSmartSynonyms({ sessionId: req.auth.sessionId }) });
+    }
+    if (requestedSid) {
+      if (!hasSessionAccess(req.auth, requestedSid)) {
+        return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+      }
+      return res.json({ success: true, data: db.listSmartSynonyms({ sessionId: requestedSid }) });
+    }
+    if (!isAdminOrMaster(req.auth) && req.auth.userId) {
+      const sids = new Set(db.getUserSessionIds(req.auth.userId));
+      const all = db.listSmartSynonyms();
+      return res.json({
+        success: true,
+        data: all.filter((r) => !r.session_id || sids.has(r.session_id)),
+      });
+    }
+    return res.json({ success: true, data: db.listSmartSynonyms() });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function createSmartSynonym(req, res) {
+  try {
+    const { session_id = null, canonical_key, synonyms = [], is_active = true } = req.body || {};
+    const cleanSid =
+      req.auth.type === 'apikey' && req.auth.sessionId
+        ? req.auth.sessionId
+        : session_id
+          ? String(session_id).trim()
+          : null;
+    if (cleanSid) {
+      if (!db.getSessionById(cleanSid)) {
+        return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+      }
+      if (!hasSessionAccess(req.auth, cleanSid, { minPermission: 'operator' })) {
+        return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+      }
+    } else if (!isAdminOrMaster(req.auth)) {
+      return res.status(403).json({ success: false, error: 'Sinonim global hanya dapat dibuat Admin' });
+    }
+
+    if (!canonical_key || !String(canonical_key).trim()) {
+      return res.status(400).json({ success: false, error: 'canonical_key wajib diisi' });
+    }
+    const synArr = Array.isArray(synonyms)
+      ? synonyms
+      : String(synonyms || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+    if (synArr.length === 0) {
+      return res.status(400).json({ success: false, error: 'Minimal 1 sinonim wajib diisi' });
+    }
+    const created = db.createSmartSynonym({
+      session_id: cleanSid,
+      canonical_key: String(canonical_key).trim(),
+      synonyms: synArr,
+      is_active: db.parseStrictBoolean(is_active, true) === true,
+    });
+    return res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function updateSmartSynonym(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'ID sinonim tidak valid' });
+    const existing = db.getSmartSynonymById(id);
+    if (!existing) return res.status(404).json({ success: false, error: 'Sinonim tidak ditemukan' });
+    if (existing.session_id) {
+      if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
+        return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+      }
+    } else if (!isAdminOrMaster(req.auth)) {
+      return res.status(403).json({ success: false, error: 'Sinonim global hanya dapat diubah Admin' });
+    }
+    const updated = db.updateSmartSynonym(id, req.body || {});
+    return res.json({ success: true, data: updated });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteSmartSynonym(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'ID sinonim tidak valid' });
+    const existing = db.getSmartSynonymById(id);
+    if (!existing) return res.status(404).json({ success: false, error: 'Sinonim tidak ditemukan' });
+    if (existing.session_id) {
+      if (!hasSessionAccess(req.auth, existing.session_id, { minPermission: 'operator' })) {
+        return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+      }
+    } else if (!isAdminOrMaster(req.auth)) {
+      return res.status(403).json({ success: false, error: 'Sinonim global hanya dapat dihapus Admin' });
+    }
+    db.deleteSmartSynonym(id);
+    return res.json({ success: true, data: { deleted: true } });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function exportCampaignRunsCsv(req, res) {
+  try {
+    const id = Number(req.params.id);
+    const campaign = db.getScheduledCampaignById(id);
+    if (!campaign) {
+      return res.status(404).json({ success: false, error: 'Campaign tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, campaign.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    const statusFilter = req.query.status ? String(req.query.status).trim() : '';
+    const runsRes = db.queryScheduledCampaignRuns(id, {
+      page: 1,
+      limit: 5000,
+      status: statusFilter,
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="campaign-${id}-runs-${stamp}.csv"`
+    );
+    const headers = ['id', 'batch_id', 'target_number', 'contact_name', 'status', 'error_message', 'run_at'];
+    await streamCsvExport(res, {
+      iterator: runsRes.rows.values(),
+      headerLine: `\uFEFF${headers.map(campaignCsvSafe).join(',')}\r\n`,
+      formatBatch: (batch) =>
+        batch.map((r) =>
+          [
+            r.id,
+            r.batch_id || '',
+            r.target_number,
+            r.contact_name || '',
+            r.delivery_status || r.status || '',
+            r.delivery_error || r.error_message || '',
+            r.run_at || '',
+          ]
+            .map(campaignCsvSafe)
+            .join(',')
+        ),
+    });
+    return undefined;
+  } catch (err) {
+    if (!res.headersSent) return sendServerError(res, err);
+    return res.end();
   }
 }
 
@@ -1690,8 +2009,22 @@ async function updateCampaign(req, res) {
     if (req.body?.variants !== undefined) {
       patch.variants = Array.isArray(req.body.variants) ? req.body.variants : [];
     }
-    if (req.body?.recurrence !== undefined && ['once', 'daily', 'weekly', 'monthly'].includes(req.body.recurrence)) {
+    if (req.body?.recurrence !== undefined && ['once', 'daily', 'weekly', 'monthly', 'cron'].includes(req.body.recurrence)) {
       patch.recurrence = req.body.recurrence;
+    }
+    if (req.body?.cron_expression !== undefined || patch.recurrence === 'cron') {
+      const targetRec = patch.recurrence || existing.recurrence;
+      if (targetRec === 'cron') {
+        const expr = req.body?.cron_expression !== undefined ? req.body.cron_expression : existing.cron_expression;
+        const cronCheck = MessageComposer.validateCronExpression(expr);
+        if (!cronCheck.ok) {
+          mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+          return res.status(400).json({ success: false, error: cronCheck.error });
+        }
+        patch.cron_expression = cronCheck.expr;
+      } else if (patch.recurrence !== undefined) {
+        patch.cron_expression = null;
+      }
     }
     if (req.body?.scheduled_at !== undefined) {
       const normalized = normalizeScheduleDate(req.body.scheduled_at);
@@ -1921,6 +2254,7 @@ async function cloneCampaign(req, res) {
       tag_id: source.tag_id,
       static_targets: source.static_targets || [],
       recurrence: source.recurrence || 'once',
+      cron_expression: source.cron_expression || null,
       scheduled_at: scheduledAt,
       quiet_hours_respect: source.quiet_hours_respect,
       total_targets: source.total_targets || 0,
@@ -1967,6 +2301,15 @@ module.exports = {
   updateCampaign,
   cloneCampaign,
   getCampaignRuns,
+  exportCampaignRunsCsv,
+  listFlows,
+  createFlow,
+  updateFlow,
+  deleteFlow,
+  listSmartSynonyms,
+  createSmartSynonym,
+  updateSmartSynonym,
+  deleteSmartSynonym,
   pauseCampaign,
   resumeCampaign,
   cancelCampaign,

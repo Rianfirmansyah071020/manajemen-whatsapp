@@ -1,0 +1,347 @@
+'use strict';
+
+const fs = require('fs');
+const crypto = require('crypto');
+const { WaTransportAdapter } = require('./WaTransportAdapter');
+const mediaStore = require('../../utils/mediaStore');
+
+function normalizeDigits(raw) {
+  let digits = String(raw || '').replace(/[^\d]/g, '');
+  if (digits.startsWith('0')) {
+    digits = `62${digits.slice(1)}`;
+  }
+  return digits;
+}
+
+function inferCloudMediaKind(mimetype = '') {
+  const mime = String(mimetype || '').toLowerCase();
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  return 'document';
+}
+
+function mapCloudAckStatus(status) {
+  const clean = String(status || '').trim().toLowerCase();
+  if (clean === 'sent') return 'sent';
+  if (clean === 'delivered') return 'delivered';
+  if (clean === 'read') return 'read';
+  if (clean === 'failed') return 'failed';
+  return clean || 'sent';
+}
+
+class CloudApiDriver extends WaTransportAdapter {
+  constructor() {
+    super('cloud_api');
+  }
+
+  getGraphBaseUrl(driverConfig = {}) {
+    const base = String(process.env.META_GRAPH_API_BASE || 'https://graph.facebook.com').replace(/\/+$/, '');
+    const version = String(
+      driverConfig.cloudGraphVersion || process.env.META_GRAPH_API_VERSION || 'v21.0'
+    ).trim();
+    return `${base}/${version}`;
+  }
+
+  async _uploadMediaBuffer(baseUrl, phoneNumberId, accessToken, buffer, mimetype, filename) {
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', mimetype || 'application/octet-stream');
+    form.append('file', new Blob([buffer], { type: mimetype || 'application/octet-stream' }), filename || 'attachment');
+
+    const res = await fetch(`${baseUrl}/${encodeURIComponent(phoneNumberId)}/media`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: form,
+      signal: AbortSignal.timeout(25000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.id) {
+      const err = new Error(data?.error?.message || `Cloud API media upload gagal (${res.status})`);
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        err.nonRetryable = true;
+      }
+      throw err;
+    }
+    return String(data.id);
+  }
+
+  async _buildMediaObject(baseUrl, phoneNumberId, accessToken, spec, caption) {
+    const mimetype = spec.mimetype || 'application/octet-stream';
+    const mediaType = inferCloudMediaKind(mimetype);
+    const bodyObj = {};
+
+    if (spec.mediaUrl && /^https?:\/\//i.test(String(spec.mediaUrl))) {
+      bodyObj.link = String(spec.mediaUrl).trim();
+    } else if (spec.mediaPath) {
+      const resolvedPath = mediaStore.resolveMediaPath(spec.mediaPath);
+      if (!resolvedPath || !fs.existsSync(resolvedPath)) {
+        const err = new Error('File media Cloud API tidak ditemukan di disk');
+        err.nonRetryable = true;
+        throw err;
+      }
+      const buffer = await fs.promises.readFile(resolvedPath);
+      bodyObj.id = await this._uploadMediaBuffer(
+        baseUrl,
+        phoneNumberId,
+        accessToken,
+        buffer,
+        mimetype,
+        spec.filename || 'file'
+      );
+    } else if (spec.mediaBase64) {
+      const cleanB64 = String(spec.mediaBase64).replace(/^data:[^;]+;base64,/, '');
+      const buffer = Buffer.from(cleanB64, 'base64');
+      bodyObj.id = await this._uploadMediaBuffer(
+        baseUrl,
+        phoneNumberId,
+        accessToken,
+        buffer,
+        mimetype,
+        spec.filename || 'file'
+      );
+    } else {
+      const err = new Error('Lampiran media Cloud API kosong');
+      err.nonRetryable = true;
+      throw err;
+    }
+
+    if (caption && mediaType !== 'audio') {
+      bodyObj.caption = String(caption);
+    }
+    if (mediaType === 'document' && spec.filename) {
+      bodyObj.filename = String(spec.filename);
+    }
+    return { mediaType, bodyObj };
+  }
+
+  async _postMessage(baseUrl, phoneNumberId, accessToken, requestBody) {
+    const res = await fetch(`${baseUrl}/${encodeURIComponent(phoneNumberId)}/messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg = data?.error?.message || `Meta Cloud API HTTP ${res.status}`;
+      const err = new Error(errMsg);
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        err.nonRetryable = true;
+      }
+      throw err;
+    }
+    return data?.messages?.[0]?.id ? String(data.messages[0].id) : null;
+  }
+
+  async sendMessage(sessionRecord, payload = {}, mediaSpecs = []) {
+    const cfg = sessionRecord?.driver_config || {};
+    const phoneNumberId = String(cfg.cloudPhoneNumberId || '').trim();
+    const accessToken = String(cfg.cloudAccessToken || '').trim();
+
+    if (!phoneNumberId || !accessToken) {
+      const err = new Error('Kredensial Cloud API (cloudPhoneNumberId / cloudAccessToken) belum dikonfigurasi');
+      err.nonRetryable = true;
+      throw err;
+    }
+
+    const rawTo = String(payload.to || '').trim();
+    if (!rawTo) {
+      const err = new Error('Target nomor tujuan kosong');
+      err.nonRetryable = true;
+      throw err;
+    }
+    if (rawTo.endsWith('@g.us') || rawTo.endsWith('@lid')) {
+      const err = new Error('Meta WhatsApp Cloud API tidak mendukung pengiriman ke grup atau @lid secara langsung');
+      err.nonRetryable = true;
+      throw err;
+    }
+
+    const digits = normalizeDigits(rawTo.split('@')[0]);
+    if (digits.length < 8 || digits.length > 16) {
+      const err = new Error(`Format nomor tujuan Cloud API tidak valid: ${rawTo}`);
+      err.nonRetryable = true;
+      throw err;
+    }
+
+    const baseUrl = this.getGraphBaseUrl(cfg);
+    const contextObj = payload.quotedMessageId ? { message_id: String(payload.quotedMessageId) } : undefined;
+    const sentIds = [];
+
+    if (Array.isArray(mediaSpecs) && mediaSpecs.length > 0) {
+      const sharedCaption = payload.caption || payload.message || '';
+      for (let i = 0; i < mediaSpecs.length; i += 1) {
+        const spec = mediaSpecs[i];
+        const itemCaption = spec.caption !== undefined ? spec.caption : i === 0 ? sharedCaption : '';
+        const { mediaType, bodyObj } = await this._buildMediaObject(
+          baseUrl,
+          phoneNumberId,
+          accessToken,
+          spec,
+          itemCaption
+        );
+        const msgId = await this._postMessage(baseUrl, phoneNumberId, accessToken, {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: digits,
+          type: mediaType,
+          [mediaType]: bodyObj,
+          ...(contextObj ? { context: contextObj } : {}),
+        });
+        if (msgId) sentIds.push(msgId);
+      }
+    } else if (payload.location && Number.isFinite(Number(payload.location.latitude)) && Number.isFinite(Number(payload.location.longitude))) {
+      const msgId = await this._postMessage(baseUrl, phoneNumberId, accessToken, {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: digits,
+        type: 'location',
+        location: {
+          latitude: Number(payload.location.latitude),
+          longitude: Number(payload.location.longitude),
+          name: payload.location.name || undefined,
+          address: payload.location.address || payload.location.description || undefined,
+        },
+        ...(contextObj ? { context: contextObj } : {}),
+      });
+      if (msgId) sentIds.push(msgId);
+    } else if (payload.contact && payload.contact.name && payload.contact.phone) {
+      const cPhone = normalizeDigits(payload.contact.phone);
+      const msgId = await this._postMessage(baseUrl, phoneNumberId, accessToken, {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: digits,
+        type: 'contacts',
+        contacts: [
+          {
+            name: { formatted_name: String(payload.contact.name), first_name: String(payload.contact.name) },
+            phones: [{ phone: `+${cPhone}`, wa_id: cPhone, type: 'CELL' }],
+          },
+        ],
+        ...(contextObj ? { context: contextObj } : {}),
+      });
+      if (msgId) sentIds.push(msgId);
+    } else if (payload.template && payload.template.name) {
+      const msgId = await this._postMessage(baseUrl, phoneNumberId, accessToken, {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: digits,
+        type: 'template',
+        template: payload.template,
+        ...(contextObj ? { context: contextObj } : {}),
+      });
+      if (msgId) sentIds.push(msgId);
+    } else {
+      const text = String(payload.message || payload.text || '').trim();
+      if (!text) {
+        const err = new Error('Isi pesan teks Cloud API kosong');
+        err.nonRetryable = true;
+        throw err;
+      }
+      const msgId = await this._postMessage(baseUrl, phoneNumberId, accessToken, {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: digits,
+        type: 'text',
+        text: { preview_url: false, body: text },
+        ...(contextObj ? { context: contextObj } : {}),
+      });
+      if (msgId) sentIds.push(msgId);
+    }
+
+    return {
+      waMessageId: sentIds[0] || null,
+      waMessageIds: sentIds,
+      to: `${digits}@c.us`,
+      timestamp: Math.floor(Date.now() / 1000),
+    };
+  }
+
+  verifyWebhookSignature(rawBody, signatureHeader, appSecret) {
+    if (!appSecret) return false;
+    if (!signatureHeader || typeof signatureHeader !== 'string') return false;
+    const expected = `sha256=${crypto
+      .createHmac('sha256', String(appSecret))
+      .update(rawBody || Buffer.alloc(0))
+      .digest('hex')}`;
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(signatureHeader.trim(), 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  normalizeInboundWebhook(body = {}) {
+    const messages = [];
+    const statuses = [];
+    const entries = Array.isArray(body?.entry) ? body.entry : [];
+
+    for (const entry of entries) {
+      const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+      for (const change of changes) {
+        const value = change?.value || {};
+        const contacts = Array.isArray(value.contacts) ? value.contacts : [];
+        const contactNameByWa = new Map();
+        for (const c of contacts) {
+          if (c?.wa_id) {
+            contactNameByWa.set(normalizeDigits(c.wa_id), c.profile?.name || '');
+          }
+        }
+
+        const rawStatuses = Array.isArray(value.statuses) ? value.statuses : [];
+        for (const st of rawStatuses) {
+          if (!st?.id) continue;
+          statuses.push({
+            waMessageId: String(st.id),
+            status: mapCloudAckStatus(st.status),
+            recipientId: st.recipient_id ? normalizeDigits(st.recipient_id) : '',
+            timestamp: Number(st.timestamp || Math.floor(Date.now() / 1000)),
+            errors: Array.isArray(st.errors) ? st.errors : [],
+          });
+        }
+
+        const rawMsgs = Array.isArray(value.messages) ? value.messages : [];
+        for (const m of rawMsgs) {
+          if (!m?.id || !m?.from) continue;
+          const fromDigits = normalizeDigits(m.from);
+          const msgType = String(m.type || 'text').toLowerCase();
+          let bodyText = '';
+          if (msgType === 'text') bodyText = m.text?.body || '';
+          else if (msgType === 'button') bodyText = m.button?.text || '';
+          else if (msgType === 'interactive') {
+            bodyText = m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '';
+          } else if (m[msgType]?.caption) {
+            bodyText = m[msgType].caption;
+          } else {
+            bodyText = `[${msgType}]`;
+          }
+
+          messages.push({
+            waMessageId: String(m.id),
+            from: fromDigits ? `${fromDigits}@c.us` : String(m.from),
+            fromDigits,
+            senderName: contactNameByWa.get(fromDigits) || fromDigits,
+            messageType: msgType,
+            body: String(bodyText || ''),
+            timestamp: Number(m.timestamp || Math.floor(Date.now() / 1000)),
+            quotedMessageId: m.context?.id || null,
+            raw: m,
+          });
+        }
+      }
+    }
+
+    return { messages, statuses };
+  }
+}
+
+module.exports = {
+  CloudApiDriver,
+  normalizeDigits,
+  mapCloudAckStatus,
+};

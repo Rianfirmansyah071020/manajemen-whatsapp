@@ -180,11 +180,99 @@ for (const [groupName, terms] of Object.entries(CONCEPT_GROUPS)) {
   }
 }
 
+let cachedCustomSynonyms = {
+  version: -1,
+  globalMap: new Map(),
+  bySession: new Map(),
+  globalPatterns: [],
+  patternsBySession: new Map(),
+};
+
+function invalidateCustomSynonyms() {
+  global.__waCustomSynonymsVersion = (global.__waCustomSynonymsVersion || 0) + 1;
+  cachedCustomSynonyms.version = -1;
+}
+
+function escapeRegExp(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function getDynamicTermMap(sessionId = null) {
+  const currentVer = global.__waCustomSynonymsVersion || 0;
+  if (cachedCustomSynonyms.version !== currentVer) {
+    const globalMap = new Map();
+    const bySession = new Map();
+    const globalPatterns = [];
+    const patternsBySession = new Map();
+    try {
+      const db = require('../config/db');
+      if (db && typeof db.isDbOpen === 'function' && db.isDbOpen() && typeof db.listSmartSynonyms === 'function') {
+        const rows = db.listSmartSynonyms({ isActive: true });
+        for (const r of rows) {
+          const groupKey = `custom:${r.canonical_key}`;
+          const targetMap = r.session_id
+            ? (() => {
+                if (!bySession.has(r.session_id)) bySession.set(r.session_id, new Map());
+                return bySession.get(r.session_id);
+              })()
+            : globalMap;
+          const targetPatList = r.session_id
+            ? (() => {
+                if (!patternsBySession.has(r.session_id)) patternsBySession.set(r.session_id, []);
+                return patternsBySession.get(r.session_id);
+              })()
+            : globalPatterns;
+          const allTerms = [r.canonical_key, ...(Array.isArray(r.synonyms) ? r.synonyms : [])];
+          for (const rawTerm of allTerms) {
+            const clean = String(rawTerm || '').trim().toLowerCase();
+            if (!clean) continue;
+            const hasMulti = /[\s_-]+/.test(clean);
+            const collapsed = hasMulti ? clean.replace(/[^a-z0-9]+/g, '') : clean;
+            if (hasMulti && collapsed.length >= 3) {
+              const parts = clean.split(/[\s_-]+/).filter(Boolean).map(escapeRegExp);
+              if (parts.length >= 2) {
+                targetPatList.push([new RegExp(`\\b(?:${parts.join('[\\s_]+')})\\b`, 'g'), collapsed]);
+              }
+            }
+            const squeezed = collapsed.replace(/(.)\1+/g, '$1');
+            for (const key of new Set([clean, collapsed, squeezed])) {
+              if (!key) continue;
+              if (!targetMap.has(key)) targetMap.set(key, new Set());
+              targetMap.get(key).add(groupKey);
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall back safely when DB is unavailable in pure unit tests.
+    }
+    cachedCustomSynonyms = {
+      version: currentVer,
+      globalMap,
+      bySession,
+      globalPatterns,
+      patternsBySession,
+    };
+  }
+  const sMap = sessionId && cachedCustomSynonyms.bySession.has(sessionId) ? cachedCustomSynonyms.bySession.get(sessionId) : null;
+  const sPats =
+    sessionId && cachedCustomSynonyms.patternsBySession.has(sessionId)
+      ? cachedCustomSynonyms.patternsBySession.get(sessionId)
+      : null;
+  return {
+    globalMap: cachedCustomSynonyms.globalMap,
+    sessionMap: sMap,
+    multiwordPatterns: sPats
+      ? [...cachedCustomSynonyms.globalPatterns, ...sPats]
+      : cachedCustomSynonyms.globalPatterns,
+  };
+}
+
 function squeezeRepeats(word) {
   return String(word || '').replace(/(.)\1+/g, '$1');
 }
 
-function cleanTextForSmart(raw) {
+function cleanTextForSmart(raw, extraMaps = null) {
   let text = String(raw || '')
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -198,6 +286,11 @@ function cleanTextForSmart(raw) {
 
   for (const [rx, replacement] of MULTIWORD_CANONICAL_PATTERNS) {
     text = text.replace(rx, replacement);
+  }
+  if (extraMaps?.multiwordPatterns) {
+    for (const [rx, replacement] of extraMaps.multiwordPatterns) {
+      text = text.replace(rx, replacement);
+    }
   }
   return text.replace(/\s+/g, ' ').trim();
 }
@@ -270,7 +363,7 @@ function buildStemVariants(rawWord, baseStem) {
   return Array.from(variants).filter((v) => v.length >= 3);
 }
 
-function buildTokenProfile(rawToken) {
+function buildTokenProfile(rawToken, extraMaps = null) {
   const raw = String(rawToken || '').trim().toLowerCase();
   const squeezedRaw = squeezeRepeats(raw);
   const canonical = SLANG_CANONICAL_MAP[raw] || SLANG_CANONICAL_MAP[squeezedRaw] || raw;
@@ -284,6 +377,18 @@ function buildTokenProfile(rawToken) {
     const groups = TERM_TO_CONCEPT_GROUPS.get(probe);
     if (groups) {
       for (const g of groups) conceptGroups.add(g);
+    }
+    if (extraMaps?.globalMap) {
+      const gDyn = extraMaps.globalMap.get(probe);
+      if (gDyn) {
+        for (const g of gDyn) conceptGroups.add(g);
+      }
+    }
+    if (extraMaps?.sessionMap) {
+      const sDyn = extraMaps.sessionMap.get(probe);
+      if (sDyn) {
+        for (const g of sDyn) conceptGroups.add(g);
+      }
     }
   }
 
@@ -299,13 +404,14 @@ function buildTokenProfile(rawToken) {
   };
 }
 
-function tokenizeSmartText(rawText) {
-  const cleaned = cleanTextForSmart(rawText);
+function tokenizeSmartText(rawText, sessionId = null) {
+  const extraMaps = getDynamicTermMap(sessionId);
+  const cleaned = cleanTextForSmart(rawText, extraMaps);
   if (!cleaned) return { cleaned: '', tokens: [] };
   const parts = cleaned.split(/\s+/).filter(Boolean);
   return {
     cleaned,
-    tokens: parts.map(buildTokenProfile),
+    tokens: parts.map((tok) => buildTokenProfile(tok, extraMaps)),
   };
 }
 
@@ -384,11 +490,12 @@ function scoreTokenMatch(kwTok, msgTok) {
   return { score: 0, kind: 'none' };
 }
 
-function parseSmartClauses(rawKeyword) {
+function parseSmartClauses(rawKeyword, sessionId = null) {
   const clausesRaw = String(rawKeyword || '')
     .split(/[,;|\r\n]+/)
     .map((s) => s.trim())
     .filter(Boolean);
+  const extraMaps = getDynamicTermMap(sessionId);
 
   return clausesRaw.map((clauseText) => {
     const rawParts = clauseText.split(/\s+/).filter(Boolean);
@@ -408,7 +515,7 @@ function parseSmartClauses(rawKeyword) {
       }
     }
 
-    const posParsed = tokenizeSmartText(positiveWords.join(' '));
+    const posParsed = tokenizeSmartText(positiveWords.join(' '), sessionId);
     const nonStopTokens = posParsed.tokens.filter((t) => !STOPWORDS.has(t.canonical) && !STOPWORDS.has(t.squeezed));
     const coreTokens = nonStopTokens.length > 0 ? nonStopTokens : posParsed.tokens;
 
@@ -416,7 +523,7 @@ function parseSmartClauses(rawKeyword) {
       clauseText,
       cleanedPhrase: posParsed.cleaned,
       coreTokens,
-      excludedTokens: negativeWords.map(buildTokenProfile),
+      excludedTokens: negativeWords.map((w) => buildTokenProfile(w, extraMaps)),
     };
   }).filter((c) => c.coreTokens.length > 0);
 }
@@ -530,18 +637,18 @@ function evaluateSmartClause(clause, currentParsed, contextTokens = []) {
   };
 }
 
-function evaluateSmartKeywordMatch(rawKeyword, text, contextMessages = []) {
-  const currentParsed = tokenizeSmartText(text);
+function evaluateSmartKeywordMatch(rawKeyword, text, contextMessages = [], sessionId = null) {
+  const currentParsed = tokenizeSmartText(text, sessionId);
   if (currentParsed.tokens.length === 0) return { matched: false, score: 0, rankingScore: 0 };
 
-  const clauses = parseSmartClauses(rawKeyword);
+  const clauses = parseSmartClauses(rawKeyword, sessionId);
   if (clauses.length === 0) return { matched: false, score: 0, rankingScore: 0 };
 
   const contextTokens = [];
   for (const cm of Array.isArray(contextMessages) ? contextMessages : []) {
     const content = typeof cm === 'string' ? cm : cm?.content;
     if (!content) continue;
-    const parsedCtx = tokenizeSmartText(content);
+    const parsedCtx = tokenizeSmartText(content, sessionId);
     for (const tok of parsedCtx.tokens) {
       if (!STOPWORDS.has(tok.canonical) && !tok.conceptGroups.has('greeting_casual')) {
         contextTokens.push(tok);
@@ -600,7 +707,7 @@ function evaluateRuleMatch(rule, text, hasText = true, contextMessages = []) {
   }
 
   if (rule.match_type === 'smart') {
-    return evaluateSmartKeywordMatch(rawKeyword, text, contextMessages);
+    return evaluateSmartKeywordMatch(rawKeyword, text, contextMessages, rule.session_id || null);
   }
 
   // Legacy 'contains'
@@ -658,4 +765,5 @@ module.exports = {
   evaluateSmartKeywordMatch,
   evaluateRuleMatch,
   selectBestMatchingRule,
+  invalidateCustomSynonyms,
 };

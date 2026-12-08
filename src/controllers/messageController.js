@@ -4,7 +4,7 @@ const { normalizePhoneDigits } = require('../services/SessionManager');
 const QueueService = require('../services/QueueService');
 const WebhookService = require('../services/WebhookService');
 const MessageComposer = require('../services/MessageComposerService');
-const { isAdminOrMaster, canAccessTemplate } = require('../middlewares/authMiddleware');
+const { isAdminOrMaster, canAccessTemplate, hasMinSessionPermission } = require('../middlewares/authMiddleware');
 const mediaStore = require('../utils/mediaStore');
 const { streamCsvExport } = require('../utils/csvStream');
 const { sendServerError } = require('../utils/errorSanitizer');
@@ -24,7 +24,7 @@ function extractPersonalDigitsForOptOut(rawTarget) {
   return normalizePhoneDigits(bare);
 }
 
-function assertLogSessionAccess(auth, sessionId) {
+function assertLogSessionAccess(auth, sessionId, { minPermission = 'viewer' } = {}) {
   if (isAdminOrMaster(auth)) return null;
   if (auth.type === 'apikey' && auth.sessionId) {
     if (auth.sessionId !== sessionId) {
@@ -32,13 +32,20 @@ function assertLogSessionAccess(auth, sessionId) {
     }
     return null;
   }
-  if (auth.userId && !db.getUserSessionPermission(auth.userId, sessionId)) {
-    return { status: 403, error: 'Anda tidak memiliki akses ke sesi ini' };
+  if (auth.userId) {
+    const perm = db.getUserSessionPermission(auth.userId, sessionId);
+    if (!perm) {
+      return { status: 403, error: 'Anda tidak memiliki akses ke sesi ini' };
+    }
+    if (!hasMinSessionPermission(perm, minPermission)) {
+      return {
+        status: 403,
+        error: `Peran "${perm}" hanya diizinkan melakukan aksi tingkat "${minPermission}" atau lebih tinggi`,
+      };
+    }
+    return null;
   }
-  if (!auth.userId) {
-    return { status: 403, error: 'Akses sesi ditolak' };
-  }
-  return null;
+  return { status: 403, error: 'Akses sesi ditolak' };
 }
 
 function checkDailyQuota(session, requestedCount = 1) {
@@ -390,6 +397,19 @@ async function sendMessage(req, res) {
       respectQuietHours: db.parseStrictBoolean(respectQuietHours, false),
       bypassQuietHours: db.parseStrictBoolean(bypassQuietHours, false),
     });
+
+    const wantsHandoff =
+      req.body?.human_handoff === true ||
+      req.body?.pause_bot === true ||
+      Number(req.body?.pause_bot_minutes || 0) > 0 ||
+      db.getGatewaySetting('human_handoff_on_manual_reply', 'false') === 'true';
+    if (wantsHandoff && !recipient.endsWith('@g.us') && typeof db.setConversationHumanHandoff === 'function') {
+      const handoffMins =
+        Number(req.body?.pause_bot_minutes || 0) > 0
+          ? Number(req.body.pause_bot_minutes)
+          : Number(db.getGatewaySetting('human_handoff_minutes', '60')) || 60;
+      db.setConversationHumanHandoff(sessionId, recipient, { minutes: handoffMins });
+    }
 
     return res.status(202).json({
       success: true,
@@ -879,7 +899,7 @@ async function retryMessage(req, res) {
       return res.status(404).json({ success: false, error: 'Log pesan tidak ditemukan' });
     }
 
-    const deny = assertLogSessionAccess(req.auth, oldLog.session_id);
+    const deny = assertLogSessionAccess(req.auth, oldLog.session_id, { minPermission: 'agent' });
     if (deny) {
       return res.status(deny.status).json({ success: false, error: deny.error });
     }
@@ -1005,7 +1025,7 @@ async function retryBulkMessages(req, res) {
         skipped.push({ id, reason: 'Log tidak ditemukan' });
         continue;
       }
-      const deny = assertLogSessionAccess(req.auth, oldLog.session_id);
+      const deny = assertLogSessionAccess(req.auth, oldLog.session_id, { minPermission: 'agent' });
       if (deny) {
         skipped.push({ id, reason: deny.error });
         continue;
@@ -1234,6 +1254,7 @@ async function getConversations(req, res) {
       currentUserId: req.auth?.userId || null,
       ticketStatus: req.query.ticketStatus ? String(req.query.ticketStatus).trim() : '',
       archived: req.query.archived ? String(req.query.archived).trim() : 'exclude',
+      slaFilter: req.query.sla || req.query.slaFilter || 'all',
     });
     return res.json({
       success: true,
@@ -1440,7 +1461,7 @@ async function cancelQueuedLog(req, res) {
     if (!row) {
       return res.status(404).json({ success: false, error: 'Log pesan tidak ditemukan' });
     }
-    const deny = assertLogSessionAccess(req.auth, row.session_id);
+    const deny = assertLogSessionAccess(req.auth, row.session_id, { minPermission: 'agent' });
     if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
     if (!['queued', 'processing'].includes(row.status)) {
       return res.status(400).json({
@@ -1743,8 +1764,22 @@ async function deleteConversationNote(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Catatan internal tidak ditemukan' });
     }
-    const deny = assertLogSessionAccess(req.auth, existing.session_id);
+    const deny = assertLogSessionAccess(req.auth, existing.session_id, { minPermission: 'agent' });
     if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
+
+    if (!isAdminOrMaster(req.auth) && req.auth?.userId) {
+      const perm = db.getUserSessionPermission(req.auth.userId, existing.session_id);
+      const isAuthor =
+        existing.author_user_id === null ||
+        existing.author_user_id === undefined ||
+        Number(existing.author_user_id) === Number(req.auth.userId);
+      if (perm !== 'owner' && !isAuthor) {
+        return res.status(403).json({
+          success: false,
+          error: 'Anda hanya dapat menghapus catatan internal milik Anda sendiri',
+        });
+      }
+    }
 
     const deleted = db.deleteInternalNote(noteId, existing.session_id);
     if (deleted) {
@@ -1783,7 +1818,7 @@ async function starMessage(req, res) {
     if (String(targetLog.session_id) !== String(sessionId)) {
       return res.status(404).json({ success: false, error: 'Pesan tidak ditemukan pada sesi ini' });
     }
-    const deny = assertLogSessionAccess(req.auth, sessionId);
+    const deny = assertLogSessionAccess(req.auth, sessionId, { minPermission: 'agent' });
     if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
 
     const result = await SessionManager.starMessage(sessionId, {
@@ -1842,6 +1877,46 @@ async function muteConversation(req, res) {
   }
 }
 
+async function toggleConversationHandoff(req, res) {
+  try {
+    const sessionId = resolveSessionId(req);
+    const peer = String(req.params.peer || '').trim();
+    if (!sessionId || !peer) {
+      return res.status(400).json({ success: false, error: 'session_id dan peer wajib diisi' });
+    }
+    if (!db.getSessionById(sessionId)) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const active = req.body?.active !== false && req.body?.active !== 'false';
+    const defaultMins = Number(db.getGatewaySetting('human_handoff_minutes', '60')) || 60;
+    const minutes = active
+      ? Math.max(1, Math.min(10080, Math.floor(Number(req.body?.minutes || defaultMins) || defaultMins)))
+      : 0;
+    const until = db.setConversationHumanHandoff(sessionId, peer, { minutes });
+    const meta = db.getConversationMeta(sessionId, peer);
+    SessionManager._emit('inbox:meta_updated', meta);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: active ? 'inbox.handoff_enable' : 'inbox.handoff_clear',
+      target: `${sessionId}:${meta?.peer_key || peer}`,
+      detail: active ? `Pause bot ${minutes} menit hingga ${until}` : 'Mode bot diaktifkan kembali',
+      ip_address: req.ip || null,
+    });
+    return res.json({
+      success: true,
+      data: {
+        session_id: sessionId,
+        peer: meta?.peer_key || peer,
+        active,
+        human_handled_until: until,
+        meta,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 async function getAnalytics(req, res) {
   try {
     let sessionId = req.query.session_id ? String(req.query.session_id).trim() : null;
@@ -1894,5 +1969,6 @@ module.exports = {
   starMessage,
   archiveConversation,
   muteConversation,
+  toggleConversationHandoff,
   getAnalytics,
 };

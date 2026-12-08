@@ -10,6 +10,7 @@ const state = {
   settingsCache: new Map(),
   settingsCacheLoaded: false,
   summaryStatsCache: new Map(),
+  analyticsCache: new Map(),
   messageTokenDefaultsCache: new Map(),
 };
 
@@ -44,6 +45,7 @@ function closeDb() {
   state.settingsCache.clear();
   state.settingsCacheLoaded = false;
   state.summaryStatsCache.clear();
+  state.analyticsCache.clear();
   state.messageTokenDefaultsCache.clear();
   if (state.dbInstance) {
     try {
@@ -75,6 +77,7 @@ const SUMMARY_STATS_TTL_MS = 1500;
 
 function invalidateGatewaySummaryStatsCache() {
   state.summaryStatsCache.clear();
+  state.analyticsCache.clear();
 }
 
 

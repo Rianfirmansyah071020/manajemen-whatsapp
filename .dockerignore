@@ -1,0 +1,14 @@
+node_modules/
+.git/
+.env
+.env.*
+!.env.example
+data/
+logs/
+coverage/
+.wwebjs_auth/
+.wwebjs_cache/
+*.log
+npm-debug.log*
+playwright-report/
+test-results/

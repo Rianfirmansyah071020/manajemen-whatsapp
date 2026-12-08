@@ -18,7 +18,7 @@ import { apiFetch, downloadAuthorizedFile } from './api.js';
 import { loadSessions, updateInboxSessionSelectUnread } from './sessions.js';
 import { syncDashboardHash, updateAuthChrome } from './router.js';
 
-const { escapeHtml, formatStatusLabel, formatTime, debounce, canonicalPeerKeyClient } = window.GwUtils;
+const { escapeHtml, formatStatusLabel, formatTime, formatWaitDuration, debounce, canonicalPeerKeyClient, promptDialogValue } = window.GwUtils;
 
 const historyTracker = createRequestTracker();
 const inboxListTracker = createRequestTracker();
@@ -807,6 +807,19 @@ function renderInboxConversations() {
         : '';
       const mutedTag = c.isMuted ? ' | Bisu' : '';
       const archivedTag = c.isArchived ? ' | Arsip' : '';
+      const waitSecs = Number(c.waitSeconds || 0);
+      const slaBadge =
+        waitSecs >= 900
+          ? `<span class="app-badge app-badge-danger text-[11px]" title="Belum dibalas">SLA ${escapeHtml(formatWaitDuration(waitSecs))}</span>`
+          : waitSecs >= 300
+            ? `<span class="app-badge app-badge-amber text-[11px]" title="Belum dibalas">SLA ${escapeHtml(formatWaitDuration(waitSecs))}</span>`
+            : waitSecs > 0
+              ? `<span class="app-badge app-badge-emerald text-[11px]" title="Menunggu balasan">${escapeHtml(formatWaitDuration(waitSecs))}</span>`
+              : '';
+      const handoffActive = Boolean(c.humanHandledUntil && Date.parse(`${String(c.humanHandledUntil).replace(' ', 'T')}Z`) > Date.now());
+      const handoffBadge = handoffActive
+        ? '<span class="app-badge app-badge-sky text-[11px]" title="Bot dijeda untuk petugas">Mode Petugas</span>'
+        : '';
       const displayTime = c.lastAt || c.lastTime;
       const dirPrefix = c.lastDirection === 'inbound' ? 'Masuk: ' : 'Keluar: ';
       return `
@@ -816,6 +829,8 @@ function renderInboxConversations() {
             <div class="flex items-center justify-between gap-2">
               <span class="font-bold app-text-primary truncate">${escapeHtml(c.name || c.peer)}</span>
               <span class="inline-flex items-center gap-1 shrink-0">
+                ${slaBadge}
+                ${handoffBadge}
                 ${ticketBadge}
                 ${assigneePill}
                 ${unreadPill}
@@ -869,6 +884,9 @@ export async function loadInboxConversations(page = 1, { append = false } = {}) 
     }
     if (state.inboxFilter?.archived && state.inboxFilter.archived !== 'exclude') {
       params.set('archived', state.inboxFilter.archived);
+    }
+    if (state.inboxFilter?.slaFilter && state.inboxFilter.slaFilter !== 'all') {
+      params.set('sla', state.inboxFilter.slaFilter);
     }
 
     const res = await apiFetch(`/api/messages/conversations?${params.toString()}`, {
@@ -971,10 +989,17 @@ function renderInboxPeerHeader(conv) {
   const ticketVal = conv.ticketStatus || 'open';
   const showClaim = Boolean(state.currentUser?.id) && Number(conv.assignedUserId) !== Number(state.currentUser.id);
   const notesCount = Array.isArray(state.inboxNotes) ? state.inboxNotes.length : 0;
+  const handoffUntilMs = conv.humanHandledUntil ? Date.parse(`${String(conv.humanHandledUntil).replace(' ', 'T')}Z`) : NaN;
+  const handoffActive = Number.isFinite(handoffUntilMs) && handoffUntilMs > Date.now();
   const optBtn = !isGroup
     ? `<button type="button" id="btnInboxToggleOptOut" class="app-btn app-btn-xs ${
         conv.isOptedOut ? 'app-btn-primary' : 'app-btn-amber'
       } shrink-0">${conv.isOptedOut ? 'Aktifkan (Opt-In)' : 'Tandai Opt-Out'}</button>`
+    : '';
+  const handoffBtn = !isGroup
+    ? `<button type="button" data-inbox-toggle-handoff="${handoffActive ? '0' : '1'}" class="app-btn app-btn-xs ${
+        handoffActive ? 'app-btn-amber' : 'app-btn-secondary'
+      } shrink-0">${handoffActive ? 'Aktifkan Bot Kembali' : 'Mode Petugas (Jeda Bot)'}</button>`
     : '';
   headerEl.innerHTML = `
     <div class="space-y-2">
@@ -983,6 +1008,7 @@ function renderInboxPeerHeader(conv) {
           <span class="font-bold text-sm app-text-primary">${escapeHtml(conv.name || conv.peer)}</span>
           <span class="font-mono app-text-muted truncate">${escapeHtml(conv.peer)} (${escapeHtml(conv.session_id)})</span>
           ${conv.isOptedOut ? '<span class="app-badge app-badge-danger text-[11px]">Opt-Out</span>' : ''}
+          ${handoffActive ? '<span class="app-badge app-badge-sky text-[11px]">Mode Petugas Aktif</span>' : ''}
           ${conv.isMuted ? '<span class="app-badge app-badge-neutral text-[11px]">Dibisukan</span>' : ''}
           ${conv.isArchived ? '<span class="app-badge app-badge-amber text-[11px]">Arsip</span>' : ''}
         </div>
@@ -993,6 +1019,7 @@ function renderInboxPeerHeader(conv) {
           <button type="button" data-inbox-open-profile="1" class="app-btn app-btn-xs app-btn-secondary shrink-0">
             Profil &amp; Blokir
           </button>
+          ${handoffBtn}
           <button type="button" data-inbox-toggle-mute="1" class="app-btn app-btn-xs app-btn-secondary shrink-0">
             ${conv.isMuted ? 'Bunyikan' : 'Bisukan'}
           </button>
@@ -1905,6 +1932,10 @@ export function bindHistoryEvents() {
     state.inboxFilter.archived = e.target.value || 'exclude';
     loadInboxConversations(1);
   });
+  byId('inboxSlaFilter')?.addEventListener('change', (e) => {
+    state.inboxFilter.slaFilter = e.target.value || 'all';
+    loadInboxConversations(1);
+  });
 
   byId('btnRefreshInbox')?.addEventListener('click', () => loadInboxConversations(1));
 
@@ -1983,35 +2014,14 @@ export function bindHistoryEvents() {
   byId('btnNewInboxChat')?.addEventListener('click', async () => {
     const sid = byId('inboxSessionSelect')?.value;
     if (!sid) return showToast('Pilih akun WhatsApp terlebih dahulu', 'warn');
-    let rawPeer = null;
-    if (window.Swal && typeof window.Swal.fire === 'function') {
-      const res = await window.Swal.fire({
-        title: 'Mulai Obrolan Baru',
-        input: 'text',
-        inputLabel: 'Nomor WhatsApp (mis. 62812... / 0812...) atau ID Grup (@g.us)',
-        inputPlaceholder: '6281234567890',
-        showCancelButton: true,
-        confirmButtonText: 'Buka Obrolan',
-        cancelButtonText: 'Batal',
-        customClass: {
-          popup: 'app-swal-popup',
-          title: 'app-swal-title',
-          htmlContainer: 'app-swal-text',
-          input: 'app-swal-input',
-          inputLabel: 'app-swal-input-label',
-          actions: 'app-swal-actions',
-          confirmButton: 'app-btn app-btn-primary text-xs',
-          cancelButton: 'app-btn app-btn-secondary text-xs',
-        },
-        buttonsStyling: false,
-      });
-      if (!res.isConfirmed) return;
-      rawPeer = String(res.value || '').trim();
-    } else {
-      const prompted = window.prompt('Masukkan nomor WhatsApp (62812...) atau ID Grup (@g.us):');
-      if (!prompted) return;
-      rawPeer = prompted.trim();
-    }
+    const promptedPeer = await promptDialogValue({
+      title: 'Mulai Obrolan Baru',
+      inputLabel: 'Nomor WhatsApp (mis. 62812... / 0812...) atau ID Grup (@g.us)',
+      inputPlaceholder: '6281234567890',
+      confirmButtonText: 'Buka Obrolan',
+    });
+    if (!promptedPeer) return;
+    const rawPeer = promptedPeer.trim();
     const peer = canonicalPeerKeyClient(rawPeer);
     if (!peer || peer.length < 6) return showToast('Nomor tujuan tidak valid', 'warn');
     if (!state.inboxConversations.some((c) => c.peer === peer)) {
@@ -2171,6 +2181,26 @@ export function bindHistoryEvents() {
         if (res.data?.meta) handleInboxMetaUpdatedEvent(res.data.meta);
         showToast(nextArch ? 'Percakapan diarsipkan' : 'Percakapan dikeluarkan dari arsip', 'info');
         loadInboxConversations(1);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const handoffToggleBtn = e.target.closest('[data-inbox-toggle-handoff]');
+    if (handoffToggleBtn) {
+      const enableHandoff = handoffToggleBtn.dataset.inboxToggleHandoff === '1';
+      try {
+        const res = await apiFetch(
+          `/api/messages/conversations/${encodeURIComponent(conv.peer)}/handoff?session_id=${encodeURIComponent(conv.session_id)}`,
+          { method: 'POST', body: JSON.stringify({ active: enableHandoff }) }
+        );
+        const until = res.data?.human_handled_until || null;
+        conv.humanHandledUntil = until;
+        const listTarget = state.inboxConversations.find((c) => c.peer === conv.peer);
+        if (listTarget) listTarget.humanHandledUntil = until;
+        renderInboxPeerHeader(conv);
+        renderInboxConversations();
+        showToast(enableHandoff ? 'Mode Petugas aktif (bot dijeda)' : 'Bot auto-reply diaktifkan kembali', 'info');
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -2411,22 +2441,15 @@ export function bindHistoryEvents() {
       const waMessageId = editBtn.dataset.editMsg;
       const prevText = editBtn.dataset.editText || '';
       const conv = state.inboxActiveConv;
-      let nextContent = null;
-      const swalRes = await fireInboxSwal({
+      const promptedEdit = await promptDialogValue({
         title: 'Ubah Teks Pesan Terkirim',
-        input: 'textarea',
+        inputType: 'textarea',
         inputValue: prevText,
         inputLabel: 'Catatan: WhatsApp hanya mengizinkan edit dalam jendela waktu singkat.',
         confirmButtonText: 'Simpan Perubahan',
       });
-      if (swalRes) {
-        if (!swalRes.isConfirmed) return;
-        nextContent = String(swalRes.value ?? '').trim();
-      } else {
-        const prompted = window.prompt('Isi teks baru:', prevText);
-        if (prompted === null) return;
-        nextContent = prompted.trim();
-      }
+      if (promptedEdit === null) return;
+      const nextContent = promptedEdit.trim();
       if (!nextContent) return showToast('Teks pesan baru tidak boleh kosong', 'warn');
       try {
         await apiFetch('/api/messages/edit', {
@@ -2444,22 +2467,14 @@ export function bindHistoryEvents() {
     if (forwardBtn && state.inboxActiveConv) {
       const waMessageId = forwardBtn.dataset.forwardMsg;
       const conv = state.inboxActiveConv;
-      let targetTo = '';
-      const swalRes = await fireInboxSwal({
+      const promptedFwd = await promptDialogValue({
         title: 'Teruskan Pesan WhatsApp',
-        input: 'text',
         inputLabel: 'Masukkan nomor WA (08.../628...) atau ID Grup (@g.us) tujuan:',
         inputPlaceholder: '6281234567890',
         confirmButtonText: 'Teruskan',
       });
-      if (swalRes) {
-        if (!swalRes.isConfirmed) return;
-        targetTo = String(swalRes.value ?? '').trim();
-      } else {
-        const prompted = window.prompt('Nomor / ID Grup tujuan:');
-        if (prompted === null) return;
-        targetTo = prompted.trim();
-      }
+      if (promptedFwd === null) return;
+      const targetTo = promptedFwd.trim();
       if (!targetTo) return showToast('Tujuan penerusan wajib diisi', 'warn');
       try {
         await apiFetch('/api/messages/forward', {
@@ -2646,7 +2661,18 @@ export function bindHistoryEvents() {
         return;
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.isComposing) {
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      const list = state.inboxConversations || [];
+      if (list.length > 0) {
+        e.preventDefault();
+        const curIdx = list.findIndex((c) => c.peer === state.inboxActiveConv?.peer);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx = curIdx === -1 ? 0 : (curIdx + delta + list.length) % list.length;
+        openInboxThread(list[nextIdx].peer);
+      }
+      return;
+    }
+    if ((e.key === 'Enter' && (e.ctrlKey || (!e.shiftKey && !e.altKey))) && !e.isComposing) {
       e.preventDefault();
       byId('inboxReplyForm')?.requestSubmit();
     }

@@ -8,8 +8,12 @@ const QueueService = require('./QueueService');
 const WebhookService = require('./WebhookService');
 const MessageComposer = require('./MessageComposerService');
 const AutoReplySmartEngine = require('./AutoReplySmartEngine');
+const FlowEngineService = require('./FlowEngineService');
 const { appendFileLog } = require('../utils/logger');
 const mediaStore = require('../utils/mediaStore');
+const { WwebjsDriver } = require('./drivers/WwebjsDriver');
+const { CloudApiDriver } = require('./drivers/CloudApiDriver');
+const { getDriverCapabilities } = require('./drivers/WaTransportAdapter');
 
 const SESSION_ID_PATTERN = /^[a-zA-Z0-9_-]{2,64}$/;
 const MAX_INBOUND_MEDIA_BYTES = 10 * 1024 * 1024;
@@ -17,35 +21,6 @@ const MAX_OUTBOUND_MEDIA_FETCH_BYTES = 25 * 1024 * 1024;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function resolveExecutablePath() {
-  const configured = process.env.PUPPETEER_EXECUTABLE_PATH;
-  if (configured && fs.existsSync(configured)) {
-    return configured;
-  }
-
-  try {
-    const puppeteer = require('puppeteer');
-    const bundled = puppeteer.executablePath();
-    if (bundled && fs.existsSync(bundled)) {
-      return bundled;
-    }
-  } catch {
-    // Fallback to OS browser discovery when bundled Chromium is absent.
-  }
-
-  const candidates = [
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ];
-
-  return candidates.find((candidate) => fs.existsSync(candidate));
 }
 
 function normalizePhoneDigits(raw) {
@@ -62,6 +37,7 @@ class SessionManager {
     this.clients = new Map();
     this.states = new Map();
     this.initLocks = new Map();
+    this.wakeLocks = new Map();
     this.sessionGenerations = new Map();
     this.reconnectTimers = new Map();
     this.autoReplyCooldowns = new Map();
@@ -72,6 +48,8 @@ class SessionManager {
     this.apiEditedWaIds = new Map();
     this.inFlightInboundWaIds = new Set();
     this.activeOutboundSends = new Map();
+    this.wwebjsDriver = new WwebjsDriver();
+    this.cloudApiDriver = new CloudApiDriver();
     this.shuttingDown = false;
     this.isRestoring = false;
     this.restoringPromise = null;
@@ -339,31 +317,11 @@ class SessionManager {
     return numberId;
   }
 
-  _createWhatsAppClient(sessionId) {
-    const executablePath = resolveExecutablePath();
-    return new Client({
-      authStrategy: new LocalAuth({
-        clientId: sessionId,
-        dataPath: this.getAuthBasePath(),
-      }),
-      puppeteer: {
-        headless: true,
-        ...(executablePath ? { executablePath } : {}),
-        args: [
-          '--no-sandbox',
-          '--disable-setuid-sandbox',
-          '--disable-dev-shm-usage',
-          '--disable-accelerated-2d-canvas',
-          '--no-first-run',
-          '--no-zygote',
-          '--disable-gpu',
-          '--disable-extensions',
-          '--disable-background-timer-throttling',
-          '--disable-renderer-backgrounding',
-          '--mute-audio',
-          '--js-flags=--max-old-space-size=256',
-        ],
-      },
+  _createWhatsAppClient(sessionId, sessionRecord = null) {
+    return this.wwebjsDriver.createClient({
+      sessionId,
+      dataPath: this.getAuthBasePath(),
+      proxyUrl: sessionRecord?.driver_config?.proxyUrl || null,
     });
   }
 
@@ -540,6 +498,7 @@ class SessionManager {
     client.on('loading_screen', (percent, message) => {
       if (!this._isCurrentGeneration(sessionId, gen)) return;
       bindPupDisconnect();
+      this.wwebjsDriver.attachProxyAuthentication(client).catch(() => {});
       const pct = Number(percent) || 0;
       this._setState(sessionId, { loadingPercent: pct });
       this._emit('session:loading', {
@@ -554,6 +513,7 @@ class SessionManager {
         return;
       }
       bindPupDisconnect();
+      this.wwebjsDriver.attachProxyAuthentication(client).catch(() => {});
       this._setState(sessionId, {
         status: 'authenticated',
         qrDataUrl: null,
@@ -657,34 +617,7 @@ class SessionManager {
         const session = db.getSessionById(sessionId);
         const isGroup = String(msg.from || '').endsWith('@g.us');
         const contentPreview = this._formatInboundPreview(msg);
-        const declaredSize = Number(msg._data?.size || 0);
-
-        let storedMedia = null;
-        if (
-          msg.hasMedia &&
-          typeof msg.downloadMedia === 'function' &&
-          (declaredSize === 0 || declaredSize <= MAX_INBOUND_MEDIA_BYTES)
-        ) {
-          try {
-            const media = await Promise.race([
-              msg.downloadMedia(),
-              new Promise((resolve) => setTimeout(() => resolve(null), 5000)),
-            ]);
-            if (media && media.data) {
-              const rawBytesEstimate = Math.floor((media.data.length * 3) / 4);
-              if (rawBytesEstimate <= MAX_INBOUND_MEDIA_BYTES) {
-                storedMedia = await mediaStore.storeBase64MediaAsync({
-                  base64: media.data,
-                  mimetype: media.mimetype || 'application/octet-stream',
-                  filename: media.filename || `inbound_${msg.type || 'file'}`,
-                  subdir: 'inbound',
-                });
-              }
-            }
-          } catch {
-            // Keep placeholder log entry if inbound media download fails.
-          }
-        }
+        let storedMedia = await this._downloadAndStoreInboundMedia(msg);
 
         if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) return;
         if (waMessageId && typeof db.getMessageLogByWaId === 'function' && db.getMessageLogByWaId(waMessageId, sessionId)) {
@@ -804,11 +737,16 @@ class SessionManager {
 
       const targetJid = msg.to || msg.from;
       if (!targetJid || targetJid === 'status@broadcast') return;
+      const resolvedTargetPhone =
+        !String(targetJid).endsWith('@g.us') && String(targetJid).endsWith('@lid')
+          ? await this._resolvePhoneFromJid(client, targetJid)
+          : '';
+      const storedTargetNumber = resolvedTargetPhone || targetJid;
 
       const logEntry = db.createMessageLog({
         session_id: sessionId,
         direction: 'outbound',
-        target_number: targetJid,
+        target_number: storedTargetNumber,
         sender_jid: null,
         message_type: msg.type || 'text',
         content: this._formatInboundPreview(msg),
@@ -1011,6 +949,9 @@ class SessionManager {
         return;
       }
 
+      // Pause session queue IMMEDIATELY before async Chromium teardown so workers cannot pull jobs mid-disconnect.
+      QueueService.pauseSessionQueue(sessionId, { auto: true }).catch(() => {});
+
       await this._destroyClientInstance(sessionId, client);
       const state = this.getState(sessionId);
       if (
@@ -1036,8 +977,6 @@ class SessionManager {
       ]);
       const isTerminal = terminalDisconnects.has(upperReason);
       const nextStatus = isLogout ? 'logged_out' : 'disconnected';
-
-      QueueService.pauseSessionQueue(sessionId, { auto: true }).catch(() => {});
 
       this._setState(sessionId, {
         status: nextStatus,
@@ -1204,6 +1143,73 @@ class SessionManager {
     return { handled: true, autoRejected: true, repliedLogId: null };
   }
 
+  async _enqueueAutomatedReply(
+    sessionId,
+    {
+      to,
+      message,
+      mediaUrl = null,
+      quotedMessageId = null,
+      triggeredBy = 'auto_reply',
+    } = {}
+  ) {
+    if (!sessionId || !to || (!message && !mediaUrl)) return null;
+    if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) return null;
+
+    const session = db.getSessionById(sessionId);
+    const hasMedia = Boolean(mediaUrl);
+    const isLocalMedia = hasMedia && String(mediaUrl).startsWith('local://');
+    const logPayload = {
+      session_id: sessionId,
+      direction: 'outbound',
+      target_number: String(to),
+      message_type: hasMedia ? 'media' : 'text',
+      content: String(message || ''),
+      media_url: hasMedia ? mediaUrl : null,
+      quoted_message_id: quotedMessageId ? String(quotedMessageId) : null,
+      status: 'queued',
+      triggered_by: triggeredBy,
+    };
+
+    let logEntry;
+    if (session && typeof db.reserveDailyQuotaAndInsertLogs === 'function') {
+      const effectiveDailyLimit = db.getSessionEffectiveDailyLimit(session);
+      const resv = db.reserveDailyQuotaAndInsertLogs({
+        sessionId,
+        dailyLimit: effectiveDailyLimit,
+        requestedCount: 1,
+        entries: [logPayload],
+      });
+      if (!resv.ok) {
+        this._emitLog(
+          sessionId,
+          'warn',
+          `Balasan otomatis (${triggeredBy}) dilewati: kuota harian sesi tercapai (${resv.usedToday}/${resv.limit})`
+        );
+        return null;
+      }
+      logEntry = resv.inserted[0];
+    } else {
+      logEntry = db.createMessageLog(logPayload);
+    }
+
+    await QueueService.enqueue(sessionId, {
+      logId: logEntry.id,
+      to,
+      message: String(message || ''),
+      ...(quotedMessageId ? { quotedMessageId: String(quotedMessageId) } : {}),
+      respectQuietHours: true,
+      ...(hasMedia
+        ? {
+            ...(isLocalMedia ? { mediaRef: mediaUrl } : { mediaUrl }),
+            caption: String(message || ''),
+          }
+        : {}),
+    }).catch(() => {});
+
+    return logEntry;
+  }
+
   async _handleInboundAutomation(
     sessionId,
     fromJid,
@@ -1222,6 +1228,7 @@ class SessionManager {
     const rawPrefix = String(fromJid || '').split('@')[0];
     const isLid = String(fromJid || '').endsWith('@lid');
     const phone = resolvedPhone || (isLid ? '' : normalizePhoneDigits(rawPrefix));
+    const peerKey = !isGroup && !isLid && phone ? phone : fromJid;
 
     if (!isGroup && text) {
       const autoOptOut = db.getGatewaySetting('auto_optout_enabled', 'true') === 'true';
@@ -1230,7 +1237,14 @@ class SessionManager {
           .split(',')
           .map((k) => k.trim().toUpperCase())
           .filter(Boolean);
+        const resubKeywords = String(
+          db.getGatewaySetting('auto_optout_resubscribe_keywords', 'MULAI,AKTIFKAN,SUBSCRIBE')
+        )
+          .split(',')
+          .map((k) => k.trim().toUpperCase())
+          .filter(Boolean);
         const upper = text.toUpperCase();
+
         if (keywords.includes(upper)) {
           if (phone && phone.length >= 8 && phone.length <= 16) {
             const existing = db.getSessionContactByPhone(sessionId, phone);
@@ -1257,8 +1271,99 @@ class SessionManager {
             this._emitLog(sessionId, 'info', `Kontak ${phone} ditandai opt-out (${upper})`);
             const session = db.getSessionById(sessionId);
             WebhookService.dispatch(session, 'contact.opted_out', { phone_number: phone, keyword: upper }).catch(() => {});
+
+            const confirmReply = String(db.getGatewaySetting('auto_optout_reply', '') || '').trim();
+            if (confirmReply) {
+              await this._enqueueAutomatedReply(sessionId, {
+                to: fromJid,
+                message: confirmReply,
+                quotedMessageId,
+                triggeredBy: 'auto_optout',
+              });
+            }
             return { optedOut: true, phone };
           }
+        }
+
+        if (resubKeywords.includes(upper)) {
+          if (phone && phone.length >= 8 && phone.length <= 16) {
+            const existing = db.getSessionContactByPhone(sessionId, phone);
+            if (existing && existing.is_opted_out) {
+              db.setContactOptOutByPhone(sessionId, phone, false);
+              if (typeof db.removeGlobalBlocklist === 'function') {
+                try {
+                  db.removeGlobalBlocklist(phone);
+                } catch {}
+              }
+              this._emitLog(sessionId, 'info', `Kontak ${phone} diaktifkan kembali (${upper})`);
+              const session = db.getSessionById(sessionId);
+              WebhookService.dispatch(session, 'contact.resubscribed', {
+                phone_number: phone,
+                keyword: upper,
+              }).catch(() => {});
+              const resubReply = String(db.getGatewaySetting('auto_resubscribe_reply', '') || '').trim();
+              if (resubReply) {
+                await this._enqueueAutomatedReply(sessionId, {
+                  to: fromJid,
+                  message: resubReply,
+                  quotedMessageId,
+                  triggeredBy: 'auto_resubscribe',
+                });
+              }
+              return { resubscribed: true, phone };
+            }
+          }
+        }
+      }
+
+      if (typeof db.isConversationHumanHandled === 'function' && db.isConversationHumanHandled(sessionId, peerKey)) {
+        this._emitLog(
+          sessionId,
+          'info',
+          `Bot & flow dijeda untuk ${peerKey} karena mode penanganan petugas (human-handoff) sedang aktif`
+        );
+        return { skipped: 'human_handoff', peer: peerKey };
+      }
+
+      if (typeof FlowEngineService?.processInboundMessage === 'function') {
+        const flowRes = await FlowEngineService.processInboundMessage({
+          sessionId,
+          fromJid,
+          resolvedPhone: phone,
+          isGroup,
+          body: text,
+          notifyName,
+        });
+        if (flowRes && flowRes.handled) {
+          for (let i = 0; i < (flowRes.replies || []).length; i += 1) {
+            await this._enqueueAutomatedReply(sessionId, {
+              to: fromJid,
+              message: flowRes.replies[i],
+              quotedMessageId: i === 0 ? quotedMessageId : null,
+              triggeredBy: `flow:${flowRes.flowId}`,
+            });
+          }
+          if (flowRes.handoff) {
+            const session = db.getSessionById(sessionId);
+            this._emit('inbox:handoff', {
+              session_id: sessionId,
+              peer: peerKey,
+              flowId: flowRes.flowId,
+              humanHandledUntil: flowRes.handoff.humanHandledUntil,
+            });
+            WebhookService.dispatch(session, 'flow.handoff', {
+              peer: peerKey,
+              flowId: flowRes.flowId,
+              flowName: flowRes.flowName,
+              humanHandledUntil: flowRes.handoff.humanHandledUntil,
+            }).catch(() => {});
+          }
+          this._emitLog(
+            sessionId,
+            'info',
+            `Flow #${flowRes.flowId} ("${flowRes.flowName || 'Flow'}") menanggapi ${peerKey}`
+          );
+          return flowRes;
         }
       }
     }
@@ -1337,72 +1442,117 @@ class SessionManager {
   ) {
     const text = String(rawBody || '').trim();
     const rules = db.getActiveAutoReplies(sessionId);
-    if (!rules || rules.length === 0) return null;
-
     const isLid = String(fromJid || '').endsWith('@lid');
     const phone = resolvedPhone || (!isGroup && !isLid ? normalizePhoneDigits(String(fromJid || '').split('@')[0]) : '');
     const cooldownIdentity = isGroup ? senderJid || phone || fromJid : phone || fromJid;
     const nowMs = Date.now();
 
-    const normalRules = rules.filter((r) => !r.is_fallback);
-    const fallbackRules = rules.filter((r) => r.is_fallback);
-
-    const allowedNormalRules = normalRules.filter((rule) =>
-      this._isAutoReplyInScheduleAndAllowed(rule, { isGroup })
-    );
-    const hasSmartRule = allowedNormalRules.some((r) => r.match_type === 'smart');
-    let contextMessages = [];
-    if (hasSmartRule && hasText && text && typeof db.getRecentPeerContextMessages === 'function') {
-      try {
-        const peerForCtx = !isGroup && !isLid && phone ? phone : fromJid;
-        contextMessages = db.getRecentPeerContextMessages(sessionId, peerForCtx, {
-          excludeLogId: inboundLogId,
-          withinMinutes: 5,
-          limit: 4,
-        });
-      } catch {
-        contextMessages = [];
-      }
-    }
-
     let matched = null;
     let matchedEval = null;
     let blockedByCooldown = false;
 
-    const { winner } = AutoReplySmartEngine.selectBestMatchingRule(allowedNormalRules, text, {
-      hasText,
-      contextMessages,
-    });
-    if (winner) {
-      const remainSec = this._getAutoReplyCooldownRemainingSec(sessionId, winner.rule, cooldownIdentity, nowMs);
-      if (remainSec > 0) {
-        blockedByCooldown = true;
-        this._emitLog(
-          sessionId,
-          'info',
-          `Auto-reply "${winner.rule.keyword}" (${winner.rule.match_type}) dilewati untuk ${phone || fromJid}: jeda cooldown aktif (${remainSec} dtk)`
-        );
-      } else {
-        matched = winner.rule;
-        matchedEval = winner.evalRes;
-      }
-    }
+    if (rules && rules.length > 0) {
+      const normalRules = rules.filter((r) => !r.is_fallback);
+      const fallbackRules = rules.filter((r) => r.is_fallback);
 
-    if (!matched && !blockedByCooldown) {
-      for (const rule of fallbackRules) {
-        if (!this._isAutoReplyInScheduleAndAllowed(rule, { isGroup })) continue;
-        const remainSec = this._getAutoReplyCooldownRemainingSec(sessionId, rule, cooldownIdentity, nowMs);
+      const allowedNormalRules = normalRules.filter((rule) =>
+        this._isAutoReplyInScheduleAndAllowed(rule, { isGroup })
+      );
+      const hasSmartRule = allowedNormalRules.some((r) => r.match_type === 'smart');
+      let contextMessages = [];
+      if (hasSmartRule && hasText && text && typeof db.getRecentPeerContextMessages === 'function') {
+        try {
+          const peerForCtx = !isGroup && !isLid && phone ? phone : fromJid;
+          contextMessages = db.getRecentPeerContextMessages(sessionId, peerForCtx, {
+            excludeLogId: inboundLogId,
+            withinMinutes: 5,
+            limit: 4,
+          });
+        } catch {
+          contextMessages = [];
+        }
+      }
+
+      const { winner } = AutoReplySmartEngine.selectBestMatchingRule(allowedNormalRules, text, {
+        hasText,
+        contextMessages,
+      });
+      if (winner) {
+        const remainSec = this._getAutoReplyCooldownRemainingSec(sessionId, winner.rule, cooldownIdentity, nowMs);
         if (remainSec > 0) {
+          blockedByCooldown = true;
           this._emitLog(
             sessionId,
             'info',
-            `Auto-reply fallback "${rule.keyword}" dilewati untuk ${phone || fromJid}: jeda cooldown aktif (${remainSec} dtk)`
+            `Auto-reply "${winner.rule.keyword}" (${winner.rule.match_type}) dilewati untuk ${phone || fromJid}: jeda cooldown aktif (${remainSec} dtk)`
           );
+        } else {
+          matched = winner.rule;
+          matchedEval = winner.evalRes;
+        }
+      }
+
+      if (!matched && !blockedByCooldown) {
+        for (const rule of fallbackRules) {
+          if (!this._isAutoReplyInScheduleAndAllowed(rule, { isGroup })) continue;
+          const remainSec = this._getAutoReplyCooldownRemainingSec(sessionId, rule, cooldownIdentity, nowMs);
+          if (remainSec > 0) {
+            this._emitLog(
+              sessionId,
+              'info',
+              `Auto-reply fallback "${rule.keyword}" dilewati untuk ${phone || fromJid}: jeda cooldown aktif (${remainSec} dtk)`
+            );
+            break;
+          }
+          matched = rule;
           break;
         }
-        matched = rule;
-        break;
       }
+    }
+
+    if (!matched && !blockedByCooldown && !isGroup && hasText && text) {
+      const aiEnabled = db.getGatewaySetting('ai_fallback_enabled', 'false') === 'true';
+      const aiUrl = String(db.getGatewaySetting('ai_fallback_webhook_url', '') || '').trim();
+      if (aiEnabled && aiUrl) {
+        try {
+          const urlCheck = await WebhookService.validateResolvedUrl(aiUrl);
+          if (urlCheck.ok) {
+            const resp = await fetch(aiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                session_id: sessionId,
+                peer: !isGroup && !isLid && phone ? phone : fromJid,
+                from: fromJid,
+                phone: phone || null,
+                body: text,
+                notifyName: notifyName || null,
+              }),
+              signal: AbortSignal.timeout(8000),
+            });
+            if (resp.ok) {
+              const aiData = await resp.json().catch(() => null);
+              const aiReply = aiData?.reply ? String(aiData.reply).trim() : '';
+              if (aiReply) {
+                const storedTarget = !isGroup && !isLid && phone ? phone : fromJid;
+                const logEntry = await this._enqueueAutomatedReply(sessionId, {
+                  to: storedTarget,
+                  message: aiReply,
+                  quotedMessageId,
+                  triggeredBy: 'ai_fallback',
+                });
+                if (logEntry) {
+                  this._emitLog(sessionId, 'info', `AI Fallback membalas ke ${storedTarget}`);
+                  return { ruleId: null, logId: logEntry.id, matchType: 'ai_fallback', score: 1 };
+                }
+              }
+            }
+          }
+        } catch {
+          // AI webhook timeout/failure fails open cleanly.
+        }
+      }
+      return null;
     }
 
     if (!matched) return null;
@@ -1586,6 +1736,58 @@ class SessionManager {
       return this.initLocks.get(sessionId);
     }
 
+    if ((sessionRecord.driver_type || 'wwebjs') === 'cloud_api') {
+      const cfg = sessionRecord.driver_config || {};
+      if (!cfg.cloudPhoneNumberId || !cfg.cloudAccessToken) {
+        const err = new Error('Kredensial Cloud API (cloudPhoneNumberId dan cloudAccessToken) belum lengkap');
+        this._setState(sessionId, { status: 'error', qrDataUrl: null, lastError: err.message });
+        db.updateSessionStatus(sessionId, 'error');
+        this._emitStatus(sessionId, 'error', { lastError: err.message });
+        throw err;
+      }
+
+      this._bumpGeneration(sessionId);
+      this._clearReconnectTimer(sessionId);
+      await this._destroyClientInstance(sessionId);
+
+      this._setState(sessionId, {
+        status: 'connected',
+        qrDataUrl: null,
+        qrExpiresAt: null,
+        loadingPercent: 100,
+        qrRetries: 0,
+        reconnectAttempts: 0,
+        lastError: null,
+        manualStop: false,
+      });
+
+      const updatedCloud = db.updateSessionStatus(sessionId, 'connected', {
+        phone_number: sessionRecord.phone_number || cfg.cloudPhoneNumberId,
+        device_platform: 'Meta Cloud API',
+        device_pushname: sessionRecord.account_name || 'Cloud API',
+        touchLastActive: true,
+      });
+
+      QueueService.ensureSessionQueue(sessionId);
+      QueueService.resumeSessionQueue(sessionId, { onlyIfAutoPaused: true }).catch(() => {});
+      this._emit('session:ready', {
+        session_id: sessionId,
+        phone_number: updatedCloud?.phone_number || cfg.cloudPhoneNumberId,
+        pushname: updatedCloud?.account_name || 'Cloud API',
+        platform: 'Meta Cloud API',
+      });
+      this._emitStatus(sessionId, 'connected', {
+        pushname: updatedCloud?.account_name || 'Cloud API',
+        platform: 'Meta Cloud API',
+      });
+      this._emitLog(sessionId, 'success', `Sesi Cloud API aktif (Phone Number ID: ${cfg.cloudPhoneNumberId})`);
+      WebhookService.dispatch(updatedCloud || sessionRecord, 'session.ready', {
+        phone_number: updatedCloud?.phone_number || cfg.cloudPhoneNumberId,
+        platform: 'Meta Cloud API',
+      }).catch(() => {});
+      return updatedCloud || sessionRecord;
+    }
+
     const currentState = this.getState(sessionId);
     if (this.clients.has(sessionId) && currentState.status === 'connected') {
       return sessionRecord;
@@ -1624,7 +1826,7 @@ class SessionManager {
       this._emitLog(sessionId, 'info', 'Memulai instance WhatsApp client');
 
       this._cleanStaleBrowserLocks(sessionId);
-      const client = this._createWhatsAppClient(sessionId);
+      const client = this._createWhatsAppClient(sessionId, sessionRecord);
       if (!this._isCurrentGeneration(sessionId, expectedGen)) {
         return updated;
       }
@@ -1675,6 +1877,220 @@ class SessionManager {
         this.initLocks.delete(sessionId);
       }
     }
+  }
+
+  async hibernateSession(sessionId, reason = 'idle_timeout') {
+    const existing = db.getSessionById(sessionId);
+    if (!existing) return null;
+    if ((existing.driver_type || 'wwebjs') === 'cloud_api') {
+      return existing;
+    }
+    if ((this.activeOutboundSends.get(sessionId) || 0) > 0) {
+      return existing;
+    }
+
+    this._bumpGeneration(sessionId);
+    this._clearReconnectTimer(sessionId);
+    this._setState(sessionId, {
+      status: 'hibernated',
+      qrDataUrl: null,
+      qrExpiresAt: null,
+      manualStop: true,
+      lastError: null,
+    });
+
+    await QueueService.pauseSessionQueue(sessionId, { auto: true, reason: 'hibernated' }).catch(() => {});
+    await this._destroyClientInstance(sessionId);
+
+    if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) {
+      return null;
+    }
+    const updated = db.updateSessionStatus(sessionId, 'hibernated', { is_hibernated: true });
+    this._emitStatus(sessionId, 'hibernated');
+    this._emitLog(
+      sessionId,
+      'info',
+      `Sesi di-hibernasi otomatis (${reason}); akan bangun otomatis ketika ada pesan baru`
+    );
+    WebhookService.dispatch(updated || existing, 'session.status', {
+      status: 'hibernated',
+      is_hibernated: true,
+      reason,
+    }).catch(() => {});
+    return updated;
+  }
+
+  async wakeSessionIfHibernated(sessionId, { timeoutMs = 25000 } = {}) {
+    const sessionRow = (typeof db.isDbOpen !== 'function' || db.isDbOpen()) ? db.getSessionById(sessionId) : null;
+    if (!sessionRow) return { woke: false, status: 'missing' };
+
+    const runtime = this.getState(sessionId);
+    if (runtime.status === 'connected' && ((sessionRow.driver_type || 'wwebjs') === 'cloud_api' || this.clients.has(sessionId))) {
+      return { woke: false, status: 'connected' };
+    }
+
+    const needsWake =
+      sessionRow.status === 'hibernated' ||
+      Boolean(sessionRow.is_hibernated) ||
+      runtime.status === 'hibernated';
+    if (!needsWake) {
+      return { woke: false, status: runtime.status || sessionRow.status };
+    }
+
+    if (this.wakeLocks.has(sessionId)) {
+      return this.wakeLocks.get(sessionId);
+    }
+
+    const wakePromise = (async () => {
+      this._emitLog(sessionId, 'info', 'Membangunkan sesi dari status hibernated karena ada pesan keluar');
+      await this.startSession(sessionId);
+      const deadline = Date.now() + Math.max(1000, Number(timeoutMs) || 25000);
+      while (Date.now() < deadline && !this.shuttingDown) {
+        const curState = this.getState(sessionId);
+        if (curState.status === 'connected') {
+          return { woke: true, status: 'connected' };
+        }
+        if (['auth_failed', 'logged_out', 'qr_timeout', 'error'].includes(curState.status)) {
+          return { woke: false, status: curState.status };
+        }
+        await sleep(250);
+      }
+      return { woke: false, status: this.getState(sessionId).status };
+    })();
+
+    this.wakeLocks.set(sessionId, wakePromise);
+    try {
+      return await wakePromise;
+    } finally {
+      if (this.wakeLocks.get(sessionId) === wakePromise) {
+        this.wakeLocks.delete(sessionId);
+      }
+    }
+  }
+
+  async checkIdleHibernation() {
+    if (this.shuttingDown || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
+      return { hibernated: [] };
+    }
+    const sessions = db.getAllSessions();
+    const hibernated = [];
+    const now = Date.now();
+    for (const s of sessions) {
+      if (this.shuttingDown) break;
+      const idleMin = Number(s.idle_hibernate_minutes || 0);
+      if (!idleMin || idleMin <= 0) continue;
+      if ((s.driver_type || 'wwebjs') === 'cloud_api') continue;
+      const runtime = this.getState(s.session_id);
+      if (s.status !== 'connected' && runtime.status !== 'connected') continue;
+      if (!this.clients.has(s.session_id)) continue;
+      if ((this.activeOutboundSends.get(s.session_id) || 0) > 0) continue;
+
+      const lastRaw = s.last_activity_at || s.last_active || s.updated_at || s.created_at;
+      const lastMs = lastRaw ? Date.parse(`${String(lastRaw).replace(' ', 'T')}Z`) : NaN;
+      if (!Number.isFinite(lastMs)) continue;
+      if (now - lastMs < idleMin * 60_000) continue;
+
+      const qStats = await QueueService.getStats(s.session_id).catch(() => null);
+      const qData = qStats?.queues?.[s.session_id];
+      if (qData && (qData.waiting > 0 || qData.active > 0)) continue;
+
+      const res = await this.hibernateSession(s.session_id, 'idle_timeout').catch(() => null);
+      if (res?.status === 'hibernated') {
+        hibernated.push(s.session_id);
+      }
+    }
+    return { hibernated };
+  }
+
+  async handleCloudApiWebhook(sessionId, body = {}) {
+    const session = (typeof db.isDbOpen !== 'function' || db.isDbOpen()) ? db.getSessionById(sessionId) : null;
+    if (!session || session.driver_type !== 'cloud_api') {
+      return { processedMessages: 0, processedStatuses: 0 };
+    }
+
+    const normalized = this.cloudApiDriver.normalizeInboundWebhook(body);
+    let processedStatuses = 0;
+    let processedMessages = 0;
+
+    for (const st of normalized.statuses) {
+      const updated = db.updateMessageLogByWaId(st.waMessageId, st.status, sessionId);
+      if (updated) {
+        this._emit('message:status', updated);
+        if (updated.campaign_id && typeof db.syncCampaignDeliveryCounters === 'function') {
+          try {
+            db.syncCampaignDeliveryCounters(updated.campaign_id);
+          } catch {}
+        }
+      }
+      WebhookService.dispatch(session, 'message.ack', {
+        id: st.waMessageId,
+        ack: st.status === 'read' ? 3 : st.status === 'delivered' ? 2 : 1,
+        ackName: st.status,
+        to: st.recipientId || null,
+        logId: updated?.id || null,
+        errors: st.errors,
+      }).catch(() => {});
+      processedStatuses += 1;
+    }
+
+    for (const msg of normalized.messages) {
+      const waMessageId = msg.waMessageId;
+      const flightKey = `${sessionId}:${waMessageId}`;
+      if (this.inFlightInboundWaIds.has(flightKey)) continue;
+      if (typeof db.getMessageLogByWaId === 'function' && db.getMessageLogByWaId(waMessageId, sessionId)) {
+        continue;
+      }
+      this.inFlightInboundWaIds.add(flightKey);
+      try {
+        const logEntry = db.createMessageLog({
+          session_id: sessionId,
+          direction: 'inbound',
+          target_number: msg.fromDigits || msg.from,
+          sender_jid: msg.from,
+          message_type: msg.messageType || 'text',
+          content: msg.body || '',
+          quoted_message_id: msg.quotedMessageId || null,
+          status: 'received',
+          wa_message_id: waMessageId,
+        });
+        db.touchSessionActivity(sessionId);
+        this._emit('message:received', logEntry);
+        this._emitLog(
+          sessionId,
+          'info',
+          `Pesan Cloud API masuk dari ${msg.fromDigits || msg.from}: ${String(msg.body || '').slice(0, 80)}`
+        );
+
+        WebhookService.dispatch(session, 'message.received', {
+          id: waMessageId,
+          logId: logEntry.id,
+          from: msg.from,
+          resolvedPhone: msg.fromDigits || null,
+          isGroup: false,
+          notifyName: msg.senderName || null,
+          body: msg.body || '',
+          preview: msg.body || '',
+          type: msg.messageType || 'text',
+          hasMedia: false,
+          timestamp: msg.timestamp,
+        }).catch(() => {});
+
+        this._handleInboundAutomation(sessionId, msg.from, msg.body || '', {
+          resolvedPhone: msg.fromDigits || '',
+          isGroup: false,
+          quotedMessageId: waMessageId,
+          hasText: Boolean(msg.body && String(msg.body).trim()),
+          notifyName: msg.senderName || null,
+          inboundLogId: logEntry.id,
+        }).catch(() => {});
+
+        processedMessages += 1;
+      } finally {
+        this.inFlightInboundWaIds.delete(flightKey);
+      }
+    }
+
+    return { processedMessages, processedStatuses };
   }
 
   async stopSession(sessionId) {
@@ -1884,6 +2300,37 @@ class SessionManager {
   }
 
   async sendMessage(sessionId, payload) {
+    const sessionRecord =
+      typeof db.isDbOpen !== 'function' || db.isDbOpen() ? db.getSessionById(sessionId) : null;
+    if ((sessionRecord?.driver_type || 'wwebjs') === 'cloud_api') {
+      const state = this.getState(sessionId);
+      if (state.status !== 'connected' && sessionRecord.status !== 'connected') {
+        const err = new Error(`Session "${sessionId}" (Cloud API) belum aktif (status: ${state.status || sessionRecord.status})`);
+        err.nonRetryable = false;
+        throw err;
+      }
+      this.activeOutboundSends.set(sessionId, (this.activeOutboundSends.get(sessionId) || 0) + 1);
+      try {
+        const mediaSpecs = this._collectMediaSpecs(payload);
+        const result = await this.cloudApiDriver.sendMessage(sessionRecord, payload, mediaSpecs);
+        for (const wid of result.waMessageIds || []) {
+          this._trackGatewaySentWaId(wid);
+        }
+        db.touchSessionActivity(sessionId);
+        const digits = normalizePhoneDigits(String(result.to || '').split('@')[0]);
+        if (digits) {
+          try {
+            db.touchContactsLastMessaged(sessionId, [digits]);
+          } catch {}
+        }
+        return result;
+      } finally {
+        const rem = (this.activeOutboundSends.get(sessionId) || 1) - 1;
+        if (rem <= 0) this.activeOutboundSends.delete(sessionId);
+        else this.activeOutboundSends.set(sessionId, rem);
+      }
+    }
+
     const client = this.clients.get(sessionId);
     const state = this.getState(sessionId);
 
@@ -2137,6 +2584,7 @@ class SessionManager {
         } catch {}
       }
     }
+    db.touchSessionActivity(sessionId);
 
     return {
       waMessageId: sentIds[0] || sentMsg?.id?._serialized || null,
@@ -2519,7 +2967,36 @@ class SessionManager {
     return { code, phone_number: digits };
   }
 
-  async syncSessionHistory(sessionId, { chatLimit = 15, messagesPerChat = 20, silent = false } = {}) {
+  async _downloadAndStoreInboundMedia(msg, { timeoutMs = 5000 } = {}) {
+    if (!msg || !msg.hasMedia || typeof msg.downloadMedia !== 'function') return null;
+    const declaredSize = Number(msg._data?.size || 0);
+    if (declaredSize > MAX_INBOUND_MEDIA_BYTES) return null;
+    try {
+      const media = await Promise.race([
+        msg.downloadMedia(),
+        new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+      ]);
+      if (media && media.data) {
+        const rawBytesEstimate = Math.floor((media.data.length * 3) / 4);
+        if (rawBytesEstimate <= MAX_INBOUND_MEDIA_BYTES) {
+          return await mediaStore.storeBase64MediaAsync({
+            base64: media.data,
+            mimetype: media.mimetype || 'application/octet-stream',
+            filename: media.filename || `inbound_${msg.type || 'file'}`,
+            subdir: 'inbound',
+          });
+        }
+      }
+    } catch {
+      // Keep text preview entry if media download fails.
+    }
+    return null;
+  }
+
+  async syncSessionHistory(
+    sessionId,
+    { chatLimit = 15, messagesPerChat = 20, silent = false, downloadMedia = false } = {}
+  ) {
     const client = this.clients.get(sessionId);
     const state = this.getState(sessionId);
     if (!client || state.status !== 'connected') {
@@ -2553,7 +3030,14 @@ class SessionManager {
         continue;
       }
       if (!Array.isArray(msgs) || msgs.length === 0) continue;
-      fetchedByChat.push({ chatJid, msgs });
+      const resolvedPhone =
+        !chatJid.endsWith('@g.us') && chatJid.endsWith('@lid')
+          ? await this._resolvePhoneFromJid(client, chatJid)
+          : !chatJid.endsWith('@g.us')
+            ? normalizePhoneDigits(chatJid.split('@')[0])
+            : '';
+      const storedTarget = !chatJid.endsWith('@g.us') && resolvedPhone ? resolvedPhone : chatJid;
+      fetchedByChat.push({ chatJid, storedTarget, msgs });
       for (const m of msgs) {
         const waId = m?.id?._serialized;
         if (waId) candidateWaIds.push(waId);
@@ -2565,13 +3049,21 @@ class SessionManager {
         ? db.getExistingWaIdsSet(sessionId, candidateWaIds)
         : new Set();
 
-    for (const { chatJid, msgs } of fetchedByChat) {
+    let downloadedMediaCount = 0;
+    const maxMediaPerSync = downloadMedia ? 15 : 0;
+
+    for (const { storedTarget, msgs } of fetchedByChat) {
       for (const m of msgs) {
         const waId = m?.id?._serialized;
         if (!waId) continue;
         if (existingWaIdsSet.has(waId)) continue;
         if (this.inFlightInboundWaIds.has(`${sessionId}:${waId}`)) continue;
         existingWaIdsSet.add(waId);
+        let storedMedia = null;
+        if (downloadMedia && m.hasMedia && downloadedMediaCount < maxMediaPerSync) {
+          storedMedia = await this._downloadAndStoreInboundMedia(m, { timeoutMs: 4000 });
+          if (storedMedia) downloadedMediaCount += 1;
+        }
         const tsSec = Number(m.timestamp || 0);
         const createdSql =
           tsSec > 0 ? new Date(tsSec * 1000).toISOString().slice(0, 19).replace('T', ' ') : undefined;
@@ -2585,10 +3077,13 @@ class SessionManager {
         bulkRows.push({
           session_id: sessionId,
           direction: m.fromMe ? 'outbound' : 'inbound',
-          target_number: chatJid,
+          target_number: storedTarget,
           sender_jid: m.author || null,
           message_type: m.type || 'text',
           content: this._formatInboundPreview(m),
+          media_url: storedMedia?.mediaRef || null,
+          media_mime: storedMedia?.mimetype || null,
+          media_filename: storedMedia?.filename || null,
           poll_options: syncPollOptions,
           status: m.fromMe ? 'sent' : 'received',
           wa_message_id: waId,
@@ -3080,6 +3575,8 @@ class SessionManager {
     }
     return {
       ...base,
+      driver_type: base.driver_type || 'wwebjs',
+      capabilities: getDriverCapabilities(base.driver_type || 'wwebjs'),
       runtime_status: runtime.status,
       qrDataUrl: runtime.status === 'qr_ready' ? runtime.qrDataUrl : null,
       qrAttempt: runtime.qrRetries || 0,

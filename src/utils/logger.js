@@ -1,8 +1,21 @@
+'use strict';
+
 const fs = require('fs');
 const path = require('path');
+const { AsyncLocalStorage } = require('async_hooks');
 
 const ensuredDirs = new Set();
+const correlationStore = new AsyncLocalStorage();
 let writeChain = Promise.resolve();
+
+function runWithCorrelationContext(context = {}, fn) {
+  const parent = correlationStore.getStore() || {};
+  return correlationStore.run({ ...parent, ...context }, fn);
+}
+
+function getCorrelationContext() {
+  return correlationStore.getStore() || null;
+}
 
 function getWibDateStamp(date = new Date()) {
   const shifted = new Date(date.getTime() + 7 * 3600 * 1000);
@@ -47,7 +60,30 @@ async function enforceRotatedFileCap(logDir, maxFiles) {
   }
 }
 
-async function writeLogLineAsync(level, message, extra) {
+function formatLogLine(level, message, extra, ctx) {
+  const format = String(process.env.LOG_FORMAT || 'text').trim().toLowerCase();
+  const timestamp = new Date().toISOString();
+  const upperLevel = String(level || 'INFO').toUpperCase();
+  const correlationId = ctx?.correlationId || null;
+
+  if (format === 'json') {
+    const entry = {
+      timestamp,
+      level: upperLevel,
+      ...(correlationId ? { correlationId } : {}),
+      ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+      ...(ctx?.method ? { method: ctx.method, path: ctx.path } : {}),
+      message: String(message || ''),
+      ...(extra ? { extra } : {}),
+    };
+    return `${JSON.stringify(entry)}\n`;
+  }
+
+  const cidPrefix = correlationId ? ` [req:${correlationId}]` : '';
+  return `[${timestamp}] [${upperLevel}]${cidPrefix} ${message}${extra ? ` ${extra}` : ''}\n`;
+}
+
+async function writeLogLineAsync(level, message, extra, ctx) {
   try {
     const logDir = path.resolve(process.env.LOG_DIR || './logs');
     await ensureLogDirAsync(logDir);
@@ -68,7 +104,7 @@ async function writeLogLineAsync(level, message, extra) {
       }
     }
 
-    const line = `[${new Date().toISOString()}] [${String(level || 'INFO').toUpperCase()}] ${message}${extra ? ` ${extra}` : ''}\n`;
+    const line = formatLogLine(level, message, extra, ctx);
     await fs.promises.appendFile(targetPath, line);
   } catch {
     // Never throw from file logging path.
@@ -79,8 +115,9 @@ function appendFileLog(level, message, extra = '') {
   if (process.env.NODE_ENV === 'test' && process.env.ENABLE_TEST_FILE_LOG !== 'true') {
     return;
   }
+  const ctx = getCorrelationContext();
   // Serialize disk writes and rotations per process to avoid stat/rename races.
-  writeChain = writeChain.then(() => writeLogLineAsync(level, message, extra)).catch(() => {});
+  writeChain = writeChain.then(() => writeLogLineAsync(level, message, extra, ctx)).catch(() => {});
 }
 
 function flushFileLogs() {
@@ -114,4 +151,6 @@ module.exports = {
   flushFileLogs,
   getLogFilePath,
   pruneOldLogFiles,
+  runWithCorrelationContext,
+  getCorrelationContext,
 };

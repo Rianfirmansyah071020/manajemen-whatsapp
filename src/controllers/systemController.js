@@ -7,6 +7,7 @@ const { getRedisStatus } = require('../config/redis');
 const QueueService = require('../services/QueueService');
 const SessionManager = require('../services/SessionManager');
 const WebhookService = require('../services/WebhookService');
+const BackupService = require('../services/BackupService');
 const mediaStore = require('../utils/mediaStore');
 const { streamCsvExport } = require('../utils/csvStream');
 const { buildOpenApiSpec, buildPostmanCollection } = require('../utils/openapiSpec');
@@ -181,6 +182,72 @@ async function updateSettings(req, res) {
         .map((k) => k.trim().toUpperCase())
         .filter(Boolean)
         .join(',');
+    }
+
+    if (body.auto_optout_resubscribe_keywords !== undefined) {
+      patch.auto_optout_resubscribe_keywords = String(body.auto_optout_resubscribe_keywords)
+        .split(',')
+        .map((k) => k.trim().toUpperCase())
+        .filter(Boolean)
+        .join(',');
+    }
+
+    if (body.auto_optout_reply !== undefined) {
+      patch.auto_optout_reply = String(body.auto_optout_reply || '').trim().slice(0, 1000);
+    }
+
+    if (body.auto_resubscribe_reply !== undefined) {
+      patch.auto_resubscribe_reply = String(body.auto_resubscribe_reply || '').trim().slice(0, 1000);
+    }
+
+    if (body.human_handoff_minutes !== undefined) {
+      const hm = Number(body.human_handoff_minutes);
+      if (!Number.isFinite(hm) || hm < 1 || hm > 10080) {
+        return res.status(400).json({ success: false, error: 'human_handoff_minutes harus 1 hingga 10080 menit' });
+      }
+      patch.human_handoff_minutes = String(Math.floor(hm));
+    }
+
+    if (body.auto_backup_enabled !== undefined) {
+      patch.auto_backup_enabled = db.parseStrictBoolean(body.auto_backup_enabled, false) === true ? 'true' : 'false';
+    }
+
+    if (body.auto_backup_interval_hours !== undefined) {
+      const bh = Number(body.auto_backup_interval_hours);
+      if (!Number.isFinite(bh) || bh < 1 || bh > 720) {
+        return res.status(400).json({ success: false, error: 'auto_backup_interval_hours harus 1 hingga 720 jam' });
+      }
+      patch.auto_backup_interval_hours = String(Math.floor(bh));
+    }
+
+    if (body.auto_backup_keep_count !== undefined) {
+      const bk = Number(body.auto_backup_keep_count);
+      if (!Number.isFinite(bk) || bk < 1 || bk > 365) {
+        return res.status(400).json({ success: false, error: 'auto_backup_keep_count harus 1 hingga 365 file' });
+      }
+      patch.auto_backup_keep_count = String(Math.floor(bk));
+    }
+
+    if (body.auto_backup_encrypt !== undefined) {
+      patch.auto_backup_encrypt = db.parseStrictBoolean(body.auto_backup_encrypt, false) === true ? 'true' : 'false';
+    }
+
+    if (body.ai_fallback_enabled !== undefined) {
+      patch.ai_fallback_enabled = db.parseStrictBoolean(body.ai_fallback_enabled, false) === true ? 'true' : 'false';
+    }
+
+    if (body.ai_fallback_webhook_url !== undefined) {
+      const cleanAiUrl = String(body.ai_fallback_webhook_url || '').trim();
+      if (cleanAiUrl) {
+        const aiUrlCheck = await WebhookService.validateResolvedUrl(cleanAiUrl);
+        if (!aiUrlCheck.ok) {
+          return res.status(400).json({
+            success: false,
+            error: `ai_fallback_webhook_url tidak valid / diblokir: ${aiUrlCheck.reason}`,
+          });
+        }
+      }
+      patch.ai_fallback_webhook_url = cleanAiUrl;
     }
 
     if (body.default_daily_limit !== undefined) {
@@ -384,6 +451,69 @@ async function downloadBackup(req, res) {
   }
 }
 
+async function listBackups(req, res) {
+  try {
+    const limit = req.query.limit ? Number(req.query.limit) : 50;
+    const rows = db.listBackupHistory(limit);
+    return res.json({
+      success: true,
+      data: {
+        backupDir: BackupService.resolveBackupDir(),
+        backups: rows,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function runBackupNow(req, res) {
+  try {
+    const encrypt =
+      req.body?.encrypt !== undefined ? db.parseStrictBoolean(req.body.encrypt, false) : null;
+    const record = await BackupService.runBackup({
+      triggerType: 'manual',
+      createdBy: req.auth?.actor || 'admin',
+      encrypt,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'system.backup_run',
+      target: record.filename,
+      detail: `Backup tersimpan (${record.size_bytes} bytes, encrypted=${record.encrypted})`,
+      ip_address: req.ip || null,
+    });
+    return res.status(201).json({ success: true, data: record });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function restoreBackup(req, res) {
+  try {
+    const backupId = req.body?.backup_id !== undefined ? Number(req.body.backup_id) : null;
+    const filename = req.body?.filename ? String(req.body.filename).trim() : null;
+    const result = await BackupService.restoreFromBackup({
+      backupId: Number.isInteger(backupId) && backupId > 0 ? backupId : null,
+      filename,
+      actor: req.auth?.actor || 'admin',
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'system.backup_restore',
+      target: result.restoredFrom,
+      detail: `Restore selesai; pre-restore snapshot: ${result.preRestoreFilename || '-'}`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, error: err.message });
+    }
+    return res.status(400).json({ success: false, error: err.message });
+  }
+}
+
 async function listGlobalBlocklist(req, res) {
   try {
     const result = db.listGlobalBlocklist({
@@ -474,6 +604,9 @@ module.exports = {
   exportAuditLogsCsv,
   pruneLogs,
   downloadBackup,
+  listBackups,
+  runBackupNow,
+  restoreBackup,
   getOpenApiSpec,
   getPostmanCollection,
   listGlobalBlocklist,

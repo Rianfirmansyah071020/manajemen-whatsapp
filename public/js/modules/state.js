@@ -92,7 +92,7 @@ export const HOME_WORKFLOW_STEPS = {
 };
 
 export const state = {
-  apiKey: localStorage.getItem(STORAGE_KEY_API) || '',
+  apiKey: '',
   authType: null,
   role: null,
   currentUser: null,
@@ -118,6 +118,10 @@ export const state = {
   tokensPagination: createDefaultPagination(25),
   autoReplies: [],
   autoRepliesPagination: createDefaultPagination(25),
+  flows: [],
+  smartSynonyms: [],
+  webhookEndpoints: [],
+  systemBackups: [],
   campaigns: [],
   campaignsPagination: createDefaultPagination(25),
   schedules: [],
@@ -174,7 +178,7 @@ export const state = {
   inboxMobileThreadOpen: false,
   inboxUnreadMap: new Map(),
   inboxSessionUnreadTotals: new Map(),
-  inboxFilter: { unreadOnly: false, q: '', assigned: 'all', ticketStatus: '', archived: 'exclude' },
+  inboxFilter: { unreadOnly: false, q: '', assigned: 'all', ticketStatus: '', archived: 'exclude', slaFilter: 'all' },
   inboxNotes: [],
   inboxAgents: [],
   inboxPresenceMap: new Map(),

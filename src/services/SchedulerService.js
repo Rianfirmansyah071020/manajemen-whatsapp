@@ -4,6 +4,7 @@ const SessionManager = require('./SessionManager');
 const QueueService = require('./QueueService');
 const MessageComposer = require('./MessageComposerService');
 const WebhookService = require('./WebhookService');
+const BackupService = require('./BackupService');
 const { normalizePhoneDigits } = require('./SessionManager');
 const mediaStore = require('../utils/mediaStore');
 const { appendFileLog } = require('../utils/logger');
@@ -557,6 +558,7 @@ class SchedulerService {
           failed_count: priorFailed + failedThisRun,
         });
         if (hitConcurrentQuotaExhaustion) break;
+        await new Promise((resolve) => setImmediate(resolve));
       }
 
       const freshAfterChunks = db.getScheduledCampaignById(campaign.id);
@@ -592,17 +594,24 @@ class SchedulerService {
       const nextRun =
         campaign.recurrence !== 'once'
           ? MessageComposer.computeNextRecurrence(anchorAt, campaign.recurrence, {
+              cronExpression: campaign.cron_expression,
               advancePast: new Date(),
             })
           : null;
       const allFailedRun = dispatchedThisRun === 0 && failedThisRun > 0;
       const allFailedOnce = campaign.recurrence === 'once' && allFailedRun;
+      const initialDeliveryState = allFailedOnce
+        ? 'failed'
+        : dispatchedThisRun > 0
+          ? 'in_progress'
+          : 'completed';
 
       db.updateScheduledCampaign(campaign.id, {
         status: allFailedOnce ? 'failed' : nextRun ? 'pending' : 'completed',
+        delivery_state: initialDeliveryState,
         next_run_at: allFailedOnce ? campaign.next_run_at : nextRun,
         recurrence_anchor_at: allFailedOnce ? anchorAt : nextRun,
-        active_batch_id: null,
+        active_batch_id: allFailedOnce ? null : batchId,
         last_run_at: nowSqliteUtc(),
         first_due_at: null,
         total_targets: allTargets.length,
@@ -653,6 +662,10 @@ class SchedulerService {
           const runtime = SessionManager.getState(item.session_id);
           const status = runtime.status || session.status;
           if (!['connected', 'connecting', 'authenticated'].includes(status)) {
+            if (status === 'hibernated') {
+              SessionManager.wakeSessionIfHibernated(item.session_id).catch(() => {});
+              continue;
+            }
             if (['logged_out', 'auth_failed', 'qr_timeout'].includes(status)) {
               db.updateScheduledMessageStatus(
                 item.id,
@@ -830,6 +843,12 @@ class SchedulerService {
       const campRes = await this.processDueCampaigns();
       campaignsProcessed = campRes.campaignsProcessed;
 
+      await WebhookService.processDueWebhookRetries().catch(() => {});
+      await BackupService.maybeRunAutoBackup().catch(() => {});
+      if (!this.lastHibernateCheckAt || Date.now() - this.lastHibernateCheckAt >= 60_000) {
+        this.lastHibernateCheckAt = Date.now();
+        await SessionManager.checkIdleHibernation().catch(() => {});
+      }
       this._maybeAutoPrune();
       return { processed, campaignsProcessed };
     } finally {

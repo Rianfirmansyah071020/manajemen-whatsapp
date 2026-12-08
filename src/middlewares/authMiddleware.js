@@ -1,5 +1,21 @@
+const net = require('net');
 const db = require('../config/db');
 const AuthService = require('../services/AuthService');
+const { hmacSha256Hex } = require('../utils/cryptoStore');
+const { redactDriverConfig, getDriverCapabilities } = require('../services/drivers/WaTransportAdapter');
+
+const SESSION_PERM_RANK = {
+  viewer: 1,
+  agent: 2,
+  operator: 3,
+  owner: 4,
+};
+
+function hasMinSessionPermission(perm, minPermission = 'viewer') {
+  const minRank = SESSION_PERM_RANK[minPermission] || 1;
+  const actualRank = SESSION_PERM_RANK[perm] || 0;
+  return actualRank >= minRank;
+}
 
 const authTouchCache = new Map();
 const apiKeyTouchCache = new Map();
@@ -16,12 +32,53 @@ function isIpAllowedByRule(clientIp, allowedIpsRaw) {
   if (!cleanRule) return true;
   const normalizedIp = normalizeClientIp(clientIp);
   if (!normalizedIp) return false;
-  const list = cleanRule
+  const entries = cleanRule
     .split(',')
     .map((entry) => normalizeClientIp(entry))
     .filter(Boolean);
-  if (list.length === 0) return true;
-  return list.includes(normalizedIp) || list.includes('*');
+  if (entries.length === 0) return true;
+  if (entries.includes('*')) return true;
+
+  const ipVersion = net.isIP(normalizedIp);
+  if (!ipVersion) {
+    return entries.includes(normalizedIp);
+  }
+  const clientFamily = ipVersion === 6 ? 'ipv6' : 'ipv4';
+  const blockList = new net.BlockList();
+  let hasRules = false;
+  for (const entry of entries) {
+    if (entry === normalizedIp) return true;
+    const slashIdx = entry.indexOf('/');
+    if (slashIdx > 0) {
+      const addrPart = normalizeClientIp(entry.slice(0, slashIdx));
+      const prefix = Number(entry.slice(slashIdx + 1));
+      const addrVer = net.isIP(addrPart);
+      if (
+        addrVer &&
+        Number.isInteger(prefix) &&
+        prefix >= 0 &&
+        prefix <= (addrVer === 6 ? 128 : 32)
+      ) {
+        try {
+          blockList.addSubnet(addrPart, prefix, addrVer === 6 ? 'ipv6' : 'ipv4');
+          hasRules = true;
+        } catch {
+          // Skip invalid CIDR range.
+        }
+      }
+      continue;
+    }
+    const addrVer = net.isIP(entry);
+    if (addrVer) {
+      try {
+        blockList.addAddress(entry, addrVer === 6 ? 'ipv6' : 'ipv4');
+        hasRules = true;
+      } catch {
+        // Skip invalid address.
+      }
+    }
+  }
+  return hasRules ? blockList.check(normalizedIp, clientFamily) : false;
 }
 
 function throttledTouchAuthSession(jti) {
@@ -198,7 +255,110 @@ function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, client
   }
 
   const payload = AuthService.verifyToken(jwt);
-  if (!payload || !payload.sub) {
+  if (!payload || payload.sub === undefined || payload.sub === null) {
+    return { ok: false, error: 'Sesi login tidak valid atau kedaluwarsa' };
+  }
+
+  if (payload.kind === 'apikey') {
+    if (payload.role === 'master') {
+      const masterKey = String(process.env.MASTER_API_KEY || '');
+      if (!masterKey || !AuthService.timingSafeEqualStr(hmacSha256Hex(masterKey) || '', String(payload.kh || ''))) {
+        return { ok: false, error: 'Kunci API Master telah berubah atau tidak valid' };
+      }
+      return {
+        ok: true,
+        auth: {
+          type: 'apikey',
+          role: 'master',
+          sessionId: null,
+          scopes: ['*'],
+          actor: payload.actor || 'apikey:master',
+          viaCookie: true,
+        },
+      };
+    }
+
+    if (payload.kid) {
+      const scopedKey = typeof db.getActiveApiKeyById === 'function' ? db.getActiveApiKeyById(payload.kid) : null;
+      if (!scopedKey) {
+        return { ok: false, error: 'API key telah dicabut atau kedaluwarsa' };
+      }
+      if (scopedKey.expires_at) {
+        const expMs = Date.parse(String(scopedKey.expires_at).replace(' ', 'T') + 'Z');
+        if (Number.isFinite(expMs) && expMs <= Date.now()) {
+          return { ok: false, error: 'API key sudah kedaluwarsa' };
+        }
+      }
+      if (scopedKey.allowed_ips && !isIpAllowedByRule(clientIp, scopedKey.allowed_ips)) {
+        return { ok: false, error: 'Alamat IP tidak diizinkan oleh API key ini' };
+      }
+      if (scopedKey.user_id) {
+        const owner = db.getUserById(scopedKey.user_id);
+        if (!owner || !owner.is_active) {
+          return { ok: false, error: 'Pemilik API key tidak aktif' };
+        }
+        throttledTouchApiKey(scopedKey.id);
+        if (scopedKey.session_id) {
+          const sess = db.getSessionById(scopedKey.session_id);
+          if (!sess) return { ok: false, error: 'Sesi untuk API key ini tidak ditemukan' };
+          return {
+            ok: true,
+            auth: {
+              type: 'apikey',
+              role: 'session',
+              userId: owner.id,
+              sessionId: sess.session_id,
+              session: sess,
+              scopes: scopedKey.scopes,
+              apiKeyId: scopedKey.id,
+              actor: `apikey:${sess.session_id}#${scopedKey.id}`,
+              viaCookie: true,
+            },
+          };
+        }
+        return {
+          ok: true,
+          auth: {
+            type: 'apikey',
+            role: owner.role,
+            userId: owner.id,
+            username: owner.username,
+            fullName: owner.full_name,
+            canCreateSessions: owner.can_create_sessions,
+            maxSessions: owner.max_sessions,
+            sessionId: null,
+            scopes: scopedKey.scopes,
+            apiKeyId: scopedKey.id,
+            actor: `apikey:user:${owner.username}#${scopedKey.id}`,
+            viaCookie: true,
+          },
+        };
+      }
+    }
+
+    if (payload.sid) {
+      const sess = db.getSessionById(payload.sid);
+      if (!sess || !AuthService.timingSafeEqualStr(hmacSha256Hex(sess.api_key) || '', String(payload.kh || ''))) {
+        return { ok: false, error: 'API key sesi telah diputar atau sesi dihapus' };
+      }
+      return {
+        ok: true,
+        auth: {
+          type: 'apikey',
+          role: 'session',
+          sessionId: sess.session_id,
+          session: sess,
+          scopes: ['*'],
+          actor: `apikey:${sess.session_id}`,
+          viaCookie: true,
+        },
+      };
+    }
+
+    return { ok: false, error: 'Sesi API key tidak valid' };
+  }
+
+  if (!payload.sub) {
     return { ok: false, error: 'Sesi login tidak valid atau kedaluwarsa' };
   }
 
@@ -312,11 +472,24 @@ function canAccessTemplate(auth, templateRow, { forWrite = false } = {}) {
 function redactSessionForAuth(sessionView, auth) {
   if (!sessionView || typeof sessionView !== 'object') return sessionView;
   const hasWebhookSecret = Boolean(sessionView.webhook_secret);
+  const safeDriverType = sessionView.driver_type || 'wwebjs';
+  const safeDriverConfig = redactDriverConfig(sessionView.driver_config || {});
+  const capabilities = sessionView.capabilities || getDriverCapabilities(safeDriverType);
+  const { driver_config_enc: _dropEnc, ...cleanSessionView } = sessionView;
+
+  const baseEnriched = {
+    ...cleanSessionView,
+    driver_type: safeDriverType,
+    driver_config: safeDriverConfig,
+    capabilities,
+    webhook_secret_configured: hasWebhookSecret,
+  };
+
   if (isAdminOrMaster(auth)) {
-    return { ...sessionView, webhook_secret_configured: hasWebhookSecret };
+    return baseEnriched;
   }
   if (auth?.type === 'apikey' && auth.role === 'session') {
-    return { ...sessionView, webhook_secret: null, webhook_secret_configured: hasWebhookSecret };
+    return { ...baseEnriched, webhook_secret: null };
   }
 
   const perm = sessionView.my_permission;
@@ -325,15 +498,14 @@ function redactSessionForAuth(sessionView, auth) {
     const rawKey = String(sessionView.api_key || '');
     const masked = rawKey.length >= 4 ? `wa_sk_••••${rawKey.slice(-4)}` : '••••';
     return {
-      ...sessionView,
+      ...baseEnriched,
       api_key: null,
       api_key_masked: masked,
       api_key_redacted: true,
       webhook_secret: null,
-      webhook_secret_configured: hasWebhookSecret,
     };
   }
-  return { ...sessionView, webhook_secret_configured: hasWebhookSecret };
+  return baseEnriched;
 }
 
 function authenticate(req, res, next) {
@@ -440,6 +612,13 @@ function authorizeSessionParam(paramName = 'sessionId', options = {}) {
           error: 'Hanya pemilik sesi atau admin yang dapat melakukan tindakan ini',
         });
       }
+      const minPerm = options.minPermission || (isReadMethod ? 'viewer' : 'operator');
+      if (!hasMinSessionPermission(perm, minPerm)) {
+        return res.status(403).json({
+          success: false,
+          error: `Peran akses Anda ("${perm}") hanya diizinkan melakukan tindakan tingkat "${minPerm}" atau lebih tinggi pada sesi ini`,
+        });
+      }
       req.sessionPermission = perm;
       return next();
     }
@@ -479,11 +658,11 @@ function createApiRateLimiter(options = {}) {
   const limiter = new AuthService.SlidingRateLimiter(maxReq, windowMs);
   const scope = options.scope || 'api';
   const useIpOnly = Boolean(options.useIpOnly);
-  const middleware = (req, res, next) => {
+  const middleware = async (req, res, next) => {
     const actorKey = useIpOnly
       ? `ip:${normalizeClientIp(req.ip) || 'local'}:${scope}`
       : resolveRateLimitActorKey(req, scope);
-    const verdict = limiter.checkAndHit(actorKey);
+    const verdict = await limiter.checkAndHitAsync(actorKey);
     if (Number.isFinite(maxReq) && maxReq > 0) {
       res.setHeader('X-RateLimit-Limit', String(maxReq));
       res.setHeader('X-RateLimit-Remaining', String(Math.max(0, verdict.remaining ?? 0)));
@@ -541,6 +720,31 @@ function enforceSameOriginOnCookieAuth(req, res, next) {
     return next();
   }
 
+  const allowedCors = getAllowedCrossOrigins();
+  const secFetchSite = String(req.get('Sec-Fetch-Site') || '').trim().toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    const originHeader = parseOriginHost(req.get('Origin') || req.get('Referer'));
+    if (!originHeader || !allowedCors.has(originHeader.origin)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Permintaan cross-site ditolak oleh kebijakan Sec-Fetch-Site',
+      });
+    }
+  }
+
+  const cookies = AuthService.parseCookies(req.headers.cookie);
+  const csrfCookie = cookies[AuthService.CSRF_COOKIE_NAME] || '';
+  const csrfHeader = req.get('X-CSRF-Token') || '';
+  const strictCsrf = String(process.env.STRICT_CSRF_TOKEN || '').toLowerCase() === 'true';
+  if (csrfCookie || csrfHeader || (strictCsrf && cookies[AuthService.COOKIE_NAME])) {
+    if (!csrfCookie || !csrfHeader || !AuthService.timingSafeEqualStr(csrfCookie, csrfHeader)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Token CSRF tidak valid atau tidak ditemukan',
+      });
+    }
+  }
+
   const originRaw = req.get('Origin') || req.get('Referer');
   if (!originRaw) {
     return next();
@@ -555,7 +759,6 @@ function enforceSameOriginOnCookieAuth(req, res, next) {
     });
   }
 
-  const allowedCors = getAllowedCrossOrigins();
   const expectedOrigin = `${String(req.protocol || 'http').toLowerCase()}://${requestHost}`;
   const strictSchemeMatch = parsedOrigin.origin === expectedOrigin;
   const hostMatch = parsedOrigin.host === requestHost && process.env.COOKIE_SECURE !== 'true';
@@ -571,6 +774,9 @@ function enforceSameOriginOnCookieAuth(req, res, next) {
 
 module.exports = {
   VALID_API_SCOPES,
+  SESSION_PERM_RANK,
+  hasMinSessionPermission,
+  resolveApiKeyCredential,
   resolveAuthFromRequest,
   isAdminOrMaster,
   hasApiScope,
@@ -584,5 +790,6 @@ module.exports = {
   createApiRateLimiter,
   enforceSameOriginOnCookieAuth,
   normalizeClientIp,
+  isIpAllowedByRule,
   timingSafeEqualStr: AuthService.timingSafeEqualStr,
 };

@@ -57,8 +57,10 @@ function renderUserAssignmentOptions(currentAssignments = []) {
       return `
         <div class="flex items-center justify-between gap-2 text-xs">
           <span class="font-medium app-text-primary truncate">${escapeHtml(s.account_name)} <span class="font-mono app-text-muted">(${escapeHtml(s.session_id)})</span></span>
-          <select data-assign-session="${escapeHtml(s.session_id)}" class="app-input w-40 text-xs shrink-0">
+          <select data-assign-session="${escapeHtml(s.session_id)}" class="app-input w-44 text-xs shrink-0">
             <option value="none" ${perm === 'none' ? 'selected' : ''}>Tidak ada akses</option>
+            <option value="viewer" ${perm === 'viewer' ? 'selected' : ''}>Viewer (Baca)</option>
+            <option value="agent" ${perm === 'agent' ? 'selected' : ''}>Agent (Inbox)</option>
             <option value="operator" ${perm === 'operator' ? 'selected' : ''}>Operator</option>
             <option value="owner" ${perm === 'owner' ? 'selected' : ''}>Owner</option>
           </select>
@@ -302,6 +304,46 @@ export async function loadAuditLogs(page = 1) {
   }
 }
 
+async function loadBackupHistory() {
+  const container = byId('backupHistoryContainer');
+  if (!container) return;
+  try {
+    const res = await apiFetch('/api/system/backups?limit=15');
+    const rows = res.data?.backups || [];
+    state.systemBackups = rows;
+    if (rows.length === 0) {
+      container.innerHTML = '<p class="text-[11px] app-text-muted">Belum ada arsip backup tersimpan di server.</p>';
+      return;
+    }
+    container.innerHTML = rows
+      .map((b) => {
+        const kb = Math.max(1, Math.round(Number(b.size_bytes || 0) / 1024));
+        const encBadge = b.encrypted
+          ? '<span class="app-badge app-badge-emerald text-[11px]">AES-256</span>'
+          : '<span class="app-badge app-badge-neutral text-[11px]">GZIP</span>';
+        const statusBadge =
+          b.status === 'completed'
+            ? ''
+            : '<span class="app-badge app-badge-danger text-[11px]">Gagal</span>';
+        return `
+          <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+            <div class="min-w-0">
+              <p class="font-mono text-[11px] font-semibold app-text-primary truncate">${escapeHtml(b.filename)}</p>
+              <p class="text-[11px] app-text-muted tabular-nums">${escapeHtml(formatTime(b.created_at))} | ${kb} KB | ${escapeHtml(b.trigger_type)} ${encBadge} ${statusBadge}</p>
+            </div>
+            ${
+              b.status === 'completed'
+                ? `<button type="button" data-restore-backup-id="${b.id}" data-restore-backup-name="${escapeHtml(b.filename)}" class="app-btn app-btn-xs app-btn-amber shrink-0">Restore</button>`
+                : ''
+            }
+          </div>`;
+      })
+      .join('');
+  } catch (err) {
+    container.innerHTML = `<p class="text-[11px] text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
+}
+
 export async function loadGlobalBlocklist() {
   const container = byId('globalBlocklistList');
   if (!container) return;
@@ -356,6 +398,19 @@ export async function loadSystemAdminData() {
     byId('setAutoOptOutEnabled').checked = cfg.auto_optout_enabled !== 'false';
     byId('setGlobalOptOutEnabled').checked = cfg.global_optout_enabled === 'true';
     byId('setAutoOptOutKeywords').value = cfg.auto_optout_keywords ?? 'STOP,BERHENTI,UNSUB,UNSUBSCRIBE';
+    if (byId('setAutoOptOutResubKeywords')) {
+      byId('setAutoOptOutResubKeywords').value = cfg.auto_optout_resubscribe_keywords ?? 'MULAI,AKTIFKAN,SUBSCRIBE';
+    }
+    if (byId('setAutoOptOutReply')) byId('setAutoOptOutReply').value = cfg.auto_optout_reply ?? '';
+    if (byId('setAutoResubReply')) byId('setAutoResubReply').value = cfg.auto_resubscribe_reply ?? '';
+    if (byId('setHumanHandoffMinutes')) byId('setHumanHandoffMinutes').value = cfg.human_handoff_minutes ?? '60';
+    if (byId('setAiFallbackEnabled')) byId('setAiFallbackEnabled').checked = cfg.ai_fallback_enabled === 'true';
+    if (byId('setAiFallbackUrl')) byId('setAiFallbackUrl').value = cfg.ai_fallback_webhook_url ?? '';
+    if (byId('setAutoBackupEnabled')) byId('setAutoBackupEnabled').checked = cfg.auto_backup_enabled === 'true';
+    if (byId('setAutoBackupEncrypt')) byId('setAutoBackupEncrypt').checked = cfg.auto_backup_encrypt === 'true';
+    if (byId('setAutoBackupIntervalHours')) byId('setAutoBackupIntervalHours').value = cfg.auto_backup_interval_hours ?? '24';
+    if (byId('setAutoBackupKeepCount')) byId('setAutoBackupKeepCount').value = cfg.auto_backup_keep_count ?? '14';
+    loadBackupHistory();
     loadGlobalBlocklist();
     byId('setDefaultDailyLimit').value = cfg.default_daily_limit ?? '0';
     byId('setAllowRegistration').checked = cfg.allow_public_registration !== 'false';
@@ -615,6 +670,16 @@ export function bindSystemEvents() {
           auto_optout_enabled: byId('setAutoOptOutEnabled').checked,
           global_optout_enabled: byId('setGlobalOptOutEnabled').checked,
           auto_optout_keywords: byId('setAutoOptOutKeywords').value.trim() || 'STOP,BERHENTI',
+          auto_optout_resubscribe_keywords: byId('setAutoOptOutResubKeywords')?.value.trim() || 'MULAI,AKTIFKAN,SUBSCRIBE',
+          auto_optout_reply: byId('setAutoOptOutReply')?.value.trim() || '',
+          auto_resubscribe_reply: byId('setAutoResubReply')?.value.trim() || '',
+          human_handoff_minutes: Math.max(1, Number(byId('setHumanHandoffMinutes')?.value || 60)),
+          ai_fallback_enabled: Boolean(byId('setAiFallbackEnabled')?.checked),
+          ai_fallback_webhook_url: byId('setAiFallbackUrl')?.value.trim() || '',
+          auto_backup_enabled: Boolean(byId('setAutoBackupEnabled')?.checked),
+          auto_backup_encrypt: Boolean(byId('setAutoBackupEncrypt')?.checked),
+          auto_backup_interval_hours: Math.max(1, Number(byId('setAutoBackupIntervalHours')?.value || 24)),
+          auto_backup_keep_count: Math.max(1, Number(byId('setAutoBackupKeepCount')?.value || 14)),
           default_daily_limit: Math.max(0, Number(byId('setDefaultDailyLimit').value || 0)),
           allow_public_registration: allowReg,
           registration_default_can_create: regCanCreate,
@@ -633,6 +698,43 @@ export function bindSystemEvents() {
 
   byId('btnDownloadBackup')?.addEventListener('click', () => {
     downloadAuthorizedFile('/api/system/backup', 'wa-gateway-backup.db');
+  });
+
+  byId('btnRunBackupNow')?.addEventListener('click', async () => {
+    const btn = byId('btnRunBackupNow');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch('/api/system/backups/run', { method: 'POST', body: JSON.stringify({}) });
+      showToast(`Backup tersimpan: ${res.data?.filename}`, 'success');
+      await loadBackupHistory();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  byId('backupHistoryContainer')?.addEventListener('click', (e) => {
+    const restoreBtn = e.target.closest('button[data-restore-backup-id]');
+    if (!restoreBtn) return;
+    const backupId = Number(restoreBtn.dataset.restoreBackupId);
+    const fname = restoreBtn.dataset.restoreBackupName || '';
+    openConfirmModal(
+      'Pulihkan Database dari Backup',
+      `Pulihkan seluruh database dari "${fname}"? Snapshot pra-restore akan otomatis disimpan terlebih dahulu.`,
+      async () => {
+        try {
+          const res = await apiFetch('/api/system/backups/restore', {
+            method: 'POST',
+            body: JSON.stringify({ backup_id: backupId }),
+          });
+          showToast(`Database dipulihkan dari ${res.data?.restoredFrom}`, 'success');
+          await loadBackupHistory();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    );
   });
 
   byId('btnPruneLogsNow')?.addEventListener('click', () => {

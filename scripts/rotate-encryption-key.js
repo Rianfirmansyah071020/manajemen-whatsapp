@@ -1,0 +1,194 @@
+'use strict';
+
+require('dotenv').config({ quiet: true });
+const fs = require('fs');
+const path = require('path');
+const Database = require('better-sqlite3');
+const {
+  isEncryptedSecret,
+  encryptSecretWithKey,
+  decryptSecretWithKey,
+  hmacSha256HexWithKey,
+} = require('../src/utils/cryptoStore');
+
+/**
+ * Safely rotate the AES-256-GCM master encryption key for all encrypted SQLite columns.
+ * Usage:
+ *   OLD_DATA_ENCRYPTION_KEY="old" NEW_DATA_ENCRYPTION_KEY="new" node scripts/rotate-encryption-key.js [--dry-run]
+ */
+async function rotateEncryptionKey({
+  dbPath = process.env.SQLITE_DB_PATH || './data/gateway.db',
+  oldSecret = process.env.OLD_DATA_ENCRYPTION_KEY,
+  newSecret = process.env.NEW_DATA_ENCRYPTION_KEY,
+  dryRun = process.argv.includes('--dry-run'),
+} = {}) {
+  if (!oldSecret || !newSecret) {
+    throw new Error('OLD_DATA_ENCRYPTION_KEY dan NEW_DATA_ENCRYPTION_KEY wajib diisi.');
+  }
+  if (oldSecret === newSecret) {
+    throw new Error('OLD_DATA_ENCRYPTION_KEY dan NEW_DATA_ENCRYPTION_KEY tidak boleh sama.');
+  }
+  const absPath = path.resolve(dbPath);
+  if (!fs.existsSync(absPath)) {
+    throw new Error(`File database tidak ditemukan: ${absPath}`);
+  }
+
+  const db = new Database(absPath);
+  try {
+    db.pragma('busy_timeout = 5000');
+
+    const hasTable = (name) =>
+      Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+    const hasColumn = (table, col) =>
+      db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .some((c) => c.name === col);
+
+    const report = {
+      dryRun,
+      sessionsScanned: 0,
+      sessionsUpdated: 0,
+      usersScanned: 0,
+      usersUpdated: 0,
+      webhookEndpointsUpdated: 0,
+      backupPath: null,
+    };
+
+    const reencryptValue = (stored, label) => {
+      if (!stored) return { changed: false, value: stored, plain: null };
+      if (!isEncryptedSecret(stored)) {
+        return {
+          changed: true,
+          value: encryptSecretWithKey(stored, newSecret),
+          plain: stored,
+        };
+      }
+      const plain = decryptSecretWithKey(stored, oldSecret);
+      if (plain === null) {
+        throw new Error(`Gagal mendekripsi ${label} dengan OLD_DATA_ENCRYPTION_KEY.`);
+      }
+      return {
+        changed: true,
+        value: encryptSecretWithKey(plain, newSecret),
+        plain,
+      };
+    };
+
+    const sessionUpdates = [];
+    if (hasTable('sessions')) {
+      const hasDriverConfig = hasColumn('sessions', 'driver_config_enc');
+      const selectCols = [
+        'session_id',
+        'api_key',
+        'webhook_secret',
+        ...(hasDriverConfig ? ['driver_config_enc'] : []),
+      ];
+      const rows = db.prepare(`SELECT ${selectCols.join(', ')} FROM sessions`).all();
+      report.sessionsScanned = rows.length;
+      for (const row of rows) {
+        const apiRes = reencryptValue(row.api_key, `sessions(${row.session_id}).api_key`);
+        const whRes = reencryptValue(row.webhook_secret, `sessions(${row.session_id}).webhook_secret`);
+        const drvRes = hasDriverConfig
+          ? reencryptValue(row.driver_config_enc, `sessions(${row.session_id}).driver_config_enc`)
+          : { changed: false, value: null };
+        if (apiRes.changed || whRes.changed || drvRes.changed) {
+          sessionUpdates.push({
+            session_id: row.session_id,
+            api_key: apiRes.value,
+            api_key_hash: apiRes.plain ? hmacSha256HexWithKey(apiRes.plain, newSecret) : null,
+            webhook_secret: whRes.value,
+            hasDriverConfig,
+            driver_config_enc: drvRes.value,
+          });
+        }
+      }
+    }
+
+    const userUpdates = [];
+    if (hasTable('users') && hasColumn('users', 'totp_secret_enc')) {
+      const users = db.prepare('SELECT id, username, totp_secret_enc FROM users WHERE totp_secret_enc IS NOT NULL').all();
+      report.usersScanned = users.length;
+      for (const u of users) {
+        const res = reencryptValue(u.totp_secret_enc, `users(${u.username}).totp_secret_enc`);
+        if (res.changed) {
+          userUpdates.push({ id: u.id, totp_secret_enc: res.value });
+        }
+      }
+    }
+
+    const endpointUpdates = [];
+    if (hasTable('webhook_endpoints')) {
+      const eps = db.prepare('SELECT id, session_id, secret_enc FROM webhook_endpoints WHERE secret_enc IS NOT NULL').all();
+      for (const ep of eps) {
+        const res = reencryptValue(ep.secret_enc, `webhook_endpoints(${ep.id}).secret_enc`);
+        if (res.changed) {
+          endpointUpdates.push({ id: ep.id, secret_enc: res.value });
+        }
+      }
+    }
+
+    if (dryRun) {
+      report.sessionsUpdated = sessionUpdates.length;
+      report.usersUpdated = userUpdates.length;
+      report.webhookEndpointsUpdated = endpointUpdates.length;
+      return report;
+    }
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupPath = `${absPath}.pre-rotation-${stamp}.bak`;
+    await db.backup(backupPath);
+    report.backupPath = backupPath;
+
+    const tx = db.transaction(() => {
+      const hasHashCol = hasColumn('sessions', 'api_key_hash');
+      for (const s of sessionUpdates) {
+        if (s.hasDriverConfig && hasHashCol) {
+          db.prepare(
+            'UPDATE sessions SET api_key = ?, api_key_hash = ?, webhook_secret = ?, driver_config_enc = ? WHERE session_id = ?'
+          ).run(s.api_key, s.api_key_hash, s.webhook_secret, s.driver_config_enc, s.session_id);
+        } else if (hasHashCol) {
+          db.prepare('UPDATE sessions SET api_key = ?, api_key_hash = ?, webhook_secret = ? WHERE session_id = ?').run(
+            s.api_key,
+            s.api_key_hash,
+            s.webhook_secret,
+            s.session_id
+          );
+        } else {
+          db.prepare('UPDATE sessions SET api_key = ?, webhook_secret = ? WHERE session_id = ?').run(
+            s.api_key,
+            s.webhook_secret,
+            s.session_id
+          );
+        }
+      }
+      for (const u of userUpdates) {
+        db.prepare('UPDATE users SET totp_secret_enc = ? WHERE id = ?').run(u.totp_secret_enc, u.id);
+      }
+      for (const ep of endpointUpdates) {
+        db.prepare('UPDATE webhook_endpoints SET secret_enc = ? WHERE id = ?').run(ep.secret_enc, ep.id);
+      }
+    });
+    tx();
+
+    report.sessionsUpdated = sessionUpdates.length;
+    report.usersUpdated = userUpdates.length;
+    report.webhookEndpointsUpdated = endpointUpdates.length;
+    return report;
+  } finally {
+    db.close();
+  }
+}
+
+if (require.main === module) {
+  rotateEncryptionKey()
+    .then((res) => {
+      console.log('[KeyRotation] Selesai:', JSON.stringify(res));
+    })
+    .catch((err) => {
+      console.error('[KeyRotation] Gagal:', err.message);
+      process.exit(1);
+    });
+}
+
+module.exports = { rotateEncryptionKey };

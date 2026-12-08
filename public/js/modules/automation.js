@@ -53,7 +53,7 @@ const TOKEN_FORM_PRESETS = {
 const BUILTIN_TOKEN_KEYS = new Set(['sapaan_waktu', 'tanggal_hari_ini', 'hari', 'jam', 'nama_akun', 'session_id']);
 
 export function switchOtomasiSubtab(tab) {
-  const valid = ['templates', 'autoreply', 'tokens'].includes(tab) ? tab : 'templates';
+  const valid = ['templates', 'autoreply', 'tokens', 'flows'].includes(tab) ? tab : 'templates';
   state.activeOtomasiSubtab = valid;
   if (state.activeView === 'otomasi') syncDashboardHash('otomasi', state.activeOtomasiSubtab);
 
@@ -61,6 +61,7 @@ export function switchOtomasiSubtab(tab) {
     templates: byId('tabOtomasiTemplates'),
     autoreply: byId('tabOtomasiAutoReply'),
     tokens: byId('tabOtomasiTokens'),
+    flows: byId('tabOtomasiFlows'),
   };
   const tabs = Object.values(tabMap).filter(Boolean);
   if (tabs.length > 0) setTabActive(tabs, (b) => b === tabMap[valid]);
@@ -69,6 +70,7 @@ export function switchOtomasiSubtab(tab) {
     templates: byId('otomasiTemplatesPanel'),
     autoreply: byId('otomasiAutoReplyPanel'),
     tokens: byId('otomasiTokensPanel'),
+    flows: byId('otomasiFlowsPanel'),
   };
   Object.entries(panelMap).forEach(([key, panel]) => {
     if (!panel) return;
@@ -826,6 +828,11 @@ export function bindAutomationEvents() {
   byId('tabOtomasiTemplates')?.addEventListener('click', () => switchOtomasiSubtab('templates'));
   byId('tabOtomasiAutoReply')?.addEventListener('click', () => switchOtomasiSubtab('autoreply'));
   byId('tabOtomasiTokens')?.addEventListener('click', () => switchOtomasiSubtab('tokens'));
+  byId('tabOtomasiFlows')?.addEventListener('click', () => {
+    switchOtomasiSubtab('flows');
+    loadFlows();
+    loadSmartSynonyms();
+  });
 
   document.addEventListener('click', (e) => {
     const manageBtn = e.target.closest('button[data-open-tokens-crud="true"]');
@@ -1373,4 +1380,240 @@ function resetTemplateFormFields() {
       );
     }
   });
+
+  byId('btnFlowPresetMenu')?.addEventListener('click', () => {
+    if (byId('flowNameInput') && !byId('flowNameInput').value.trim()) {
+      byId('flowNameInput').value = 'Menu Layanan RSUD';
+    }
+    if (byId('flowTriggerKeywordInput') && !byId('flowTriggerKeywordInput').value.trim()) {
+      byId('flowTriggerKeywordInput').value = 'menu,info layanan';
+    }
+    if (byId('flowStepsJsonInput')) {
+      byId('flowStepsJsonInput').value = JSON.stringify(
+        [
+          {
+            id: 'menu_utama',
+            type: 'menu',
+            prompt: 'Selamat datang di RSUD Pariaman.\nBalas angka:\n1. Info Poli\n2. Hubungi Petugas',
+            branches: [
+              { match: '1', next: 'info_poli' },
+              { match: '2', next: 'eskalasi' },
+            ],
+          },
+          { id: 'info_poli', type: 'message', prompt: 'Poliklinik buka Senin-Jumat pukul 08:00-14:00 WIB.' },
+          { id: 'eskalasi', type: 'handoff', handoffMinutes: 60, prompt: 'Baik, percakapan diteruskan ke petugas kami. Mohon tunggu sebentar.' },
+        ],
+        null,
+        2
+      );
+    }
+  });
+
+  byId('btnFlowPresetSimrs')?.addEventListener('click', () => {
+    if (byId('flowNameInput') && !byId('flowNameInput').value.trim()) {
+      byId('flowNameInput').value = 'Cek Antrean SIMRS';
+    }
+    if (byId('flowTriggerKeywordInput') && !byId('flowTriggerKeywordInput').value.trim()) {
+      byId('flowTriggerKeywordInput').value = 'cek antrean,status antrean';
+    }
+    if (byId('flowStepsJsonInput')) {
+      byId('flowStepsJsonInput').value = JSON.stringify(
+        [
+          {
+            id: 'tanya_rm',
+            type: 'question',
+            variable: 'rm',
+            prompt: 'Silakan ketik Nomor Rekam Medis (RM) Anda:',
+            next: 'api_simrs',
+          },
+          {
+            id: 'api_simrs',
+            type: 'http_lookup',
+            http: { urlTemplate: 'https://simrs.internal.local/api/antrean?rm={{rm}}', method: 'GET', resultVar: 'simrs' },
+            next: 'hasil_antrean',
+            errorNext: 'gagal_antrean',
+          },
+          { id: 'hasil_antrean', type: 'message', prompt: 'Antrean Anda: {{simrs_nomor}} di {{simrs_poli}} ({{simrs_status}}).' },
+          { id: 'gagal_antrean', type: 'message', prompt: 'Maaf, data antrean RM {{rm}} belum ditemukan saat ini.' },
+        ],
+        null,
+        2
+      );
+    }
+  });
+
+  byId('btnResetFlowForm')?.addEventListener('click', () => {
+    if (byId('flowFormId')) byId('flowFormId').value = '';
+    if (byId('flowNameInput')) byId('flowNameInput').value = '';
+    if (byId('flowTriggerKeywordInput')) byId('flowTriggerKeywordInput').value = '';
+    if (byId('flowTimeoutInput')) byId('flowTimeoutInput').value = '30';
+    if (byId('flowIsActiveCheck')) byId('flowIsActiveCheck').checked = true;
+    if (byId('flowStepsJsonInput')) byId('flowStepsJsonInput').value = '';
+    if (byId('btnFlowSubmit')) byId('btnFlowSubmit').textContent = 'Simpan Flow';
+  });
+
+  byId('btnRefreshFlows')?.addEventListener('click', () => loadFlows());
+  byId('btnRefreshSynonyms')?.addEventListener('click', () => loadSmartSynonyms());
+
+  byId('flowForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const editId = byId('flowFormId')?.value.trim() || '';
+    const session_id = byId('flowSessionSelect')?.value || '';
+    const name = byId('flowNameInput')?.value.trim() || '';
+    const trigger_type = byId('flowTriggerTypeSelect')?.value || 'keyword';
+    const trigger_keyword = byId('flowTriggerKeywordInput')?.value.trim() || '';
+    const timeout_minutes = Math.max(1, Number(byId('flowTimeoutInput')?.value || 30));
+    const is_active = Boolean(byId('flowIsActiveCheck')?.checked);
+    let steps = [];
+    try {
+      steps = JSON.parse(byId('flowStepsJsonInput')?.value || '[]');
+    } catch (err) {
+      return showToast(`JSON langkah flow tidak valid: ${err.message}`, 'warn');
+    }
+    try {
+      if (editId) {
+        await apiFetch(`/api/flows/${encodeURIComponent(editId)}`, {
+          method: 'PUT',
+          body: JSON.stringify({ name, trigger_type, trigger_keyword, timeout_minutes, is_active, steps }),
+        });
+        showToast('Chatbot flow diperbarui', 'success');
+      } else {
+        await apiFetch('/api/flows', {
+          method: 'POST',
+          body: JSON.stringify({ session_id, name, trigger_type, trigger_keyword, timeout_minutes, is_active, steps }),
+        });
+        showToast('Chatbot flow ditambahkan', 'success');
+      }
+      byId('btnResetFlowForm')?.click();
+      await loadFlows();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  byId('flowsListContainer')?.addEventListener('click', async (e) => {
+    const editBtn = e.target.closest('button[data-flow-edit]');
+    if (editBtn) {
+      const f = (state.flows || []).find((x) => String(x.id) === String(editBtn.dataset.flowEdit));
+      if (!f) return;
+      if (byId('flowFormId')) byId('flowFormId').value = String(f.id);
+      if (byId('flowSessionSelect')) byId('flowSessionSelect').value = f.session_id;
+      if (byId('flowNameInput')) byId('flowNameInput').value = f.name || '';
+      if (byId('flowTriggerTypeSelect')) byId('flowTriggerTypeSelect').value = f.trigger_type || 'keyword';
+      if (byId('flowTriggerKeywordInput')) byId('flowTriggerKeywordInput').value = f.trigger_keyword || '';
+      if (byId('flowTimeoutInput')) byId('flowTimeoutInput').value = String(f.timeout_minutes || 30);
+      if (byId('flowIsActiveCheck')) byId('flowIsActiveCheck').checked = Boolean(f.is_active);
+      if (byId('flowStepsJsonInput')) byId('flowStepsJsonInput').value = JSON.stringify(f.steps || [], null, 2);
+      if (byId('btnFlowSubmit')) byId('btnFlowSubmit').textContent = 'Simpan Perubahan Flow';
+      return;
+    }
+    const delBtn = e.target.closest('button[data-flow-del]');
+    if (delBtn) {
+      const fid = delBtn.dataset.flowDel;
+      openConfirmModal('Hapus Chatbot Flow', 'Hapus alur chatbot multi-langkah ini?', async () => {
+        try {
+          await apiFetch(`/api/flows/${encodeURIComponent(fid)}`, { method: 'DELETE' });
+          showToast('Flow dihapus', 'info');
+          await loadFlows();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    }
+  });
+
+  byId('synonymForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const session_id = byId('synSessionSelect')?.value || null;
+    const canonical_key = byId('synCanonicalInput')?.value.trim() || '';
+    const synonyms = byId('synWordsInput')?.value.trim() || '';
+    if (!canonical_key || !synonyms) return showToast('Kunci kanonik dan daftar sinonim wajib diisi', 'warn');
+    try {
+      await apiFetch('/api/smart-synonyms', {
+        method: 'POST',
+        body: JSON.stringify({ session_id, canonical_key, synonyms }),
+      });
+      if (byId('synCanonicalInput')) byId('synCanonicalInput').value = '';
+      if (byId('synWordsInput')) byId('synWordsInput').value = '';
+      showToast('Kamus sinonim ditambahkan', 'success');
+      await loadSmartSynonyms();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  byId('synonymsListContainer')?.addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('button[data-syn-del]');
+    if (!delBtn) return;
+    try {
+      await apiFetch(`/api/smart-synonyms/${encodeURIComponent(delBtn.dataset.synDel)}`, { method: 'DELETE' });
+      showToast('Sinonim dihapus', 'info');
+      await loadSmartSynonyms();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+export async function loadFlows() {
+  const listEl = byId('flowsListContainer');
+  if (!listEl) return;
+  try {
+    const res = await apiFetch('/api/flows');
+    const rows = res.data || [];
+    state.flows = rows;
+    if (rows.length === 0) {
+      listEl.innerHTML = '<p class="text-xs app-text-muted py-4 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada chatbot flow terdaftar.</p>';
+      return;
+    }
+    listEl.innerHTML = rows
+      .map(
+        (f) => `
+        <div class="app-subcard p-3.5 flex flex-wrap items-start justify-between gap-2 text-xs">
+          <div class="min-w-0 space-y-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-bold app-text-primary">${escapeHtml(f.name)}</span>
+              <span class="app-badge ${f.is_active ? 'app-badge-emerald' : 'app-badge-neutral'} text-[11px]">${f.is_active ? 'Aktif' : 'Nonaktif'}</span>
+              <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(f.session_id)}</span>
+            </div>
+            <p class="font-mono text-[11px] app-text-muted">Pemicu (${escapeHtml(f.trigger_type)}): ${escapeHtml(f.trigger_keyword || 'fallback')} | ${(f.steps || []).length} langkah | Hit: ${Number(f.hit_count || 0)}</p>
+          </div>
+          <div class="flex gap-1.5 shrink-0">
+            <button type="button" data-flow-edit="${f.id}" class="app-btn app-btn-xs app-btn-secondary">Ubah</button>
+            <button type="button" data-flow-del="${f.id}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>
+          </div>
+        </div>`
+      )
+      .join('');
+  } catch (err) {
+    listEl.innerHTML = `<p class="text-xs text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+export async function loadSmartSynonyms() {
+  const listEl = byId('synonymsListContainer');
+  if (!listEl) return;
+  try {
+    const res = await apiFetch('/api/smart-synonyms');
+    const rows = res.data || [];
+    state.smartSynonyms = rows;
+    if (rows.length === 0) {
+      listEl.innerHTML = '<p class="text-xs app-text-muted py-4 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada kamus sinonim custom.</p>';
+      return;
+    }
+    listEl.innerHTML = rows
+      .map(
+        (r) => `
+        <div class="app-subcard p-2.5 flex items-center justify-between gap-2 text-xs">
+          <div class="min-w-0">
+            <p class="font-mono font-bold app-text-primary">${escapeHtml(r.canonical_key)} <span class="app-badge app-badge-neutral text-[11px] ml-1">${escapeHtml(r.session_id || 'Global')}</span></p>
+            <p class="text-[11px] app-text-muted truncate">${escapeHtml((r.synonyms || []).join(', '))}</p>
+          </div>
+          <button type="button" data-syn-del="${r.id}" class="app-btn app-btn-xs app-btn-danger shrink-0">Hapus</button>
+        </div>`
+      )
+      .join('');
+  } catch (err) {
+    listEl.innerHTML = `<p class="text-xs text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
 }

@@ -1,11 +1,47 @@
 const express = require('express');
+const db = require('../config/db');
 const automationController = require('../controllers/automationController');
-const { authenticate, requireScope, createApiRateLimiter } = require('../middlewares/authMiddleware');
+const {
+  authenticate,
+  isAdminOrMaster,
+  hasMinSessionPermission,
+  requireScope,
+  createApiRateLimiter,
+} = require('../middlewares/authMiddleware');
 
 const router = express.Router();
 const mutationLimiter = createApiRateLimiter({ scope: 'automation-mutate', maxRequests: 60 });
 const canReadAutomation = requireScope(['automation:read', 'automation:write', 'messages:read', 'sessions:read']);
-const canWriteAutomation = requireScope('automation:write');
+const requireScopeWriteAutomation = requireScope('automation:write');
+
+function canWriteAutomation(req, res, next) {
+  return requireScopeWriteAutomation(req, res, () => {
+    if (!req.auth || isAdminOrMaster(req.auth)) return next();
+    if (req.auth.type === 'apikey') return next();
+    if (req.auth.userId) {
+      const targetSid = req.body?.session_id ? String(req.body.session_id).trim() : '';
+      if (targetSid) {
+        const perm = db.getUserSessionPermission(req.auth.userId, targetSid);
+        if (!hasMinSessionPermission(perm, 'operator')) {
+          return res.status(403).json({
+            success: false,
+            error: 'Peran akses Anda pada sesi ini tidak diizinkan mengubah aturan otomasi',
+          });
+        }
+        return next();
+      }
+      const userSessions = db.getSessionsForUser(req.auth.userId);
+      const hasOp = userSessions.some((s) => hasMinSessionPermission(s.my_permission || s.permission, 'operator'));
+      if (userSessions.length > 0 && !hasOp && !req.auth.canCreateSessions) {
+        return res.status(403).json({
+          success: false,
+          error: 'Peran akses Anda (viewer/agent) hanya bersifat baca/kotak masuk',
+        });
+      }
+    }
+    return next();
+  });
+}
 
 router.use(authenticate);
 
@@ -28,6 +64,16 @@ router.post('/auto-replies/test', canReadAutomation, automationController.testAu
 router.patch('/auto-replies/:id', canWriteAutomation, automationController.updateAutoReply);
 router.delete('/auto-replies/:id', canWriteAutomation, automationController.deleteAutoReply);
 
+router.get('/flows', canReadAutomation, automationController.listFlows);
+router.post('/flows', canWriteAutomation, automationController.createFlow);
+router.put('/flows/:id', canWriteAutomation, automationController.updateFlow);
+router.delete('/flows/:id', canWriteAutomation, automationController.deleteFlow);
+
+router.get('/smart-synonyms', canReadAutomation, automationController.listSmartSynonyms);
+router.post('/smart-synonyms', canWriteAutomation, automationController.createSmartSynonym);
+router.put('/smart-synonyms/:id', canWriteAutomation, automationController.updateSmartSynonym);
+router.delete('/smart-synonyms/:id', canWriteAutomation, automationController.deleteSmartSynonym);
+
 router.get('/schedules', canReadAutomation, automationController.listSchedules);
 router.post('/schedules', canWriteAutomation, mutationLimiter, automationController.createSchedule);
 router.put('/schedules/:id', canWriteAutomation, mutationLimiter, automationController.updateSchedule);
@@ -39,6 +85,7 @@ router.post('/campaigns', canWriteAutomation, mutationLimiter, automationControl
 router.get('/campaigns/:id', canReadAutomation, automationController.getCampaign);
 router.put('/campaigns/:id', canWriteAutomation, mutationLimiter, automationController.updateCampaign);
 router.get('/campaigns/:id/runs', canReadAutomation, automationController.getCampaignRuns);
+router.get('/campaigns/:id/runs/export', canReadAutomation, automationController.exportCampaignRunsCsv);
 router.post('/campaigns/:id/pause', canWriteAutomation, automationController.pauseCampaign);
 router.post('/campaigns/:id/resume', canWriteAutomation, automationController.resumeCampaign);
 router.post('/campaigns/:id/cancel', canWriteAutomation, automationController.cancelCampaign);

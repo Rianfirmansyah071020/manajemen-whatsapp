@@ -3,6 +3,7 @@ const Redis = require('ioredis');
 let redisAvailable = false;
 let redisStatusReason = 'not initialized';
 let probeClient = null;
+let sharedCommandClient = null;
 const trackedConnections = new Set();
 
 function getRedisOptions() {
@@ -133,10 +134,23 @@ async function pingRedis() {
   return redisAvailable;
 }
 
+function getSharedCommandClient() {
+  if (!redisAvailable) return null;
+  if (sharedCommandClient && ['ready', 'connecting', 'connect'].includes(sharedCommandClient.status)) {
+    return sharedCommandClient;
+  }
+  sharedCommandClient = createBullMQConnection(() => {}, { commandClient: true });
+  return sharedCommandClient;
+}
+
 async function closeRedis() {
   if (probeClient) {
     probeClient.disconnect();
     probeClient = null;
+  }
+  if (sharedCommandClient) {
+    trackedConnections.add(sharedCommandClient);
+    sharedCommandClient = null;
   }
   const closings = Array.from(trackedConnections).map(async (conn) => {
     try {
@@ -155,6 +169,7 @@ module.exports = {
   isRedisAvailable,
   getRedisStatus,
   createBullMQConnection,
+  getSharedCommandClient,
   pingRedis,
   closeRedis,
 };

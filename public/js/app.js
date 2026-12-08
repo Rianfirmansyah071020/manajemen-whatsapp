@@ -73,8 +73,10 @@ import {
 import {
   bindAutomationEvents,
   loadAutoReplies,
+  loadFlows,
   loadMessageTokenOptions,
   loadMessageTokens,
+  loadSmartSynonyms,
   loadTemplateOptions,
   loadTemplates,
   renderTokenChipBars,
@@ -169,6 +171,8 @@ function wireModuleBridges() {
     loadAutoReplies(1);
     loadMessageTokenOptions();
     loadMessageTokens(1);
+    loadFlows();
+    loadSmartSynonyms();
   });
 
   registerViewLoader('integrasi', () => {

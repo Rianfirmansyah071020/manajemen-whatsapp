@@ -305,7 +305,104 @@ function advanceJakartaOnce(wibDt, recurrence, anchorDay = wibDt.getUTCDate()) {
   return false;
 }
 
+function parseCronField(fieldStr, min, max) {
+  const clean = String(fieldStr || '').trim();
+  if (!clean) return null;
+  const allowed = new Set();
+  for (const part of clean.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) return null;
+    const stepParts = trimmed.split('/');
+    if (stepParts.length > 2) return null;
+    const step = stepParts.length === 2 ? Number(stepParts[1]) : 1;
+    if (!Number.isInteger(step) || step <= 0) return null;
+    const rangeStr = stepParts[0];
+    let lo = min;
+    let hi = max;
+    if (rangeStr !== '*') {
+      const bounds = rangeStr.split('-');
+      if (bounds.length > 2) return null;
+      lo = Number(bounds[0]);
+      hi = bounds.length === 2 ? Number(bounds[1]) : lo;
+      if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < min || hi > max || lo > hi) {
+        return null;
+      }
+    }
+    for (let val = lo; val <= hi; val += step) {
+      allowed.add(val);
+    }
+  }
+  return allowed.size > 0 ? allowed : null;
+}
+
+function validateCronExpression(rawExpr) {
+  const parts = String(rawExpr || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length !== 5) {
+    return { ok: false, error: 'Ekspresi Cron harus memiliki tepat 5 field: menit jam tgl bulan hari (WIB)' };
+  }
+  const minSet = parseCronField(parts[0], 0, 59);
+  const hrSet = parseCronField(parts[1], 0, 23);
+  const domSet = parseCronField(parts[2], 1, 31);
+  const monSet = parseCronField(parts[3], 1, 12);
+  const rawDow = parseCronField(parts[4], 0, 7);
+  if (!minSet || !hrSet || !domSet || !monSet || !rawDow) {
+    return { ok: false, error: 'Sintaks field ekspresi Cron tidak valid' };
+  }
+  const dowSet = new Set();
+  for (const d of rawDow) dowSet.add(d === 7 ? 0 : d);
+  return {
+    ok: true,
+    expr: parts.join(' '),
+    minSet,
+    hrSet,
+    domSet,
+    monSet,
+    dowSet,
+    domWild: parts[2].trim() === '*',
+    dowWild: parts[4].trim() === '*',
+  };
+}
+
+function computeNextCronRun(cronExpr, { fromDate = new Date() } = {}) {
+  const parsed = validateCronExpression(cronExpr);
+  if (!parsed.ok) return null;
+  const startUtcMs = (fromDate instanceof Date ? fromDate : parseDateSafeUtc(fromDate) || new Date()).getTime();
+  // Step forward in WIB minutes cleanly (up to 366 days ahead for sparse schedules).
+  const startMinWib = Math.floor((startUtcMs + JAKARTA_OFFSET_MS) / 60000) + 1;
+  const maxIterations = 366 * 24 * 60;
+  for (let i = 0; i < maxIterations; i += 1) {
+    const candWibMs = (startMinWib + i) * 60000;
+    const d = new Date(candWibMs);
+    const mon = d.getUTCMonth() + 1;
+    if (!parsed.monSet.has(mon)) continue;
+    const dom = d.getUTCDate();
+    const dow = d.getUTCDay();
+    const domMatch = parsed.domSet.has(dom);
+    const dowMatch = parsed.dowSet.has(dow);
+    const dayMatch =
+      !parsed.domWild && !parsed.dowWild ? domMatch || dowMatch : domMatch && dowMatch;
+    if (!dayMatch) continue;
+    if (!parsed.hrSet.has(d.getUTCHours())) continue;
+    if (!parsed.minSet.has(d.getUTCMinutes())) continue;
+    return new Date(candWibMs - JAKARTA_OFFSET_MS).toISOString().slice(0, 19).replace('T', ' ');
+  }
+  return null;
+}
+
 function computeNextRecurrence(currentDateStr, recurrence, options = {}) {
+  if (recurrence === 'cron' && options.cronExpression) {
+    const baseParsed = parseDateSafeUtc(currentDateStr) || new Date();
+    const refMs = options.advancePast
+      ? options.advancePast instanceof Date
+        ? options.advancePast.getTime()
+        : new Date(options.advancePast).getTime()
+      : baseParsed.getTime();
+    const effectiveBase = Number.isFinite(refMs) && refMs > baseParsed.getTime() ? new Date(refMs) : baseParsed;
+    return computeNextCronRun(options.cronExpression, { fromDate: effectiveBase });
+  }
   const parsed = parseDateSafeUtc(currentDateStr);
   if (!parsed) return null;
 
@@ -431,6 +528,8 @@ module.exports = {
   previewVariations,
   extractVariableNames,
   computeTypingDelayMs,
+  validateCronExpression,
+  computeNextCronRun,
   computeNextRecurrence,
   isWithinQuietHours,
   isWithinActiveWindow,

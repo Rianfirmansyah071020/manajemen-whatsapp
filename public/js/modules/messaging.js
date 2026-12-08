@@ -21,7 +21,7 @@ import {
   syncPaginationBar,
   toDatetimeLocalValue,
 } from './ui.js';
-import { apiFetch } from './api.js';
+import { apiFetch, downloadAuthorizedFile } from './api.js';
 import { switchView } from './router.js';
 import { getTokenDefaultVarsMap, renderTokenChipBars, requestBackendVariations } from './automation.js';
 
@@ -1152,6 +1152,8 @@ function resetCampaignForm() {
   }
   if (byId('campDateInput')) byId('campDateInput').value = '';
   if (byId('campRecurrenceSelect')) byId('campRecurrenceSelect').value = 'once';
+  if (byId('campCronInput')) byId('campCronInput').value = '';
+  byId('campCronWrap')?.classList.add('hidden');
   if (byId('campTemplateSelect')) byId('campTemplateSelect').value = '';
   byId('campTitleInput').value = '';
   byId('campMessageBody').value = '';
@@ -1191,6 +1193,8 @@ async function startEditCampaign(campaignId) {
   byId('campTitleInput').value = camp.title || '';
   byId('campDateInput').value = toDatetimeLocalValue(camp.next_run_at || camp.scheduled_at);
   byId('campRecurrenceSelect').value = camp.recurrence || 'once';
+  if (byId('campCronInput')) byId('campCronInput').value = camp.cron_expression || '';
+  byId('campCronWrap')?.classList.toggle('hidden', (camp.recurrence || 'once') !== 'cron');
   byId('campTargetModeSelect').value = camp.target_mode || 'csv';
   if (byId('campTemplateSelect')) {
     byId('campTemplateSelect').value = camp.template_id ? String(camp.template_id) : '';
@@ -1549,6 +1553,11 @@ export function bindMessagingEvents() {
   });
 
   byId('campaignRunsStatusFilter')?.addEventListener('change', () => fetchCampaignRunsPage(1));
+  byId('btnExportCampaignRunsCsv')?.addEventListener('click', () => {
+    const cid = state.campaignRunsState?.campaignId;
+    if (!cid) return;
+    downloadAuthorizedFile(`/api/campaigns/${encodeURIComponent(cid)}/runs/export`, `campaign-${cid}-runs.csv`);
+  });
 
   const sendTabs = document.querySelectorAll('[data-send-tab]');
   sendTabs.forEach((btn) => {
@@ -2440,6 +2449,10 @@ export function bindMessagingEvents() {
     });
   });
 
+  byId('campRecurrenceSelect')?.addEventListener('change', (e) => {
+    byId('campCronWrap')?.classList.toggle('hidden', e.target.value !== 'cron');
+  });
+
   byId('campaignForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const editId = byId('campFormId').value.trim();
@@ -2449,11 +2462,13 @@ export function bindMessagingEvents() {
     const existingCamp = editId ? state.campaigns.find((x) => String(x.id) === String(editId)) : null;
     const submitBtn = byId('btnCreateCampaignSubmit');
 
+    const recurrenceVal = byId('campRecurrenceSelect').value;
     const payload = {
       session_id,
       title: byId('campTitleInput').value.trim() || 'Campaign Terjadwal',
       scheduled_at: byId('campDateInput').value,
-      recurrence: byId('campRecurrenceSelect').value,
+      recurrence: recurrenceVal,
+      ...(recurrenceVal === 'cron' ? { cron_expression: byId('campCronInput')?.value.trim() || '' } : {}),
       target_mode,
       template_id: tpl?.id || null,
       message_body: byId('campMessageBody').value.trim(),

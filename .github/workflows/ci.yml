@@ -1,0 +1,38 @@
+name: CI Tests & CSS Bundle
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Tailwind CSS bundle
+        run: npm run build:css
+
+      - name: Verify compiled CSS and JS syntax
+        run: |
+          node --check src/app.js
+          node --check src/worker.js
+          node --check scripts/rotate-encryption-key.js
+
+      - name: Run automated test suite
+        env:
+          NODE_ENV: test
+          REDIS_ENABLED: "false"
+        run: npm test

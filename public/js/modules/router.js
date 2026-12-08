@@ -657,7 +657,7 @@ export function applyDashboardHashState() {
       state.activeRiwayatSubtab = hashState.sub;
     } else if (hashState.view === 'kontak' && ['contacts', 'groups'].includes(hashState.sub)) {
       state.activeKontakSubtab = hashState.sub;
-    } else if (hashState.view === 'otomasi' && ['templates', 'autoreply', 'tokens'].includes(hashState.sub)) {
+    } else if (hashState.view === 'otomasi' && ['templates', 'autoreply', 'tokens', 'flows'].includes(hashState.sub)) {
       state.activeOtomasiSubtab = hashState.sub;
     } else if (hashState.view === 'sistem' && ['users', 'settings', 'metrics'].includes(hashState.sub)) {
       state.activeSistemSubtab = hashState.sub;

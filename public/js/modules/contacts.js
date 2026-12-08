@@ -14,7 +14,7 @@ import { apiFetch, copyToClipboard, downloadAuthorizedFile } from './api.js';
 import { applySinglePickedTarget, loadBulkTagsForSession, loadCampaignSessionTargets } from './messaging.js';
 import { switchView, syncDashboardHash } from './router.js';
 
-const { debounce, escapeHtml } = window.GwUtils;
+const { debounce, escapeHtml, promptDialogValue } = window.GwUtils;
 
 const contactsTracker = createRequestTracker();
 const groupsTracker = createRequestTracker();
@@ -675,35 +675,14 @@ export function bindContactEvents() {
       const tagId = editBtn.dataset.editTag;
       const prevName = editBtn.dataset.tagName || '';
       if (!sid || !tagId) return;
-      let nextName = null;
-      if (window.Swal && typeof window.Swal.fire === 'function') {
-        const res = await window.Swal.fire({
-          title: 'Ubah Nama Tag Segmen',
-          input: 'text',
-          inputValue: prevName,
-          inputLabel: 'Nama tag baru',
-          showCancelButton: true,
-          confirmButtonText: 'Simpan',
-          cancelButtonText: 'Batal',
-          customClass: {
-            popup: 'app-swal-popup',
-            title: 'app-swal-title',
-            htmlContainer: 'app-swal-text',
-            input: 'app-swal-input',
-            inputLabel: 'app-swal-input-label',
-            actions: 'app-swal-actions',
-            confirmButton: 'app-btn app-btn-primary text-xs',
-            cancelButton: 'app-btn app-btn-secondary text-xs',
-          },
-          buttonsStyling: false,
-        });
-        if (!res.isConfirmed) return;
-        nextName = String(res.value || '').trim();
-      } else {
-        const prompted = window.prompt('Nama tag segmen baru:', prevName);
-        if (prompted === null) return;
-        nextName = prompted.trim();
-      }
+      const prompted = await promptDialogValue({
+        title: 'Ubah Nama Tag Segmen',
+        inputLabel: 'Nama tag baru',
+        inputValue: prevName,
+        confirmButtonText: 'Simpan',
+      });
+      if (prompted === null) return;
+      const nextName = prompted.trim();
       if (!nextName) return showToast('Nama tag tidak boleh kosong', 'warn');
       try {
         await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/tags/${tagId}`, {

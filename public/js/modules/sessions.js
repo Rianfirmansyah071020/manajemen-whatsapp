@@ -126,6 +126,7 @@ export function renderSessionSelects() {
   populateSessionDropdown(byId('checkWaSessionSelect'), connected, 'Belum ada akun terhubung');
   populateSessionDropdown(byId('contactsSessionSelect'), state.sessions, 'Belum ada sesi');
   populateSessionDropdown(byId('arSessionSelect'), state.sessions, 'Belum ada sesi');
+  populateSessionDropdown(byId('flowSessionSelect'), state.sessions, 'Belum ada sesi');
   populateSessionDropdown(byId('integrationSessionSelect'), state.sessions, 'Belum ada sesi');
   populateSessionDropdown(byId('inboxSessionSelect'), state.sessions, 'Belum ada sesi');
   updateInboxSessionSelectUnread();
@@ -133,6 +134,7 @@ export function renderSessionSelects() {
   const logFilterEl = byId('logSessionFilter');
   const histSessionEl = byId('histSessionSelect');
   const arFilterEl = byId('arSessionFilter');
+  const synSessEl = byId('synSessionSelect');
   const schedFilterEl = byId('schedSessionFilter');
   const analyticsFilterEl = byId('analyticsSessionFilter');
   const prevLog = logFilterEl?.value || '';
@@ -160,6 +162,18 @@ export function renderSessionSelects() {
   if (arFilterEl) {
     arFilterEl.innerHTML = allOptions;
     if (state.sessions.some((s) => s.session_id === prevArFilter)) arFilterEl.value = prevArFilter;
+  }
+  if (synSessEl) {
+    const prevSyn = synSessEl.value || '';
+    synSessEl.innerHTML =
+      '<option value="">Global (Semua Akun)</option>' +
+      state.sessions
+        .map(
+          (s) =>
+            `<option value="${escapeHtml(s.session_id)}">${escapeHtml(s.account_name)} (${escapeHtml(s.session_id)})</option>`
+        )
+        .join('');
+    if (state.sessions.some((s) => s.session_id === prevSyn)) synSessEl.value = prevSyn;
   }
   if (schedFilterEl) {
     schedFilterEl.innerHTML = allOptions;
@@ -1472,6 +1486,13 @@ export async function openWaStatusProfileModal(sessionId) {
   await loadWaStatusList(sessionId);
 }
 
+function syncSessionDriverFields(driverType = 'wwebjs') {
+  const isCloud = driverType === 'cloud_api';
+  byId('sessionDriverWwebjsWrap')?.classList.toggle('hidden', isCloud);
+  byId('sessionDriverCloudWrap')?.classList.toggle('hidden', !isCloud);
+  byId('sessionIdleHibernateWrap')?.classList.toggle('hidden', isCloud);
+}
+
 export function openCreateSessionModal() {
   if (!canCreateSession()) {
     showToast('Akun Anda hanya diizinkan memakai sesi yang ditugaskan Admin', 'warn');
@@ -1486,6 +1507,14 @@ export function openCreateSessionModal() {
   byId('inputCategory').value = '';
   byId('inputDailyLimit').value = '0';
   if (byId('inputHourlyLimit')) byId('inputHourlyLimit').value = '0';
+  if (byId('inputDriverType')) byId('inputDriverType').value = 'wwebjs';
+  if (byId('inputIdleHibernateMinutes')) byId('inputIdleHibernateMinutes').value = '0';
+  if (byId('inputProxyUrl')) byId('inputProxyUrl').value = '';
+  if (byId('inputCloudPhoneId')) byId('inputCloudPhoneId').value = '';
+  if (byId('inputCloudVerifyToken')) byId('inputCloudVerifyToken').value = '';
+  if (byId('inputCloudAccessToken')) byId('inputCloudAccessToken').value = '';
+  if (byId('inputCloudAppSecret')) byId('inputCloudAppSecret').value = '';
+  syncSessionDriverFields('wwebjs');
   byId('inputWebhookUrl').value = '';
   if (byId('inputWebhookSecret')) byId('inputWebhookSecret').value = '';
   byId('clearWebhookSecretRow')?.classList.add('hidden');
@@ -1524,6 +1553,18 @@ export function openEditSessionModal(sessionId) {
   byId('inputCategory').value = target.category || '';
   byId('inputDailyLimit').value = String(Number(target.daily_limit || 0));
   if (byId('inputHourlyLimit')) byId('inputHourlyLimit').value = String(Number(target.hourly_limit || 0));
+  const drvType = target.driver_type || 'wwebjs';
+  const drvCfg = target.driver_config || {};
+  if (byId('inputDriverType')) byId('inputDriverType').value = drvType;
+  if (byId('inputIdleHibernateMinutes')) {
+    byId('inputIdleHibernateMinutes').value = String(Number(target.idle_hibernate_minutes || 0));
+  }
+  if (byId('inputProxyUrl')) byId('inputProxyUrl').value = drvCfg.proxyUrl || '';
+  if (byId('inputCloudPhoneId')) byId('inputCloudPhoneId').value = drvCfg.cloudPhoneNumberId || '';
+  if (byId('inputCloudVerifyToken')) byId('inputCloudVerifyToken').value = '';
+  if (byId('inputCloudAccessToken')) byId('inputCloudAccessToken').value = '';
+  if (byId('inputCloudAppSecret')) byId('inputCloudAppSecret').value = '';
+  syncSessionDriverFields(drvType);
   byId('inputWebhookUrl').value = target.webhook_url || '';
   if (byId('inputWebhookSecret')) byId('inputWebhookSecret').value = '';
   byId('clearWebhookSecretRow')?.classList.toggle('hidden', !target.webhook_secret_configured);
@@ -2939,6 +2980,10 @@ export function bindSessionEvents() {
     }
   });
 
+  byId('inputDriverType')?.addEventListener('change', (e) => {
+    syncSessionDriverFields(e.target.value || 'wwebjs');
+  });
+
   byId('sessionForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = byId('sessionFormError');
@@ -2950,6 +2995,24 @@ export function bindSessionEvents() {
     const category = byId('inputCategory').value.trim() || 'general';
     const daily_limit = Math.max(0, Number(byId('inputDailyLimit').value || 0));
     const hourly_limit = Math.max(0, Number(byId('inputHourlyLimit')?.value || 0));
+    const driver_type = byId('inputDriverType')?.value || 'wwebjs';
+    const idle_hibernate_minutes = Math.max(0, Number(byId('inputIdleHibernateMinutes')?.value || 0));
+    const proxyUrl = byId('inputProxyUrl')?.value.trim() || '';
+    const cloudPhoneNumberId = byId('inputCloudPhoneId')?.value.trim() || '';
+    const cloudVerifyToken = byId('inputCloudVerifyToken')?.value.trim() || '';
+    const cloudAccessToken = byId('inputCloudAccessToken')?.value.trim() || '';
+    const cloudAppSecret = byId('inputCloudAppSecret')?.value.trim() || '';
+    const driver_config = {};
+    if (driver_type === 'cloud_api') {
+      if (cloudPhoneNumberId) driver_config.cloudPhoneNumberId = cloudPhoneNumberId;
+      if (cloudVerifyToken) driver_config.cloudVerifyToken = cloudVerifyToken;
+      if (cloudAccessToken) driver_config.cloudAccessToken = cloudAccessToken;
+      if (cloudAppSecret) driver_config.cloudAppSecret = cloudAppSecret;
+    } else if (proxyUrl) {
+      driver_config.proxyUrl = proxyUrl;
+    } else if (mode === 'edit' && proxyUrl === '') {
+      driver_config.proxyUrl = '';
+    }
     const webhook_url = byId('inputWebhookUrl').value.trim();
     const webhook_secret_raw = byId('inputWebhookSecret')?.value.trim() || '';
     const clear_webhook_secret = Boolean(byId('checkClearWebhookSecret')?.checked);
@@ -2992,6 +3055,9 @@ export function bindSessionEvents() {
         category,
         daily_limit,
         hourly_limit,
+        driver_type,
+        idle_hibernate_minutes,
+        driver_config,
         webhook_url,
         webhook_events,
         queue_min_delay_ms,

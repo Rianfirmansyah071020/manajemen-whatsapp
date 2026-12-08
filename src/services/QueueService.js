@@ -4,6 +4,9 @@ const { isRedisAvailable, createBullMQConnection } = require('../config/redis');
 const MessageComposer = require('./MessageComposerService');
 const WebhookService = require('./WebhookService');
 const { appendFileLog } = require('../utils/logger');
+const { redactDriverConfig } = require('./drivers/WaTransportAdapter');
+
+const INACTIVE_SESSION_STATUSES = new Set(['stopped', 'logged_out', 'auth_failed', 'error', 'hibernated']);
 
 function randomBetween(min, max) {
   const low = Math.max(0, Math.floor(min));
@@ -59,6 +62,11 @@ class QueueService {
     this.lastSentAt = new Map();
     this.sessionSentBatchCount = new Map();
     this.memorySeq = 0;
+    this.enqueueOnly = false;
+  }
+
+  setEnqueueOnly(enabled = false) {
+    this.enqueueOnly = Boolean(enabled);
   }
 
   setSocketIO(io) {
@@ -128,7 +136,15 @@ class QueueService {
 
   emitSessionUpdated(sessionRow) {
     if (!sessionRow) return;
-    const { api_key: _omittedApiKey, webhook_secret: _omittedWhSecret, ...safeSession } = sessionRow;
+    const {
+      api_key: _omittedApiKey,
+      webhook_secret: _omittedWhSecret,
+      driver_config_enc: _omittedDriverEnc,
+      ...safeSession
+    } = sessionRow;
+    if (safeSession.driver_config) {
+      safeSession.driver_config = redactDriverConfig(safeSession.driver_config);
+    }
     safeSession.webhook_secret_configured = Boolean(
       sessionRow.webhook_secret || sessionRow.webhook_secret_configured
     );
@@ -155,7 +171,7 @@ class QueueService {
     return this._ensureMemoryQueue(sessionId);
   }
 
-  _ensureBullQueue(sessionId, { attachWorker = true } = {}) {
+  _ensureBullQueue(sessionId, { attachWorker = !this.enqueueOnly } = {}) {
     if (this.bullQueues.has(sessionId) && (!attachWorker || this.bullWorkers.has(sessionId))) {
       return {
         queue: this.bullQueues.get(sessionId),
@@ -195,6 +211,10 @@ class QueueService {
       const sRow = db.getSessionById(sessionId);
       if (sRow?.queue_manual_paused) {
         this.manualPaused.add(sessionId);
+      } else if (sRow?.status && INACTIVE_SESSION_STATUSES.has(sRow.status)) {
+        this.autoPauseReasons.set(sessionId, 'session_inactive');
+        this.bullPaused.add(sessionId);
+        queue.pause().catch(() => {});
       }
     }
 
@@ -327,14 +347,19 @@ class QueueService {
       const persistedManualPaused = Boolean(sRow?.queue_manual_paused);
       if (persistedManualPaused) {
         this.manualPaused.add(sessionId);
+      } else if (sRow?.status && ['stopped', 'logged_out', 'auth_failed', 'error', 'hibernated'].includes(sRow.status)) {
+        this.autoPauseReasons.set(sessionId, 'session_inactive');
       }
+      const isInactive =
+        !persistedManualPaused &&
+        Boolean(sRow?.status && ['stopped', 'logged_out', 'auth_failed', 'error', 'hibernated'].includes(sRow.status));
       this.memoryQueues.set(sessionId, {
         items: [],
         activeJob: null,
         completed: 0,
         failed: 0,
         running: false,
-        paused: persistedManualPaused || this.manualPaused.has(sessionId),
+        paused: persistedManualPaused || this.manualPaused.has(sessionId) || isInactive,
         stopped: false,
         drainGeneration: 0,
         sleepController: null,
@@ -343,7 +368,24 @@ class QueueService {
     return this.memoryQueues.get(sessionId);
   }
 
+  _maybeTriggerHibernatedWake(sessionId) {
+    try {
+      if (this.enqueueOnly) return;
+      if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) return;
+      const sRow = typeof db.getSessionById === 'function' ? db.getSessionById(sessionId) : null;
+      if (sRow && (sRow.status === 'hibernated' || sRow.is_hibernated) && (sRow.driver_type || 'wwebjs') !== 'cloud_api') {
+        const SessionManager = require('./SessionManager');
+        if (typeof SessionManager?.wakeSessionIfHibernated === 'function') {
+          SessionManager.wakeSessionIfHibernated(sessionId).catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore lazy wake errors during enqueue.
+    }
+  }
+
   async enqueue(sessionId, payload, options = {}) {
+    this._maybeTriggerHibernatedWake(sessionId);
     if (this.getMode() === 'bullmq') {
       const { queue } = this._ensureBullQueue(sessionId);
       const job = await queue.add('send-message', payload, {
@@ -380,6 +422,7 @@ class QueueService {
 
   async enqueueBulk(sessionId, payloads = [], options = {}) {
     if (!Array.isArray(payloads) || payloads.length === 0) return [];
+    this._maybeTriggerHibernatedWake(sessionId);
     const attempts = Number(options.attempts || process.env.QUEUE_JOB_ATTEMPTS || 3);
 
     if (this.getMode() === 'bullmq') {
@@ -718,6 +761,17 @@ class QueueService {
 
     if (typeof execOptions.onSendingStart === 'function') {
       execOptions.onSendingStart();
+    }
+
+    if (
+      sessionRow &&
+      (sessionRow.status === 'hibernated' || sessionRow.is_hibernated) &&
+      (sessionRow.driver_type || 'wwebjs') !== 'cloud_api'
+    ) {
+      const SessionManager = require('./SessionManager');
+      if (typeof SessionManager?.wakeSessionIfHibernated === 'function') {
+        await SessionManager.wakeSessionIfHibernated(sessionId);
+      }
     }
 
     const result = await this.sender(sessionId, payload);

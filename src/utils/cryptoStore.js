@@ -6,11 +6,24 @@ const ENCRYPTED_PREFIX = 'enc:v1:';
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 let warnedDefaultEncKey = false;
 
+function hasExplicitDataEncryptionKey() {
+  const explicit = String(process.env.DATA_ENCRYPTION_KEY || '').trim();
+  return Boolean(explicit && !explicit.startsWith('change-this'));
+}
+
 function resolveMasterSecretInput() {
   const explicit = String(process.env.DATA_ENCRYPTION_KEY || '').trim();
   if (explicit) return explicit;
   const fallbackAuth = String(process.env.AUTH_TOKEN_SECRET || process.env.MASTER_API_KEY || '').trim();
-  if (fallbackAuth) return fallbackAuth;
+  if (fallbackAuth) {
+    if (!warnedDefaultEncKey && process.env.NODE_ENV === 'production') {
+      warnedDefaultEncKey = true;
+      console.warn(
+        '[Crypto] PERINGATAN: DATA_ENCRYPTION_KEY belum diatur terpisah; memakai fallback AUTH_TOKEN_SECRET/MASTER_API_KEY. Set DATA_ENCRYPTION_KEY terpisah agar rotasi JWT tidak merusak dekripsi database.'
+      );
+    }
+    return fallbackAuth;
+  }
   if (!warnedDefaultEncKey) {
     warnedDefaultEncKey = true;
     if (process.env.NODE_ENV !== 'test') {
@@ -22,8 +35,8 @@ function resolveMasterSecretInput() {
   return 'wa-multi-gateway-dev-fallback-key-v1';
 }
 
-function deriveAesKey() {
-  const input = resolveMasterSecretInput();
+function deriveAesKey(secretOverride = null) {
+  const input = secretOverride ? String(secretOverride) : resolveMasterSecretInput();
   return Buffer.from(
     crypto.hkdfSync(
       'sha256',
@@ -35,8 +48,8 @@ function deriveAesKey() {
   );
 }
 
-function deriveHmacLookupKey() {
-  const input = resolveMasterSecretInput();
+function deriveHmacLookupKey(secretOverride = null) {
+  const input = secretOverride ? String(secretOverride) : resolveMasterSecretInput();
   return Buffer.from(
     crypto.hkdfSync(
       'sha256',
@@ -52,12 +65,12 @@ function isEncryptedSecret(val) {
   return typeof val === 'string' && val.startsWith(ENCRYPTED_PREFIX);
 }
 
-function encryptSecret(plaintext) {
+function encryptSecretWithKey(plaintext, secretOverride = null) {
   if (plaintext === null || plaintext === undefined) return null;
   const raw = String(plaintext);
   if (!raw) return null;
   if (isEncryptedSecret(raw)) return raw;
-  const key = deriveAesKey();
+  const key = deriveAesKey(secretOverride);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(raw, 'utf8'), cipher.final()]);
@@ -65,7 +78,7 @@ function encryptSecret(plaintext) {
   return `${ENCRYPTED_PREFIX}${iv.toString('base64url')}:${tag.toString('base64url')}:${encrypted.toString('base64url')}`;
 }
 
-function decryptSecret(stored) {
+function decryptSecretWithKey(stored, secretOverride = null) {
   if (stored === null || stored === undefined) return null;
   const raw = String(stored);
   if (!raw) return null;
@@ -76,7 +89,7 @@ function decryptSecret(stored) {
     const iv = Buffer.from(parts[0], 'base64url');
     const tag = Buffer.from(parts[1], 'base64url');
     const ciphertext = Buffer.from(parts[2], 'base64url');
-    const key = deriveAesKey();
+    const key = deriveAesKey(secretOverride);
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
@@ -85,12 +98,24 @@ function decryptSecret(stored) {
   }
 }
 
-function hmacSha256Hex(rawValue) {
+function encryptSecret(plaintext) {
+  return encryptSecretWithKey(plaintext, null);
+}
+
+function decryptSecret(stored) {
+  return decryptSecretWithKey(stored, null);
+}
+
+function hmacSha256HexWithKey(rawValue, secretOverride = null) {
   if (!rawValue) return null;
   return crypto
-    .createHmac('sha256', deriveHmacLookupKey())
+    .createHmac('sha256', deriveHmacLookupKey(secretOverride))
     .update(String(rawValue))
     .digest('hex');
+}
+
+function hmacSha256Hex(rawValue) {
+  return hmacSha256HexWithKey(rawValue, null);
 }
 
 function base32Encode(buf) {
@@ -180,6 +205,31 @@ function normalizeRecoveryCode(rawCode) {
     .replace(/[^A-Z0-9]/g, '');
 }
 
+function decryptBinaryBuffer(inputBuffer, secretOverride = null) {
+  const buf = Buffer.isBuffer(inputBuffer) ? inputBuffer : Buffer.from(inputBuffer || '');
+  const magic = buf.subarray(0, 5).toString('utf8');
+  if (magic !== 'WABK1' || buf.length < 33) {
+    throw new Error('Format file backup terenkripsi tidak valid (bukan WABK1)');
+  }
+  const iv = buf.subarray(5, 17);
+  const authTag = buf.subarray(17, 33);
+  const encrypted = buf.subarray(33);
+  const key = deriveAesKey(secretOverride);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(authTag);
+  return Buffer.concat([decipher.update(encrypted), decipher.final()]);
+}
+
+function encryptBinaryBuffer(rawBuffer, secretOverride = null) {
+  const plain = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer || '');
+  const key = deriveAesKey(secretOverride);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return Buffer.concat([Buffer.from('WABK1', 'utf8'), iv, authTag, encrypted]);
+}
+
 function hashRecoveryCode(rawCode) {
   const norm = normalizeRecoveryCode(rawCode);
   if (!norm) return '';
@@ -198,10 +248,16 @@ function generateRecoveryCodes(count = 6) {
 
 module.exports = {
   ENCRYPTED_PREFIX,
+  hasExplicitDataEncryptionKey,
   isEncryptedSecret,
   encryptSecret,
   decryptSecret,
+  encryptSecretWithKey,
+  decryptSecretWithKey,
+  encryptBinaryBuffer,
+  decryptBinaryBuffer,
   hmacSha256Hex,
+  hmacSha256HexWithKey,
   base32Encode,
   base32Decode,
   generateTotpSecret,

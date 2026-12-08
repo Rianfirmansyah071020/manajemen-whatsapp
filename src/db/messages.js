@@ -36,6 +36,120 @@ function normalizePollOptionsList(rawOptions = []) {
 }
 
 
+function isAutomatedOutboundTrigger(triggeredBy) {
+  const s = String(triggeredBy || '').trim().toLowerCase();
+  return (
+    s.startsWith('auto_reply') ||
+    s.startsWith('autoreply:') ||
+    s.startsWith('flow:') ||
+    s.startsWith('auto_optout') ||
+    s.startsWith('auto_resubscribe')
+  );
+}
+
+function upsertConversationOnMessage(db, logRow) {
+  if (!logRow || !logRow.session_id || !logRow.peer_key) return;
+  const sid = String(logRow.session_id);
+  const peer = String(logRow.peer_key);
+  const id = Number(logRow.id || 0);
+  const isGroup = peer.endsWith('@g.us') ? 1 : 0;
+  const isInbound = logRow.direction === 'inbound';
+  const createdAt = logRow.created_at || new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const clearSla = !isInbound && logRow.status !== 'failed' && !isAutomatedOutboundTrigger(logRow.triggered_by);
+
+  db.prepare(
+    `INSERT INTO conversations (
+       session_id, peer_key, is_group, last_log_id, last_inbound_id, last_inbound_at,
+       last_message, last_direction, last_status, last_at, message_count, first_unanswered_in_at, updated_at
+     )
+     VALUES (
+       @session_id, @peer_key, @is_group, @id, @in_id, @in_at,
+       @content, @direction, @status, @created_at, 1, @init_sla_at, datetime('now')
+     )
+     ON CONFLICT(session_id, peer_key) DO UPDATE SET
+       is_group = excluded.is_group,
+       last_log_id = CASE WHEN excluded.last_log_id >= conversations.last_log_id THEN excluded.last_log_id ELSE conversations.last_log_id END,
+       last_inbound_id = MAX(conversations.last_inbound_id, excluded.last_inbound_id),
+       last_inbound_at = CASE WHEN excluded.last_inbound_id > conversations.last_inbound_id THEN excluded.last_inbound_at ELSE conversations.last_inbound_at END,
+       last_message = CASE WHEN excluded.last_log_id >= conversations.last_log_id THEN excluded.last_message ELSE conversations.last_message END,
+       last_direction = CASE WHEN excluded.last_log_id >= conversations.last_log_id THEN excluded.last_direction ELSE conversations.last_direction END,
+       last_status = CASE WHEN excluded.last_log_id >= conversations.last_log_id THEN excluded.last_status ELSE conversations.last_status END,
+       last_at = CASE WHEN excluded.last_log_id >= conversations.last_log_id THEN excluded.last_at ELSE conversations.last_at END,
+       message_count = conversations.message_count + 1,
+       first_unanswered_in_at = CASE
+         WHEN @clear_sla = 1 THEN NULL
+         WHEN @is_inbound = 1 THEN COALESCE(conversations.first_unanswered_in_at, excluded.last_at)
+         ELSE conversations.first_unanswered_in_at
+       END,
+       updated_at = datetime('now')`
+  ).run({
+    session_id: sid,
+    peer_key: peer,
+    is_group: isGroup,
+    id,
+    in_id: isInbound ? id : 0,
+    in_at: isInbound ? createdAt : null,
+    content: logRow.content || '',
+    direction: logRow.direction || 'outbound',
+    status: logRow.status || 'queued',
+    created_at: createdAt,
+    init_sla_at: isInbound ? createdAt : null,
+    clear_sla: clearSla ? 1 : 0,
+    is_inbound: isInbound ? 1 : 0,
+  });
+}
+
+function syncCampaignRunsFromLog(db, logId, nextStatus, errorMessage = null) {
+  const cleanLogId = Number(logId || 0);
+  if (!cleanLogId || !nextStatus) return;
+  try {
+    const affected = db
+      .prepare('SELECT id, campaign_id, batch_id, status FROM scheduled_campaign_runs WHERE log_id = ?')
+      .all(cleanLogId);
+    if (!affected || affected.length === 0) return;
+    db.prepare(
+      `UPDATE scheduled_campaign_runs
+       SET status = ?, error_message = COALESCE(?, error_message), updated_at = datetime('now')
+       WHERE log_id = ?`
+    ).run(String(nextStatus), errorMessage || null, cleanLogId);
+
+    const touchedCampaigns = new Set(affected.map((r) => Number(r.campaign_id)).filter(Boolean));
+    for (const campId of touchedCampaigns) {
+      const agg = db
+        .prepare(
+          `SELECT
+             SUM(CASE WHEN COALESCE(ml.status, r.status) IN ('delivered', 'read', 'played') THEN 1 ELSE 0 END) AS delivered_cnt,
+             SUM(CASE WHEN COALESCE(ml.status, r.status) IN ('read', 'played') THEN 1 ELSE 0 END) AS read_cnt,
+             SUM(CASE WHEN COALESCE(ml.status, r.status) = 'failed' THEN 1 ELSE 0 END) AS failed_cnt,
+             SUM(CASE WHEN COALESCE(ml.status, r.status) IN ('queued', 'processing') THEN 1 ELSE 0 END) AS pending_cnt,
+             COUNT(*) AS total_cnt
+           FROM scheduled_campaign_runs r
+           LEFT JOIN message_logs ml ON ml.id = r.log_id
+           WHERE r.campaign_id = ?`
+        )
+        .get(campId);
+      const pendingCnt = Number(agg?.pending_cnt || 0);
+      const failedCnt = Number(agg?.failed_cnt || 0);
+      const deliveredCnt = Number(agg?.delivered_cnt || 0);
+      const readCnt = Number(agg?.read_cnt || 0);
+      const totalCnt = Number(agg?.total_cnt || 0);
+      let deliveryState = 'in_progress';
+      if (pendingCnt === 0 && totalCnt > 0) {
+        if (failedCnt === totalCnt) deliveryState = 'failed';
+        else if (failedCnt > 0) deliveryState = 'partial';
+        else deliveryState = 'completed';
+      }
+      db.prepare(
+        `UPDATE scheduled_campaigns
+         SET delivered_count = ?, read_count = ?, failed_count = MAX(failed_count, ?), delivery_state = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(deliveredCnt, readCnt, failedCnt, deliveryState, campId);
+    }
+  } catch {
+    // Non-fatal if migration tables not present yet.
+  }
+}
+
 function hydrateMessageLog(row) {
   if (!row) return null;
   const media_items = hydrateMediaItems(row, 'media_url', 'media_mime', 'media_filename');
@@ -114,8 +228,10 @@ function createMessageLog({
     quoted_message_id: quoted_message_id ? String(quoted_message_id).trim() : null,
     poll_options_json: JSON.stringify(cleanPollOptions),
   });
+  const createdRow = db.prepare('SELECT * FROM message_logs WHERE id = ?').get(info.lastInsertRowid);
+  upsertConversationOnMessage(db, createdRow);
   invalidateGatewaySummaryStatsCache();
-  return hydrateMessageLog(db.prepare('SELECT * FROM message_logs WHERE id = ?').get(info.lastInsertRowid));
+  return hydrateMessageLog(createdRow);
 }
 
 
@@ -169,7 +285,9 @@ function createMessageLogsBulk(entries = []) {
         updated_at: e.updated_at || nowUtc,
       };
       const info = stmt.run(rowData);
-      inserted.push(hydrateMessageLog({ id: Number(info.lastInsertRowid), ...rowData }));
+      const insertedRow = { id: Number(info.lastInsertRowid), ...rowData };
+      upsertConversationOnMessage(db, insertedRow);
+      inserted.push(hydrateMessageLog(insertedRow));
     }
   });
   tx();
@@ -211,8 +329,19 @@ function updateMessageLogStatus(id, fields = {}) {
   }
 
   db.prepare(`UPDATE message_logs SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  const updatedRow = db.prepare('SELECT * FROM message_logs WHERE id = ?').get(id) || null;
+  if (updatedRow && fields.status !== undefined) {
+    if (updatedRow.peer_key) {
+      db.prepare(
+        `UPDATE conversations
+         SET last_status = ?, updated_at = datetime('now')
+         WHERE session_id = ? AND peer_key = ? AND last_log_id = ?`
+      ).run(updatedRow.status, updatedRow.session_id, updatedRow.peer_key, updatedRow.id);
+    }
+    syncCampaignRunsFromLog(db, updatedRow.id, updatedRow.status, updatedRow.error_message);
+  }
   invalidateGatewaySummaryStatsCache();
-  return hydrateMessageLog(db.prepare('SELECT * FROM message_logs WHERE id = ?').get(id) || null);
+  return hydrateMessageLog(updatedRow);
 }
 
 
@@ -286,8 +415,19 @@ function updateMessageLogByWaId(waMessageId, status, sessionId = null) {
      SET status = ?, updated_at = datetime('now')
      WHERE id = ?`
   ).run(status, existing.id);
+  const updatedRow = db.prepare('SELECT * FROM message_logs WHERE id = ?').get(existing.id) || null;
+  if (updatedRow) {
+    if (updatedRow.peer_key) {
+      db.prepare(
+        `UPDATE conversations
+         SET last_status = ?, updated_at = datetime('now')
+         WHERE session_id = ? AND peer_key = ? AND last_log_id = ?`
+      ).run(updatedRow.status, updatedRow.session_id, updatedRow.peer_key, updatedRow.id);
+    }
+    syncCampaignRunsFromLog(db, updatedRow.id, updatedRow.status, updatedRow.error_message);
+  }
   invalidateGatewaySummaryStatsCache();
-  return hydrateMessageLog(db.prepare('SELECT * FROM message_logs WHERE id = ?').get(existing.id) || null);
+  return hydrateMessageLog(updatedRow);
 }
 
 
@@ -630,6 +770,9 @@ function iterateMessageLogsForExport({
 
 function markSessionQueuedLogsFailed(sessionId, reason = 'Dibatalkan dari antrean') {
   const db = getDb();
+  const targetRows = db
+    .prepare("SELECT id FROM message_logs WHERE session_id = ? AND status IN ('queued', 'processing')")
+    .all(sessionId);
   const res = db
     .prepare(
       `UPDATE message_logs
@@ -637,6 +780,12 @@ function markSessionQueuedLogsFailed(sessionId, reason = 'Dibatalkan dari antrea
        WHERE session_id = ? AND status IN ('queued', 'processing')`
     )
     .run(reason, sessionId);
+  db.prepare(
+    "UPDATE conversations SET last_status = 'failed', updated_at = datetime('now') WHERE session_id = ? AND last_status IN ('queued', 'processing')"
+  ).run(sessionId);
+  for (const r of targetRows) {
+    syncCampaignRunsFromLog(db, r.id, 'failed', reason);
+  }
   invalidateGatewaySummaryStatsCache();
   return res.changes;
 }
@@ -661,6 +810,14 @@ function markLogListFailed(logIds = [], reason = 'Antrean dihentikan sebelum ter
         )
         .run(reason, ...chunk);
       changed += info.changes;
+      db.prepare(
+        `UPDATE conversations
+         SET last_status = 'failed', updated_at = datetime('now')
+         WHERE last_log_id IN (${placeholders})`
+      ).run(...chunk);
+      for (const cid of chunk) {
+        syncCampaignRunsFromLog(db, cid, 'failed', reason);
+      }
     }
   });
   tx();
@@ -672,6 +829,14 @@ function markLogListFailed(logIds = [], reason = 'Antrean dihentikan sebelum ter
 function reconcileStrandedMemoryQueueLogs(reason = 'Server restart sebelum pesan di antrean memori sempat dikirim') {
   if (!isDbOpen()) return 0;
   const db = getDb();
+  const stranded = db
+    .prepare(
+      `SELECT id FROM message_logs
+       WHERE direction = 'outbound'
+         AND status IN ('queued', 'processing')
+         AND (job_id IS NULL OR job_id LIKE 'mem_%')`
+    )
+    .all();
   const res = db
     .prepare(
       `UPDATE message_logs
@@ -681,6 +846,9 @@ function reconcileStrandedMemoryQueueLogs(reason = 'Server restart sebelum pesan
          AND (job_id IS NULL OR job_id LIKE 'mem_%')`
     )
     .run(reason);
+  for (const r of stranded) {
+    syncCampaignRunsFromLog(db, r.id, 'failed', reason);
+  }
   invalidateGatewaySummaryStatsCache();
   return res.changes;
 }
@@ -799,6 +967,7 @@ function querySessionConversations(
     currentUserId = null,
     ticketStatus = '',
     archived = 'exclude',
+    slaFilter = '',
   } = {}
 ) {
   const db = getDb();
@@ -808,6 +977,7 @@ function querySessionConversations(
   const cleanAssigned = String(assignedFilter || 'all').trim().toLowerCase();
   const cleanTicketStatus = String(ticketStatus || '').trim().toLowerCase();
   const cleanArchived = String(archived || 'exclude').trim().toLowerCase();
+  const cleanSla = String(slaFilter || '').trim().toLowerCase();
   const params = {
     session_id: sessionId,
     q: cleanQ,
@@ -822,24 +992,21 @@ function querySessionConversations(
       : '';
 
   const baseCte = `
-    WITH conv_agg AS (
-      SELECT peer_key, COUNT(*) AS cnt, MAX(id) AS max_id
-      FROM message_logs
-      WHERE session_id = @session_id AND peer_key IS NOT NULL AND peer_key != ''
-      GROUP BY peer_key
-    ),
-    conv_enriched AS (
+    WITH conv_enriched AS (
       SELECT
         agg.peer_key AS peer,
-        agg.cnt AS messageCount,
-        agg.max_id,
-        COALESCE(m.content, '') AS lastMessage,
-        m.direction AS lastDirection,
-        m.status AS lastStatus,
-        m.created_at AS lastAt,
-        CASE WHEN agg.peer_key LIKE '%@g.us' THEN 1 ELSE 0 END AS isGroup,
+        agg.message_count AS messageCount,
+        agg.last_log_id AS max_id,
+        agg.last_inbound_id AS lastInboundId,
+        COALESCE(agg.last_message, '') AS lastMessage,
+        agg.last_direction AS lastDirection,
+        agg.last_status AS lastStatus,
+        agg.last_at AS lastAt,
+        agg.is_group AS isGroup,
+        agg.first_unanswered_in_at AS firstUnansweredInAt,
+        COALESCE(cm.human_handled_until, agg.human_handled_until) AS humanHandledUntil,
         COALESCE(
-          CASE WHEN agg.peer_key LIKE '%@g.us' THEN g.name ELSE c.name END,
+          CASE WHEN agg.is_group = 1 THEN g.name ELSE c.name END,
           ''
         ) AS name,
         COALESCE(c.is_opted_out, 0) AS isOptedOut,
@@ -849,24 +1016,18 @@ function querySessionConversations(
         COALESCE(cm.ticket_status, 'open') AS ticketStatus,
         COALESCE(cm.is_archived, 0) AS isArchived,
         COALESCE(cm.is_muted, 0) AS isMuted
-      FROM conv_agg agg
-      JOIN message_logs m ON m.id = agg.max_id
+      FROM conversations agg
       LEFT JOIN session_contacts c
-        ON c.session_id = @session_id AND c.phone_number = agg.peer_key AND agg.peer_key NOT LIKE '%@g.us'
+        ON c.session_id = @session_id AND c.phone_number = agg.peer_key AND agg.is_group = 0
       LEFT JOIN session_groups g
-        ON g.session_id = @session_id AND g.group_jid = agg.peer_key AND agg.peer_key LIKE '%@g.us'
+        ON g.session_id = @session_id AND g.group_jid = agg.peer_key AND agg.is_group = 1
       LEFT JOIN inbox_conversations_meta cm
         ON cm.session_id = @session_id AND cm.peer_key = agg.peer_key
       LEFT JOIN users au
         ON au.id = cm.assigned_user_id
       ${unreadFilterJoin}
-      ${onlyUnread && cleanActor ? `WHERE EXISTS (
-        SELECT 1 FROM message_logs um
-        WHERE um.session_id = @session_id
-          AND um.direction = 'inbound'
-          AND um.peer_key = agg.peer_key
-          AND um.id > COALESCE(r.last_read_log_id, 0)
-      )` : ''}
+      WHERE agg.session_id = @session_id
+        ${onlyUnread && cleanActor ? 'AND agg.last_inbound_id > COALESCE(r.last_read_log_id, 0)' : ''}
     )
   `;
 
@@ -884,6 +1045,15 @@ function querySessionConversations(
   if (['open', 'pending', 'resolved'].includes(cleanTicketStatus)) {
     outerClauses.push('ticketStatus = @ticketStatus');
     params.ticketStatus = cleanTicketStatus;
+  }
+  if (cleanSla === 'unanswered') {
+    outerClauses.push('firstUnansweredInAt IS NOT NULL');
+  } else if (cleanSla === 'unanswered_5m') {
+    outerClauses.push("firstUnansweredInAt IS NOT NULL AND firstUnansweredInAt <= datetime('now', '-5 minutes')");
+  } else if (cleanSla === 'overdue' || cleanSla === 'unanswered_15m') {
+    outerClauses.push("firstUnansweredInAt IS NOT NULL AND firstUnansweredInAt <= datetime('now', '-15 minutes')");
+  } else if (cleanSla === 'handoff') {
+    outerClauses.push("humanHandledUntil IS NOT NULL AND humanHandledUntil > datetime('now')");
   }
   if (cleanAssigned === 'me') {
     if (currentUserId && Number.isInteger(Number(currentUserId))) {
@@ -906,12 +1076,17 @@ function querySessionConversations(
     .get(params).cnt;
   const pg = buildPaginationMeta(total, page, limit, 200);
   const unreadSelectCols = cleanActor
-    ? `(SELECT COUNT(*)
-        FROM message_logs um
-        WHERE um.session_id = @session_id
-          AND um.direction = 'inbound'
-          AND um.peer_key = p.peer
-          AND um.id > COALESCE(rs.last_read_log_id, 0)) AS unreadCount,
+    ? `CASE
+         WHEN p.lastInboundId > COALESCE(rs.last_read_log_id, 0) THEN (
+           SELECT COUNT(*)
+           FROM message_logs um
+           WHERE um.session_id = @session_id
+             AND um.direction = 'inbound'
+             AND um.peer_key = p.peer
+             AND um.id > COALESCE(rs.last_read_log_id, 0)
+         )
+         ELSE 0
+       END AS unreadCount,
        COALESCE(rs.last_read_log_id, 0) AS lastReadLogId`
     : '0 AS unreadCount, 0 AS lastReadLogId';
   const unreadJoinPostLimit = cleanActor
@@ -924,6 +1099,7 @@ function querySessionConversations(
       `${baseCte},
        paged_conv AS (
          SELECT peer, isGroup, name, isOptedOut, lastMessage, lastDirection, lastStatus, lastAt, messageCount, max_id,
+                lastInboundId, firstUnansweredInAt, humanHandledUntil,
                 assignedUserId, assignedUsername, assignedFullName, ticketStatus, isArchived, isMuted
          FROM conv_enriched
          ${searchWhere}
@@ -931,6 +1107,8 @@ function querySessionConversations(
          LIMIT @limit OFFSET @offset
        )
        SELECT p.peer, p.isGroup, p.name, p.isOptedOut, p.lastMessage, p.lastDirection, p.lastStatus, p.lastAt, p.messageCount, p.max_id,
+              p.firstUnansweredInAt, p.humanHandledUntil,
+              CASE WHEN p.firstUnansweredInAt IS NOT NULL THEN MAX(0, CAST((julianday('now') - julianday(p.firstUnansweredInAt)) * 86400 AS INTEGER)) ELSE 0 END AS waitSeconds,
               p.assignedUserId, p.assignedUsername, p.assignedFullName, p.ticketStatus, p.isArchived, p.isMuted,
               ${unreadSelectCols}
        FROM paged_conv p
@@ -951,6 +1129,9 @@ function querySessionConversations(
       maxId: Number(r.max_id || 0),
       unreadCount: Number(r.unreadCount || 0),
       lastReadLogId: Number(r.lastReadLogId || 0),
+      firstUnansweredInAt: r.firstUnansweredInAt || null,
+      waitSeconds: Number(r.waitSeconds || 0),
+      humanHandledUntil: r.humanHandledUntil || null,
       assignedUserId: r.assignedUserId ? Number(r.assignedUserId) : null,
       assignedUsername: r.assignedUsername || null,
       assignedFullName: r.assignedFullName || null,
@@ -1014,34 +1195,43 @@ function getUnreadSummaryBySession(actorKey, sessionIds = null) {
   if (!cleanActor) return {};
 
   const params = { actor_key: cleanActor };
-  let sessWhere = "m.direction = 'inbound' AND m.peer_key IS NOT NULL AND m.peer_key != ''";
+  let convWhere = 'c.last_inbound_id > 0';
   if (Array.isArray(sessionIds)) {
     if (sessionIds.length === 0) return {};
     const ph = sessionIds.map((_, idx) => `@sid_${idx}`);
     sessionIds.forEach((sid, idx) => {
       params[`sid_${idx}`] = sid;
     });
-    sessWhere += ` AND m.session_id IN (${ph.join(', ')})`;
+    convWhere += ` AND c.session_id IN (${ph.join(', ')})`;
   }
 
-  const rows = db
+  const unreadPeersRows = db
     .prepare(
-      `SELECT m.session_id, COUNT(*) AS unread_messages, COUNT(DISTINCT m.peer_key) AS unread_peers
-       FROM message_logs m
+      `SELECT c.session_id, c.peer_key, COALESCE(r.last_read_log_id, 0) AS last_read_log_id
+       FROM conversations c
        LEFT JOIN inbox_read_state r
-         ON r.actor_key = @actor_key AND r.session_id = m.session_id AND r.peer_key = m.peer_key
-       WHERE ${sessWhere}
-         AND m.id > COALESCE(r.last_read_log_id, 0)
-       GROUP BY m.session_id`
+         ON r.actor_key = @actor_key AND r.session_id = c.session_id AND r.peer_key = c.peer_key
+       WHERE ${convWhere}
+         AND c.last_inbound_id > COALESCE(r.last_read_log_id, 0)`
     )
     .all(params);
 
+  if (unreadPeersRows.length === 0) return {};
+
+  const countStmt = db.prepare(
+    `SELECT COUNT(*) AS cnt
+     FROM message_logs
+     WHERE session_id = ? AND peer_key = ? AND direction = 'inbound' AND id > ?`
+  );
   const out = {};
-  for (const r of rows) {
-    out[r.session_id] = {
-      unreadMessages: Number(r.unread_messages || 0),
-      unreadPeers: Number(r.unread_peers || 0),
-    };
+  for (const row of unreadPeersRows) {
+    const cnt = Number(countStmt.get(row.session_id, row.peer_key, Number(row.last_read_log_id || 0))?.cnt || 0);
+    if (cnt <= 0) continue;
+    if (!out[row.session_id]) {
+      out[row.session_id] = { unreadMessages: 0, unreadPeers: 0 };
+    }
+    out[row.session_id].unreadMessages += cnt;
+    out[row.session_id].unreadPeers += 1;
   }
   return out;
 }
@@ -1317,9 +1507,16 @@ function getDailyMessageMetrics(days = 7, sessionIds = null) {
 }
 
 
+const ANALYTICS_CACHE_TTL_MS = 15000;
+
 function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } = {}) {
   const db = getDb();
   const safeDays = Math.min(Math.max(Math.floor(Number(days) || 7), 1), 90);
+  const cacheKey = `${sessionId || ''}|${Array.isArray(sessionIds) ? [...sessionIds].sort().join(',') : 'all'}|${safeDays}`;
+  const cached = core.state.analyticsCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < ANALYTICS_CACHE_TTL_MS) {
+    return cached.data;
+  }
   const { startMs, startUtc: todayStartUtc } = getWibTodayUtcBounds();
   const rangeStartUtc = new Date(startMs - (safeDays - 1) * 86400_000)
     .toISOString()
@@ -1500,7 +1697,7 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
     };
   });
 
-  return {
+  const resultPayload = {
     days: safeDays,
     funnel: {
       totalOutbound: Number(funnelRow?.totalOutbound || 0),
@@ -1519,6 +1716,11 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
     topAutoReplies,
     sessionQuotas,
   };
+  core.state.analyticsCache.set(cacheKey, { ts: Date.now(), data: resultPayload });
+  if (core.state.analyticsCache.size > 50) {
+    core.state.analyticsCache.delete(core.state.analyticsCache.keys().next().value);
+  }
+  return resultPayload;
 }
 
 
@@ -1582,8 +1784,55 @@ function getConversationMeta(sessionId, rawPeer) {
     ticket_status: row.ticket_status || 'open',
     is_archived: Boolean(row.is_archived),
     is_muted: Boolean(row.is_muted),
+    human_handled_until: row.human_handled_until || null,
     updated_at: row.updated_at || null,
   };
+}
+
+
+function setConversationHumanHandoff(sessionId, rawPeer, { active = true, minutes = 60 } = {}) {
+  const db = getDb();
+  const targetPeer = canonicalPeerKey(rawPeer);
+  if (!sessionId || !targetPeer) return null;
+  const safeMinutes = Math.min(Math.max(Math.floor(Number(minutes) || 60), 1), 1440);
+  const untilSql = active
+    ? new Date(Date.now() + safeMinutes * 60_000).toISOString().slice(0, 19).replace('T', ' ')
+    : null;
+
+  db.prepare(
+    `INSERT INTO inbox_conversations_meta (session_id, peer_key, human_handled_until, updated_at)
+     VALUES (?, ?, ?, datetime('now'))
+     ON CONFLICT(session_id, peer_key) DO UPDATE SET
+       human_handled_until = excluded.human_handled_until,
+       updated_at = datetime('now')`
+  ).run(sessionId, targetPeer, untilSql);
+
+  db.prepare(
+    `UPDATE conversations
+     SET human_handled_until = ?, updated_at = datetime('now')
+     WHERE session_id = ? AND peer_key = ?`
+  ).run(untilSql, sessionId, targetPeer);
+
+  return getConversationMeta(sessionId, targetPeer);
+}
+
+
+function isConversationHumanHandled(sessionId, rawPeer) {
+  if (!sessionId || !rawPeer || !isDbOpen()) return false;
+  const db = getDb();
+  const targetPeer = canonicalPeerKey(rawPeer);
+  if (!targetPeer) return false;
+  const row = db
+    .prepare(
+      `SELECT COALESCE(cm.human_handled_until, c.human_handled_until) AS until_at
+       FROM (SELECT 1) dummy
+       LEFT JOIN inbox_conversations_meta cm ON cm.session_id = ? AND cm.peer_key = ?
+       LEFT JOIN conversations c ON c.session_id = ? AND c.peer_key = ?`
+    )
+    .get(sessionId, targetPeer, sessionId, targetPeer);
+  if (!row?.until_at) return false;
+  const untilMs = Date.parse(String(row.until_at).replace(' ', 'T') + 'Z');
+  return Number.isFinite(untilMs) && untilMs > Date.now();
 }
 
 
@@ -1736,6 +1985,8 @@ module.exports = {
   setMessageStarred,
   getConversationMeta,
   upsertConversationMeta,
+  setConversationHumanHandoff,
+  isConversationHumanHandled,
   listInternalNotes,
   getInternalNoteById,
   addInternalNote,

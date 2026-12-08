@@ -743,6 +743,7 @@ function createScheduledCampaign({
   tag_id = null,
   static_targets = [],
   recurrence = 'once',
+  cron_expression = null,
   scheduled_at,
   quiet_hours_respect = true,
   total_targets = 0,
@@ -757,12 +758,12 @@ function createScheduledCampaign({
       `INSERT INTO scheduled_campaigns (
          session_id, title, template_id, message_body, variants_json,
          media_url, media_base64, mimetype, filename, media_items_json, send_options_json,
-         target_mode, tag_id, static_targets_json, recurrence,
+         target_mode, tag_id, static_targets_json, recurrence, cron_expression,
          scheduled_at, next_run_at, recurrence_anchor_at, quiet_hours_respect, total_targets, created_by
        ) VALUES (
          @session_id, @title, @template_id, @message_body, @variants_json,
          @media_url, @media_base64, @mimetype, @filename, @media_items_json, @send_options_json,
-         @target_mode, @tag_id, @static_targets_json, @recurrence,
+         @target_mode, @tag_id, @static_targets_json, @recurrence, @cron_expression,
          @scheduled_at, @next_run_at, @recurrence_anchor_at, @quiet_hours_respect, @total_targets, @created_by
        )`
     )
@@ -782,6 +783,7 @@ function createScheduledCampaign({
       tag_id: tag_id || null,
       static_targets_json: JSON.stringify(Array.isArray(static_targets) ? static_targets : []),
       recurrence,
+      cron_expression: cron_expression || null,
       scheduled_at: normalizedScheduledAt,
       next_run_at: normalizedScheduledAt,
       recurrence_anchor_at: normalizedScheduledAt,
@@ -805,9 +807,11 @@ const CAMPAIGN_LIST_COLUMNS = `
   c.id, c.session_id, c.title, c.template_id, c.message_body, c.variants_json,
   c.media_url, c.mimetype, c.filename, c.media_items_json, c.send_options_json,
   CASE WHEN c.media_base64 IS NOT NULL AND c.mimetype IS NOT NULL THEN 1 ELSE 0 END AS has_media_blob,
-  c.target_mode, c.tag_id, c.static_targets_json, c.recurrence,
+  c.target_mode, c.tag_id, c.static_targets_json, c.recurrence, c.cron_expression,
   c.scheduled_at, c.next_run_at, c.last_run_at, c.first_due_at,
-  c.quiet_hours_respect, c.status, c.total_targets, c.dispatched_count, c.failed_count,
+  c.quiet_hours_respect, c.status, COALESCE(c.delivery_state, 'pending') AS delivery_state,
+  c.total_targets, c.dispatched_count, COALESCE(c.delivered_count, 0) AS delivered_count,
+  COALESCE(c.read_count, 0) AS read_count, c.failed_count,
   c.error_message, c.created_by, c.created_at, c.updated_at, t.name AS tag_name
 `;
 
@@ -975,8 +979,10 @@ function updateScheduledCampaign(id, fields = {}) {
     'target_mode',
     'tag_id',
     'recurrence',
+    'cron_expression',
     'scheduled_at',
     'status',
+    'delivery_state',
     'next_run_at',
     'recurrence_anchor_at',
     'active_batch_id',
@@ -984,6 +990,8 @@ function updateScheduledCampaign(id, fields = {}) {
     'first_due_at',
     'total_targets',
     'dispatched_count',
+    'delivered_count',
+    'read_count',
     'failed_count',
     'error_message',
   ];
@@ -1125,6 +1133,321 @@ function deleteScheduledCampaign(id) {
 }
 
 
+function hydrateSmartSynonym(row) {
+  if (!row) return null;
+  const syns = parseJsonSafe(row.synonyms_json || '[]', []);
+  return {
+    ...row,
+    is_active: Boolean(row.is_active),
+    synonyms: Array.isArray(syns) ? syns.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean) : [],
+  };
+}
+
+
+function bumpCustomSynonymsVersion() {
+  global.__waCustomSynonymsVersion = (global.__waCustomSynonymsVersion || 0) + 1;
+}
+
+
+function listSmartSynonyms({ sessionId = null, isActive = null, includeGlobal = true } = {}) {
+  const db = getDb();
+  const clauses = [];
+  const params = {};
+  if (sessionId) {
+    if (includeGlobal) {
+      clauses.push('(session_id = @session_id OR session_id IS NULL)');
+    } else {
+      clauses.push('session_id = @session_id');
+    }
+    params.session_id = sessionId;
+  }
+  if (isActive !== null && isActive !== undefined) {
+    clauses.push('is_active = @is_active');
+    params.is_active = isActive ? 1 : 0;
+  }
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  return db
+    .prepare(`SELECT * FROM smart_synonyms ${whereSql} ORDER BY session_id IS NULL ASC, canonical_key ASC, id ASC`)
+    .all(params)
+    .map(hydrateSmartSynonym);
+}
+
+
+function getSmartSynonymById(id) {
+  const db = getDb();
+  return hydrateSmartSynonym(db.prepare('SELECT * FROM smart_synonyms WHERE id = ?').get(Number(id)) || null);
+}
+
+
+function createSmartSynonym({ session_id = null, canonical_key, synonyms = [], is_active = true } = {}) {
+  const db = getDb();
+  const cleanKey = String(canonical_key || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+  const cleanSyns = Array.from(
+    new Set(
+      (Array.isArray(synonyms) ? synonyms : String(synonyms || '').split(','))
+        .map((s) => String(s || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  const info = db
+    .prepare(
+      `INSERT INTO smart_synonyms (session_id, canonical_key, synonyms_json, is_active)
+       VALUES (?, ?, ?, ?)`
+    )
+    .run(session_id ? String(session_id).trim() : null, cleanKey, JSON.stringify(cleanSyns), is_active ? 1 : 0);
+  bumpCustomSynonymsVersion();
+  return getSmartSynonymById(info.lastInsertRowid);
+}
+
+
+function updateSmartSynonym(id, patch = {}) {
+  const db = getDb();
+  const existing = getSmartSynonymById(id);
+  if (!existing) return null;
+  const sets = [];
+  const params = { id: Number(id) };
+  if (patch.canonical_key !== undefined) {
+    sets.push('canonical_key = @canonical_key');
+    params.canonical_key = String(patch.canonical_key || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+  }
+  if (patch.synonyms !== undefined) {
+    const cleanSyns = Array.from(
+      new Set(
+        (Array.isArray(patch.synonyms) ? patch.synonyms : String(patch.synonyms || '').split(','))
+          .map((s) => String(s || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    sets.push('synonyms_json = @synonyms_json');
+    params.synonyms_json = JSON.stringify(cleanSyns);
+  }
+  if (patch.is_active !== undefined) {
+    sets.push('is_active = @is_active');
+    params.is_active = parseStrictBoolean(patch.is_active, true) === true ? 1 : 0;
+  }
+  if (patch.session_id !== undefined) {
+    sets.push('session_id = @session_id');
+    params.session_id = patch.session_id ? String(patch.session_id).trim() : null;
+  }
+  if (sets.length === 0) return existing;
+  sets.push("updated_at = datetime('now')");
+  db.prepare(`UPDATE smart_synonyms SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  bumpCustomSynonymsVersion();
+  return getSmartSynonymById(id);
+}
+
+
+function deleteSmartSynonym(id) {
+  const db = getDb();
+  const deleted = db.prepare('DELETE FROM smart_synonyms WHERE id = ?').run(Number(id)).changes > 0;
+  if (deleted) bumpCustomSynonymsVersion();
+  return deleted;
+}
+
+
+function hydrateChatbotFlow(row) {
+  if (!row) return null;
+  const steps = parseJsonSafe(row.steps_json || '[]', []);
+  return {
+    ...row,
+    is_active: Boolean(row.is_active),
+    timeout_minutes: Math.max(1, Number(row.timeout_minutes || 30)),
+    priority: Number(row.priority ?? 100),
+    hit_count: Number(row.hit_count || 0),
+    steps: Array.isArray(steps) ? steps : [],
+  };
+}
+
+
+function listChatbotFlows({ sessionId = null, sessionIds = null } = {}) {
+  const db = getDb();
+  const clauses = [];
+  const params = {};
+  if (sessionId) {
+    clauses.push('session_id = @session_id');
+    params.session_id = sessionId;
+  } else if (Array.isArray(sessionIds)) {
+    if (sessionIds.length === 0) return [];
+    const ph = sessionIds.map((_, i) => `@sid_${i}`);
+    sessionIds.forEach((sid, i) => {
+      params[`sid_${i}`] = sid;
+    });
+    clauses.push(`session_id IN (${ph.join(', ')})`);
+  }
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  return db
+    .prepare(`SELECT * FROM chatbot_flows ${whereSql} ORDER BY priority ASC, id ASC`)
+    .all(params)
+    .map(hydrateChatbotFlow);
+}
+
+
+function listActiveChatbotFlows(sessionId) {
+  if (!sessionId || !isDbOpen()) return [];
+  const db = getDb();
+  return db
+    .prepare('SELECT * FROM chatbot_flows WHERE session_id = ? AND is_active = 1 ORDER BY priority ASC, id ASC')
+    .all(sessionId)
+    .map(hydrateChatbotFlow);
+}
+
+
+function getChatbotFlowById(id) {
+  const db = getDb();
+  return hydrateChatbotFlow(db.prepare('SELECT * FROM chatbot_flows WHERE id = ?').get(Number(id)) || null);
+}
+
+
+function createChatbotFlow({
+  session_id,
+  name,
+  trigger_type = 'keyword',
+  trigger_keyword = '',
+  steps = [],
+  timeout_minutes = 30,
+  priority = 100,
+  is_active = true,
+} = {}) {
+  const db = getDb();
+  const cleanTriggerType = ['keyword', 'regex', 'fallback'].includes(trigger_type) ? trigger_type : 'keyword';
+  const info = db
+    .prepare(
+      `INSERT INTO chatbot_flows (
+        session_id, name, trigger_type, trigger_keyword, steps_json, timeout_minutes, priority, is_active
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      session_id,
+      String(name || 'Flow Chatbot').trim(),
+      cleanTriggerType,
+      String(trigger_keyword || '').trim(),
+      JSON.stringify(Array.isArray(steps) ? steps : []),
+      Math.max(1, Math.min(1440, Math.floor(Number(timeout_minutes) || 30))),
+      Math.max(1, Math.min(9999, Math.floor(Number(priority) || 100))),
+      is_active ? 1 : 0
+    );
+  return getChatbotFlowById(info.lastInsertRowid);
+}
+
+
+function updateChatbotFlow(id, patch = {}) {
+  const db = getDb();
+  const existing = getChatbotFlowById(id);
+  if (!existing) return null;
+  const sets = [];
+  const params = { id: Number(id) };
+  if (patch.name !== undefined) {
+    sets.push('name = @name');
+    params.name = String(patch.name || '').trim();
+  }
+  if (patch.trigger_type !== undefined) {
+    sets.push('trigger_type = @trigger_type');
+    params.trigger_type = ['keyword', 'regex', 'fallback'].includes(patch.trigger_type)
+      ? patch.trigger_type
+      : existing.trigger_type;
+  }
+  if (patch.trigger_keyword !== undefined) {
+    sets.push('trigger_keyword = @trigger_keyword');
+    params.trigger_keyword = String(patch.trigger_keyword || '').trim();
+  }
+  if (patch.steps !== undefined) {
+    sets.push('steps_json = @steps_json');
+    params.steps_json = JSON.stringify(Array.isArray(patch.steps) ? patch.steps : []);
+  }
+  if (patch.timeout_minutes !== undefined) {
+    sets.push('timeout_minutes = @timeout_minutes');
+    params.timeout_minutes = Math.max(1, Math.min(1440, Math.floor(Number(patch.timeout_minutes) || 30)));
+  }
+  if (patch.priority !== undefined) {
+    sets.push('priority = @priority');
+    params.priority = Math.max(1, Math.min(9999, Math.floor(Number(patch.priority) || 100)));
+  }
+  if (patch.is_active !== undefined) {
+    sets.push('is_active = @is_active');
+    params.is_active = parseStrictBoolean(patch.is_active, true) === true ? 1 : 0;
+  }
+  if (sets.length === 0) return existing;
+  sets.push("updated_at = datetime('now')");
+  db.prepare(`UPDATE chatbot_flows SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  return getChatbotFlowById(id);
+}
+
+
+function deleteChatbotFlow(id) {
+  const db = getDb();
+  return db.prepare('DELETE FROM chatbot_flows WHERE id = ?').run(Number(id)).changes > 0;
+}
+
+
+function incrementChatbotFlowHitCount(id) {
+  if (!isDbOpen()) return;
+  const db = getDb();
+  db.prepare("UPDATE chatbot_flows SET hit_count = hit_count + 1, updated_at = datetime('now') WHERE id = ?").run(
+    Number(id)
+  );
+}
+
+
+function getChatbotState(sessionId, rawPeer) {
+  if (!sessionId || !rawPeer || !isDbOpen()) return null;
+  const db = getDb();
+  const peerKey = canonicalPeerKey(rawPeer);
+  if (!peerKey) return null;
+  const row = db
+    .prepare('SELECT * FROM chatbot_states WHERE session_id = ? AND peer_key = ?')
+    .get(sessionId, peerKey);
+  if (!row) return null;
+  const expMs = Date.parse(`${String(row.expires_at).replace(' ', 'T')}Z`);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+    db.prepare('DELETE FROM chatbot_states WHERE session_id = ? AND peer_key = ?').run(sessionId, peerKey);
+    return null;
+  }
+  return {
+    ...row,
+    context: parseJsonSafe(row.context_json || '{}', {}),
+  };
+}
+
+
+function upsertChatbotState({
+  session_id,
+  peer,
+  flow_id,
+  current_step_id,
+  context = {},
+  timeout_minutes = 30,
+} = {}) {
+  const db = getDb();
+  const peerKey = canonicalPeerKey(peer);
+  if (!session_id || !peerKey || !flow_id || !current_step_id) return null;
+  const mins = Math.max(1, Math.min(1440, Math.floor(Number(timeout_minutes) || 30)));
+  const expiresAt = new Date(Date.now() + mins * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+  db.prepare(
+    `INSERT INTO chatbot_states (session_id, peer_key, flow_id, current_step_id, context_json, expires_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(session_id, peer_key) DO UPDATE SET
+       flow_id = excluded.flow_id,
+       current_step_id = excluded.current_step_id,
+       context_json = excluded.context_json,
+       expires_at = excluded.expires_at,
+       updated_at = datetime('now')`
+  ).run(session_id, peerKey, Number(flow_id), String(current_step_id), JSON.stringify(context || {}), expiresAt);
+  return getChatbotState(session_id, peerKey);
+}
+
+
+function clearChatbotState(sessionId, rawPeer) {
+  if (!sessionId || !rawPeer || !isDbOpen()) return false;
+  const db = getDb();
+  const peerKey = canonicalPeerKey(rawPeer);
+  if (!peerKey) return false;
+  return (
+    db.prepare('DELETE FROM chatbot_states WHERE session_id = ? AND peer_key = ?').run(sessionId, peerKey).changes > 0
+  );
+}
+
+
 module.exports = {
   createTemplate,
   getTemplateById,
@@ -1164,4 +1487,19 @@ module.exports = {
   listScheduledCampaignRuns,
   queryScheduledCampaignRuns,
   deleteScheduledCampaign,
+  listSmartSynonyms,
+  getSmartSynonymById,
+  createSmartSynonym,
+  updateSmartSynonym,
+  deleteSmartSynonym,
+  listChatbotFlows,
+  listActiveChatbotFlows,
+  getChatbotFlowById,
+  createChatbotFlow,
+  updateChatbotFlow,
+  deleteChatbotFlow,
+  incrementChatbotFlowHitCount,
+  getChatbotState,
+  upsertChatbotState,
+  clearChatbotState,
 };

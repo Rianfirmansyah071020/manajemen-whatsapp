@@ -1,10 +1,12 @@
 const crypto = require('crypto');
 const { promisify } = require('util');
 const db = require('../config/db');
+const { isRedisAvailable, getSharedCommandClient } = require('../config/redis');
 
 const scryptAsync = promisify(crypto.scrypt);
 
 const COOKIE_NAME = 'wa_gw_token';
+const CSRF_COOKIE_NAME = 'wa_gw_csrf';
 const TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
 const LOGIN_WINDOW_MS = 5 * 60 * 1000;
 const MAX_LOGIN_FAILURES = Math.max(3, Number(process.env.MAX_LOGIN_FAILURES || 5) || 5);
@@ -222,6 +224,51 @@ function signToken(user, ttlSeconds = getDefaultTokenTtlSeconds()) {
       username: user.username,
       role: user.role,
       tv: Number(user.token_version || 1),
+      iat: now,
+      exp: now + safeTtl,
+    })
+  );
+  const data = `${header}.${payload}`;
+  const sig = crypto
+    .createHmac('sha256', getTokenSecret())
+    .update(data)
+    .digest('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+
+  return {
+    token: `${data}.${sig}`,
+    jti,
+    expiresInSeconds: safeTtl,
+    expiresAt: new Date((now + safeTtl) * 1000).toISOString(),
+  };
+}
+
+function generateCsrfToken() {
+  return crypto.randomBytes(24).toString('hex');
+}
+
+function signApiKeyToken(authDescriptor, keyDigest, ttlSeconds = getDefaultTokenTtlSeconds()) {
+  const safeTtl =
+    Number.isFinite(Number(ttlSeconds)) && Number(ttlSeconds) > 0
+      ? Math.floor(Number(ttlSeconds))
+      : TOKEN_TTL_SECONDS;
+  const now = Math.floor(Date.now() / 1000);
+  const jti = crypto.randomUUID();
+  const header = toBase64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payload = toBase64Url(
+    JSON.stringify({
+      sub: authDescriptor.userId || 0,
+      jti,
+      kind: 'apikey',
+      role: authDescriptor.role,
+      sid: authDescriptor.sessionId || null,
+      kid: authDescriptor.apiKeyId || null,
+      kh: keyDigest || '',
+      actor: authDescriptor.actor || 'apikey:session',
+      scopes: Array.isArray(authDescriptor.scopes) ? authDescriptor.scopes : ['*'],
+      scope: 'auth',
       iat: now,
       exp: now + safeTtl,
     })
@@ -497,6 +544,47 @@ class SlidingRateLimiter {
     };
   }
 
+  async checkAndHitAsync(key) {
+    if (!Number.isFinite(this.maxRequests) || this.maxRequests <= 0) {
+      return { allowed: true, remaining: 9999, retryAfterSeconds: 0 };
+    }
+    if (!isRedisAvailable()) {
+      return this.checkAndHit(key);
+    }
+    const client = getSharedCommandClient();
+    if (!client) {
+      return this.checkAndHit(key);
+    }
+    const now = Date.now();
+    const cutoff = now - this.windowMs;
+    const redisKey = `wa_rl:${String(key)}`;
+    const member = `${now}:${crypto.randomBytes(4).toString('hex')}`;
+    try {
+      const results = await client
+        .multi()
+        .zremrangebyscore(redisKey, 0, cutoff)
+        .zadd(redisKey, now, member)
+        .zcard(redisKey)
+        .zrange(redisKey, 0, 0, 'WITHSCORES')
+        .pexpire(redisKey, this.windowMs + 5000)
+        .exec();
+      const count = Number(results?.[2]?.[1] || 0);
+      if (count > this.maxRequests) {
+        await client.zrem(redisKey, member).catch(() => {});
+        const oldestScore = Number(results?.[3]?.[1]?.[1] || now);
+        const retryAfterSeconds = Math.max(1, Math.ceil((oldestScore + this.windowMs - now) / 1000));
+        return { allowed: false, remaining: 0, retryAfterSeconds };
+      }
+      return {
+        allowed: true,
+        remaining: Math.max(0, this.maxRequests - count),
+        retryAfterSeconds: 0,
+      };
+    } catch {
+      return this.checkAndHit(key);
+    }
+  }
+
   clear() {
     this.buckets.clear();
   }
@@ -505,6 +593,7 @@ class SlidingRateLimiter {
 function warnMissingAuthSecrets() {
   const masterVal = String(process.env.MASTER_API_KEY || '').trim();
   const jwtVal = String(process.env.AUTH_TOKEN_SECRET || '').trim();
+  const dataEncVal = String(process.env.DATA_ENCRYPTION_KEY || '').trim();
   const isProd = process.env.NODE_ENV === 'production';
   const usesPlaceholder = masterVal.startsWith('change-this') || jwtVal.startsWith('change-this');
 
@@ -515,6 +604,11 @@ function warnMissingAuthSecrets() {
       );
       err.code = 'ERR_INSECURE_PRODUCTION_SECRET';
       throw err;
+    }
+    if (!dataEncVal || dataEncVal.startsWith('change-this')) {
+      console.warn(
+        '[Crypto] PERINGATAN PRODUKSI: DATA_ENCRYPTION_KEY belum diatur terpisah; sangat disarankan mengisi DATA_ENCRYPTION_KEY agar enkripsi database tidak bergantung pada AUTH_TOKEN_SECRET.'
+      );
     }
     return;
   }
@@ -528,6 +622,7 @@ function warnMissingAuthSecrets() {
 
 module.exports = {
   COOKIE_NAME,
+  CSRF_COOKIE_NAME,
   TOKEN_TTL_SECONDS,
   MAX_PASSWORD_LENGTH,
   MAX_LOGIN_FAILURES,
@@ -535,6 +630,7 @@ module.exports = {
   USERNAME_PATTERN,
   RESERVED_USERNAMES,
   timingSafeEqualStr,
+  generateCsrfToken,
   validatePasswordStrength,
   hashPassword,
   hashPasswordAsync,
@@ -546,6 +642,7 @@ module.exports = {
   generateApiKeySecret,
   isDefaultAdminPasswordHash,
   signToken,
+  signApiKeyToken,
   verifyToken,
   signTemp2faToken,
   verifyTemp2faToken,

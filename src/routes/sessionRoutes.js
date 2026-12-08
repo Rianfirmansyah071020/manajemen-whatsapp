@@ -41,9 +41,9 @@ router.post('/:sessionId/logout', canWriteSessions, authorizeSessionParam('sessi
 router.get('/:sessionId/qr', canReadSessions, authorizeSessionParam('sessionId'), sessionController.getSessionQr);
 router.get('/:sessionId/groups', canReadSessions, authorizeSessionParam('sessionId'), sessionController.getSessionGroups);
 router.post('/:sessionId/groups/sync', canWriteSessions, authorizeSessionParam('sessionId'), heavySyncLimiter, sessionController.syncSessionGroups);
-router.delete('/:sessionId/groups', canWriteSessions, authorizeSessionParam('sessionId'), sessionController.bulkDeleteSessionGroups);
-router.post('/:sessionId/groups/bulk-delete', canWriteSessions, authorizeSessionParam('sessionId'), sessionController.bulkDeleteSessionGroups);
-router.delete('/:sessionId/groups/:groupId', canWriteSessions, authorizeSessionParam('sessionId'), sessionController.deleteSessionGroup);
+router.delete('/:sessionId/groups', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionController.bulkDeleteSessionGroups);
+router.post('/:sessionId/groups/bulk-delete', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionController.bulkDeleteSessionGroups);
+router.delete('/:sessionId/groups/:groupId', canWriteSessions, authorizeSessionParam('sessionId', { minPermission: 'operator' }), sessionController.deleteSessionGroup);
 router.use('/:sessionId/groups', groupRoutes);
 
 router.get('/:sessionId/status', canReadSessions, authorizeSessionParam('sessionId'), sessionController.listSessionStatuses);
@@ -70,6 +70,10 @@ router.post(
   webhookTestLimiter,
   sessionController.retrySessionWebhookLog
 );
+router.get('/:sessionId/webhooks', canReadSessions, authorizeSessionParam('sessionId'), sessionController.listSessionWebhookEndpoints);
+router.post('/:sessionId/webhooks', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true, disallowSessionApiKey: true }), sessionController.createSessionWebhookEndpoint);
+router.patch('/:sessionId/webhooks/:endpointId', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true, disallowSessionApiKey: true }), sessionController.updateSessionWebhookEndpoint);
+router.delete('/:sessionId/webhooks/:endpointId', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true, disallowSessionApiKey: true }), sessionController.deleteSessionWebhookEndpoint);
 router.delete(
   '/:sessionId',
   canWriteSessions,
@@ -83,26 +87,28 @@ router.put('/:sessionId/access', requireAdmin, canManageAccess, sessionControlle
 router.delete('/:sessionId/access/:userId', requireAdmin, canManageAccess, sessionController.removeSessionAccess);
 
 // Per-session contact & tag isolation routes (RBAC operator/owner/admin/session-key enforced)
+const canOpContacts = authorizeSessionParam('sessionId', { minPermission: 'operator' });
+
 router.get('/:sessionId/contacts', canReadContacts, authorizeSessionParam('sessionId'), contactController.listContacts);
 router.get('/:sessionId/contacts/profile', canReadContacts, authorizeSessionParam('sessionId'), contactController.getContactProfile);
 router.get('/:sessionId/contacts/blocked', canReadContacts, authorizeSessionParam('sessionId'), contactController.listBlockedContacts);
 router.get('/:sessionId/contacts/duplicates', canReadContacts, authorizeSessionParam('sessionId'), contactController.getDuplicateContacts);
-router.post('/:sessionId/contacts/merge', canWriteContacts, authorizeSessionParam('sessionId'), contactController.mergeDuplicateContacts);
-router.post('/:sessionId/contacts/block', canWriteContacts, authorizeSessionParam('sessionId'), contactController.blockOrUnblockContact);
+router.post('/:sessionId/contacts/merge', canWriteContacts, canOpContacts, contactController.mergeDuplicateContacts);
+router.post('/:sessionId/contacts/block', canWriteContacts, canOpContacts, contactController.blockOrUnblockContact);
 router.get('/:sessionId/contacts/export', canReadContacts, authorizeSessionParam('sessionId'), exportLimiter, contactController.exportContactsCsv);
-router.post('/:sessionId/contacts', canWriteContacts, authorizeSessionParam('sessionId'), contactController.createOrUpdateContact);
-router.delete('/:sessionId/contacts', canWriteContacts, authorizeSessionParam('sessionId'), contactController.bulkDeleteContacts);
-router.post('/:sessionId/contacts/bulk-delete', canWriteContacts, authorizeSessionParam('sessionId'), contactController.bulkDeleteContacts);
-router.post('/:sessionId/contacts/bulk-action', canWriteContacts, authorizeSessionParam('sessionId'), contactController.bulkActionContacts);
-router.post('/:sessionId/contacts/import-dry-run', canWriteContacts, authorizeSessionParam('sessionId'), contactController.dryRunImportContacts);
-router.post('/:sessionId/contacts/import', canWriteContacts, authorizeSessionParam('sessionId'), heavySyncLimiter, contactController.importContacts);
-router.post('/:sessionId/contacts/sync', canWriteContacts, authorizeSessionParam('sessionId'), heavySyncLimiter, contactController.syncContactsFromWhatsApp);
-router.patch('/:sessionId/contacts/:contactId', canWriteContacts, authorizeSessionParam('sessionId'), contactController.updateContact);
-router.delete('/:sessionId/contacts/:contactId', canWriteContacts, authorizeSessionParam('sessionId'), contactController.deleteContact);
+router.post('/:sessionId/contacts', canWriteContacts, canOpContacts, contactController.createOrUpdateContact);
+router.delete('/:sessionId/contacts', canWriteContacts, canOpContacts, contactController.bulkDeleteContacts);
+router.post('/:sessionId/contacts/bulk-delete', canWriteContacts, canOpContacts, contactController.bulkDeleteContacts);
+router.post('/:sessionId/contacts/bulk-action', canWriteContacts, canOpContacts, contactController.bulkActionContacts);
+router.post('/:sessionId/contacts/import-dry-run', canWriteContacts, canOpContacts, contactController.dryRunImportContacts);
+router.post('/:sessionId/contacts/import', canWriteContacts, canOpContacts, heavySyncLimiter, contactController.importContacts);
+router.post('/:sessionId/contacts/sync', canWriteContacts, canOpContacts, heavySyncLimiter, contactController.syncContactsFromWhatsApp);
+router.patch('/:sessionId/contacts/:contactId', canWriteContacts, canOpContacts, contactController.updateContact);
+router.delete('/:sessionId/contacts/:contactId', canWriteContacts, canOpContacts, contactController.deleteContact);
 
 router.get('/:sessionId/tags', canReadContacts, authorizeSessionParam('sessionId'), contactController.listTags);
-router.post('/:sessionId/tags', canWriteContacts, authorizeSessionParam('sessionId'), contactController.createTag);
-router.patch('/:sessionId/tags/:tagId', canWriteContacts, authorizeSessionParam('sessionId'), contactController.updateTag);
-router.delete('/:sessionId/tags/:tagId', canWriteContacts, authorizeSessionParam('sessionId'), contactController.deleteTag);
+router.post('/:sessionId/tags', canWriteContacts, canOpContacts, contactController.createTag);
+router.patch('/:sessionId/tags/:tagId', canWriteContacts, canOpContacts, contactController.updateTag);
+router.delete('/:sessionId/tags/:tagId', canWriteContacts, canOpContacts, contactController.deleteTag);
 
 module.exports = router;

@@ -257,6 +257,85 @@
       .filter(Boolean);
   }
 
+  function formatWaitDuration(seconds) {
+    const secs = Math.max(0, Math.floor(Number(seconds) || 0));
+    if (secs < 60) return `${secs}d`;
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return `${mins}m`;
+    const hrs = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    return `${hrs}j ${remMins}m`;
+  }
+
+  async function promptDialogValue({
+    title = 'Masukkan Nilai',
+    inputLabel = '',
+    inputPlaceholder = '',
+    inputValue = '',
+    confirmButtonText = 'Simpan',
+    inputType = 'text',
+  } = {}) {
+    if (window.Swal && typeof window.Swal.fire === 'function') {
+      const res = await window.Swal.fire({
+        title,
+        input: inputType === 'textarea' ? 'textarea' : 'text',
+        inputLabel,
+        inputPlaceholder,
+        inputValue,
+        showCancelButton: true,
+        confirmButtonText,
+        cancelButtonText: 'Batal',
+        customClass: {
+          popup: 'app-swal-popup',
+          title: 'app-swal-title',
+          input: inputType === 'textarea' ? 'app-textarea text-xs' : 'app-swal-input',
+          inputLabel: 'app-swal-input-label',
+          actions: 'app-swal-actions',
+          confirmButton: 'app-btn app-btn-primary text-xs',
+          cancelButton: 'app-btn app-btn-secondary text-xs',
+        },
+        buttonsStyling: false,
+      });
+      return res.isConfirmed ? String(res.value ?? '') : null;
+    }
+
+    return new Promise((resolve) => {
+      const dlg = document.createElement('dialog');
+      dlg.className = 'app-modal-panel app-surface-elevated p-5 space-y-3 rounded-2xl max-w-md w-full text-xs border border-[var(--border-control)]';
+      dlg.innerHTML = `
+        <h3 class="text-sm font-bold app-text-primary">${escapeHtml(title)}</h3>
+        ${inputLabel ? `<p class="text-xs app-text-muted">${escapeHtml(inputLabel)}</p>` : ''}
+        ${
+          inputType === 'textarea'
+            ? `<textarea rows="3" class="app-textarea w-full text-xs" placeholder="${escapeHtml(inputPlaceholder)}">${escapeHtml(inputValue)}</textarea>`
+            : `<input type="text" class="app-input w-full text-xs" value="${escapeHtml(inputValue)}" placeholder="${escapeHtml(inputPlaceholder)}" />`
+        }
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" data-dlg-cancel class="app-btn app-btn-sm app-btn-secondary">Batal</button>
+          <button type="button" data-dlg-ok class="app-btn app-btn-sm app-btn-primary">${escapeHtml(confirmButtonText)}</button>
+        </div>
+      `;
+      document.body.appendChild(dlg);
+      const field = dlg.querySelector('input, textarea');
+      const cleanup = (val) => {
+        try {
+          if (dlg.open) dlg.close();
+        } catch {}
+        dlg.remove();
+        resolve(val);
+      };
+      dlg.querySelector('[data-dlg-cancel]')?.addEventListener('click', () => cleanup(null));
+      dlg.querySelector('[data-dlg-ok]')?.addEventListener('click', () => cleanup(String(field?.value ?? '')));
+      dlg.addEventListener('cancel', (ev) => {
+        ev.preventDefault();
+        cleanup(null);
+      });
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', 'open');
+      field?.focus();
+    });
+  }
+
   window.GwUtils = {
     escapeHtml,
     parseIsoOrSqliteUtc,
@@ -264,6 +343,8 @@
     formatWibDatetimeLocal,
     formatStatusLabel,
     formatUptime,
+    formatWaitDuration,
+    promptDialogValue,
     debounce,
     canonicalPeerKeyClient,
     detectCsvDelimiterClient,

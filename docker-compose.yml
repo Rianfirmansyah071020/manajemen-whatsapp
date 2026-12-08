@@ -1,0 +1,43 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  gateway:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      PORT: "3000"
+      REDIS_ENABLED: "true"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      GATEWAY_ROLE: "all"
+      DB_PATH: "/app/data/gateway.db"
+      MEDIA_STORAGE_PATH: "/app/data/media"
+      LOG_DIR: "/app/logs"
+    ports:
+      - "3000:3000"
+    volumes:
+      - gw_data:/app/data
+      - gw_logs:/app/logs
+      - gw_auth:/app/.wwebjs_auth
+    shm_size: "1gb"
+
+volumes:
+  redis_data:
+  gw_data:
+  gw_logs:
+  gw_auth:

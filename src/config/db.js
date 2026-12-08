@@ -12,6 +12,7 @@ const maintenance = require('../db/maintenance');
 
 module.exports = {
   initDb: schema.initDb,
+  listSchemaMigrations: schema.listSchemaMigrations,
   getDb: core.getDb,
   closeDb: core.closeDb,
   isDbOpen: core.isDbOpen,

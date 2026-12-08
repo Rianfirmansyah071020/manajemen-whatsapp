@@ -212,8 +212,41 @@ export async function renderIntegrationPanel() {
   }
   if (testBtn) testBtn.disabled = !isOwnerOrAdmin;
   renderApiSnippet(session);
+  loadMultiWebhookEndpoints(session.session_id);
   loadOpenApiExplorer();
   await loadWebhookLogs(session.session_id, 1);
+}
+
+async function loadMultiWebhookEndpoints(sessionId) {
+  const listEl = byId('integMultiWebhookList');
+  if (!listEl) return;
+  if (!sessionId) {
+    listEl.innerHTML = '';
+    return;
+  }
+  try {
+    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/webhooks`);
+    const rows = res.data || [];
+    state.webhookEndpoints = rows;
+    if (rows.length === 0) {
+      listEl.innerHTML = '<p class="text-[11px] app-text-muted">Belum ada endpoint webhook tambahan.</p>';
+      return;
+    }
+    listEl.innerHTML = rows
+      .map(
+        (ep) => `
+        <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]">
+          <div class="min-w-0">
+            <p class="font-mono app-text-primary truncate">${escapeHtml(ep.url)}</p>
+            <p class="app-text-muted">${ep.secret_configured ? 'Secret HMAC khusus' : 'Secret default sesi'}</p>
+          </div>
+          <button type="button" data-del-wh-endpoint="${ep.id}" class="app-btn app-btn-xs app-btn-danger shrink-0">Hapus</button>
+        </div>`
+      )
+      .join('');
+  } catch (err) {
+    listEl.innerHTML = `<p class="text-[11px] text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
 }
 
 function buildSampleBodyFromSpec(op) {
@@ -402,6 +435,47 @@ export function bindIntegrationEvents() {
 
   byId('btnRefreshWebhookLogs')?.addEventListener('click', () => {
     loadWebhookLogs(byId('integrationSessionSelect').value, state.webhookLogsPagination.page);
+  });
+
+  byId('btnRefreshMultiWebhooks')?.addEventListener('click', () => {
+    loadMultiWebhookEndpoints(byId('integrationSessionSelect')?.value);
+  });
+
+  byId('integMultiWebhookForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const sid = byId('integrationSessionSelect')?.value;
+    const url = byId('integMultiWhUrl')?.value.trim() || '';
+    const secret = byId('integMultiWhSecret')?.value.trim() || '';
+    if (!sid || !url) return showToast('Pilih sesi dan masukkan URL endpoint tambahan', 'warn');
+    try {
+      await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/webhooks`, {
+        method: 'POST',
+        body: JSON.stringify({ url, ...(secret ? { secret } : {}) }),
+      });
+      if (byId('integMultiWhUrl')) byId('integMultiWhUrl').value = '';
+      if (byId('integMultiWhSecret')) byId('integMultiWhSecret').value = '';
+      showToast('Endpoint multi-webhook ditambahkan', 'success');
+      await loadMultiWebhookEndpoints(sid);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  byId('integMultiWebhookList')?.addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('button[data-del-wh-endpoint]');
+    if (!delBtn) return;
+    const sid = byId('integrationSessionSelect')?.value;
+    const epId = delBtn.dataset.delWhEndpoint;
+    if (!sid || !epId) return;
+    try {
+      await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/webhooks/${encodeURIComponent(epId)}`, {
+        method: 'DELETE',
+      });
+      showToast('Endpoint tambahan dihapus', 'info');
+      await loadMultiWebhookEndpoints(sid);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
   });
 
   byId('webhookLogsContainer')?.addEventListener('click', async (e) => {

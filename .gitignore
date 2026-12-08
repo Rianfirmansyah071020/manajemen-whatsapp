@@ -1,4 +1,14 @@
 node_modules/
 .wwebjs_auth/
 .wwebjs_cache/
+.env
+.env.*
+!.env.example
+data/
+logs/
+coverage/
+*.log
+playwright-report/
+test-results/
+
 

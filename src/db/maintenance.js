@@ -2,6 +2,8 @@
 
 const core = require('./core');
 const fs = require('fs');
+const zlib = require('zlib');
+const { encryptSecret, decryptSecret } = require('../utils/cryptoStore');
 const { pruneOldMediaFiles, enforceMediaDiskLimit } = require('../utils/mediaStore');
 const { pruneOldLogFiles } = require('../utils/logger');
 
@@ -23,6 +25,19 @@ const {
   getGatewaySetting,
 } = core;
 
+function decompressWebhookPayload(row) {
+  if (!row) return null;
+  if (row.payload_gzip_b64) {
+    try {
+      const buf = Buffer.from(String(row.payload_gzip_b64), 'base64');
+      return zlib.gunzipSync(buf).toString('utf8');
+    } catch {
+      // Fallback to payload_json preview if decompression fails.
+    }
+  }
+  return row.payload_json || null;
+}
+
 function createWebhookLog({
   session_id,
   event,
@@ -31,47 +46,255 @@ function createWebhookLog({
   response_snippet = null,
   success = false,
   attempt = 1,
+  max_attempts = 3,
   error_message = null,
   status_reason = null,
+  status = null,
+  endpoint_id = null,
+  delivery_id = null,
+  next_retry_at = null,
   payload_json = null,
+  full_payload_json = null,
 }) {
   if (!core.state.dbInstance) return null;
   let storedPayload = null;
+  let compressedB64 = null;
+  const fullSrc = full_payload_json !== null && full_payload_json !== undefined ? full_payload_json : payload_json;
+  if (fullSrc !== null && fullSrc !== undefined) {
+    const fullStr = typeof fullSrc === 'string' ? fullSrc : JSON.stringify(fullSrc);
+    if (fullStr.length > 16384) {
+      try {
+        compressedB64 = zlib.gzipSync(Buffer.from(fullStr, 'utf8')).toString('base64');
+      } catch {
+        compressedB64 = null;
+      }
+    }
+  }
   if (payload_json !== null && payload_json !== undefined) {
     storedPayload = typeof payload_json === 'string' ? payload_json : JSON.stringify(payload_json);
     if (storedPayload.length > 16384) {
       storedPayload = storedPayload.slice(0, 16384);
     }
   }
+  const effectiveStatus = status || (success ? 'delivered' : next_retry_at ? 'retrying' : 'failed');
   const info = core.state.dbInstance
     .prepare(
       `INSERT INTO webhook_logs (
-         session_id, event, target_url, http_status, response_snippet, success, attempt, error_message, status_reason, payload_json
+         session_id, endpoint_id, delivery_id, event, target_url, http_status, response_snippet,
+         success, attempt, max_attempts, status, next_retry_at, error_message, status_reason,
+         payload_json, payload_gzip_b64
        )
        VALUES (
-         @session_id, @event, @target_url, @http_status, @response_snippet, @success, @attempt, @error_message, @status_reason, @payload_json
+         @session_id, @endpoint_id, @delivery_id, @event, @target_url, @http_status, @response_snippet,
+         @success, @attempt, @max_attempts, @status, @next_retry_at, @error_message, @status_reason,
+         @payload_json, @payload_gzip_b64
        )`
     )
     .run({
       session_id,
+      endpoint_id: endpoint_id ? Number(endpoint_id) : null,
+      delivery_id: delivery_id || null,
       event,
       target_url,
       http_status,
       response_snippet,
       success: success ? 1 : 0,
       attempt,
+      max_attempts: Number(max_attempts) || 3,
+      status: effectiveStatus,
+      next_retry_at: next_retry_at ? normalizeSqliteDateStr(next_retry_at) : null,
       error_message,
       status_reason: status_reason || null,
       payload_json: storedPayload,
+      payload_gzip_b64: compressedB64,
     });
   return core.state.dbInstance.prepare('SELECT * FROM webhook_logs WHERE id = ?').get(info.lastInsertRowid);
+}
+
+
+function updateWebhookLogDelivery(id, fields = {}) {
+  if (!core.state.dbInstance || !id) return null;
+  const sets = [];
+  const params = { id: Number(id) };
+  for (const key of ['http_status', 'response_snippet', 'attempt', 'error_message', 'status_reason', 'status', 'target_url']) {
+    if (fields[key] !== undefined) {
+      sets.push(`${key} = @${key}`);
+      params[key] = fields[key];
+    }
+  }
+  if (fields.success !== undefined) {
+    sets.push('success = @success');
+    params.success = fields.success ? 1 : 0;
+  }
+  if (fields.next_retry_at !== undefined) {
+    sets.push('next_retry_at = @next_retry_at');
+    params.next_retry_at = fields.next_retry_at ? normalizeSqliteDateStr(fields.next_retry_at) : null;
+  }
+  if (sets.length === 0) return getWebhookLogById(id);
+  core.state.dbInstance.prepare(`UPDATE webhook_logs SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  return getWebhookLogById(id);
+}
+
+
+function listDueWebhookRetries(limit = 20) {
+  if (!isDbOpen()) return [];
+  const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+  return getDb()
+    .prepare(
+      `SELECT * FROM webhook_logs
+       WHERE status IN ('queued', 'retrying')
+         AND next_retry_at IS NOT NULL
+         AND next_retry_at <= datetime('now')
+       ORDER BY id ASC
+       LIMIT ?`
+    )
+    .all(safeLimit)
+    .map((r) => ({
+      ...r,
+      success: Boolean(r.success),
+      full_payload_json: decompressWebhookPayload(r),
+    }));
+}
+
+
+function listWebhookEndpoints(sessionId, { activeOnly = false } = {}) {
+  if (!isDbOpen() || !sessionId) return [];
+  const db = getDb();
+  const sql = activeOnly
+    ? 'SELECT * FROM webhook_endpoints WHERE session_id = ? AND is_active = 1 ORDER BY id ASC'
+    : 'SELECT * FROM webhook_endpoints WHERE session_id = ? ORDER BY id ASC';
+  return db
+    .prepare(sql)
+    .all(sessionId)
+    .map((r) => ({
+      id: r.id,
+      session_id: r.session_id,
+      name: r.name,
+      url: r.url,
+      secret: r.secret_enc ? decryptSecret(r.secret_enc) : null,
+      webhook_secret_configured: Boolean(r.secret_enc),
+      events: parseJsonSafe(r.events_json || '[]', []),
+      is_active: Boolean(r.is_active),
+      max_retries: Number(r.max_retries || 3),
+      timeout_ms: Number(r.timeout_ms || 5000),
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+    }));
+}
+
+
+function getWebhookEndpointById(endpointId, sessionId = null) {
+  if (!isDbOpen() || !endpointId) return null;
+  const db = getDb();
+  const row = sessionId
+    ? db.prepare('SELECT * FROM webhook_endpoints WHERE id = ? AND session_id = ?').get(Number(endpointId), sessionId)
+    : db.prepare('SELECT * FROM webhook_endpoints WHERE id = ?').get(Number(endpointId));
+  if (!row) return null;
+  return {
+    id: row.id,
+    session_id: row.session_id,
+    name: row.name,
+    url: row.url,
+    secret: row.secret_enc ? decryptSecret(row.secret_enc) : null,
+    webhook_secret_configured: Boolean(row.secret_enc),
+    events: parseJsonSafe(row.events_json || '[]', []),
+    is_active: Boolean(row.is_active),
+    max_retries: Number(row.max_retries || 3),
+    timeout_ms: Number(row.timeout_ms || 5000),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+
+function createWebhookEndpoint({
+  session_id,
+  name = 'Endpoint Tambahan',
+  url,
+  secret = null,
+  events = null,
+  is_active = true,
+  max_retries = 3,
+  timeout_ms = 5000,
+}) {
+  const db = getDb();
+  const eventsJson = Array.isArray(events) && events.length > 0 ? JSON.stringify(events) : null;
+  const info = db
+    .prepare(
+      `INSERT INTO webhook_endpoints (
+         session_id, name, url, secret_enc, events_json, is_active, max_retries, timeout_ms
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      session_id,
+      String(name || 'Endpoint Tambahan').trim().slice(0, 80),
+      String(url).trim(),
+      secret ? encryptSecret(String(secret).trim()) : null,
+      eventsJson,
+      is_active ? 1 : 0,
+      Math.min(Math.max(Number(max_retries) || 3, 0), 10),
+      Math.min(Math.max(Number(timeout_ms) || 5000, 500), 30000)
+    );
+  return getWebhookEndpointById(info.lastInsertRowid, session_id);
+}
+
+
+function updateWebhookEndpoint(endpointId, sessionId, fields = {}) {
+  const db = getDb();
+  const sets = ["updated_at = datetime('now')"];
+  const params = { id: Number(endpointId), session_id: sessionId };
+  if (fields.name !== undefined) {
+    sets.push('name = @name');
+    params.name = String(fields.name || 'Endpoint').trim().slice(0, 80);
+  }
+  if (fields.url !== undefined) {
+    sets.push('url = @url');
+    params.url = String(fields.url).trim();
+  }
+  if (fields.secret !== undefined) {
+    sets.push('secret_enc = @secret_enc');
+    params.secret_enc = fields.secret ? encryptSecret(String(fields.secret).trim()) : null;
+  }
+  if (fields.events !== undefined) {
+    sets.push('events_json = @events_json');
+    params.events_json = Array.isArray(fields.events) && fields.events.length > 0 ? JSON.stringify(fields.events) : null;
+  }
+  if (fields.is_active !== undefined) {
+    sets.push('is_active = @is_active');
+    params.is_active = fields.is_active ? 1 : 0;
+  }
+  if (fields.max_retries !== undefined) {
+    sets.push('max_retries = @max_retries');
+    params.max_retries = Math.min(Math.max(Number(fields.max_retries) || 3, 0), 10);
+  }
+  if (fields.timeout_ms !== undefined) {
+    sets.push('timeout_ms = @timeout_ms');
+    params.timeout_ms = Math.min(Math.max(Number(fields.timeout_ms) || 5000, 500), 30000);
+  }
+  const res = db.prepare(`UPDATE webhook_endpoints SET ${sets.join(', ')} WHERE id = @id AND session_id = @session_id`).run(params);
+  if (res.changes === 0) return null;
+  return getWebhookEndpointById(endpointId, sessionId);
+}
+
+
+function deleteWebhookEndpoint(endpointId, sessionId) {
+  return (
+    getDb()
+      .prepare('DELETE FROM webhook_endpoints WHERE id = ? AND session_id = ?')
+      .run(Number(endpointId), sessionId).changes > 0
+  );
 }
 
 
 function getWebhookLogById(id) {
   const db = getDb();
   const row = db.prepare('SELECT * FROM webhook_logs WHERE id = ?').get(Number(id));
-  return row ? { ...row, success: Boolean(row.success) } : null;
+  if (!row) return null;
+  return {
+    ...row,
+    success: Boolean(row.success),
+    full_payload_json: decompressWebhookPayload(row),
+  };
 }
 
 
@@ -394,6 +617,10 @@ function pruneOldLogs(days = 90) {
     db.prepare(
       'DELETE FROM poll_votes WHERE NOT EXISTS (SELECT 1 FROM message_logs m WHERE m.session_id = poll_votes.session_id AND m.wa_message_id = poll_votes.parent_wa_message_id)'
     ).run();
+    db.prepare(
+      'DELETE FROM conversations WHERE NOT EXISTS (SELECT 1 FROM message_logs m WHERE m.session_id = conversations.session_id AND m.peer_key = conversations.peer_key)'
+    ).run();
+    db.prepare("DELETE FROM chatbot_states WHERE expires_at <= datetime('now')").run();
     db.prepare('DELETE FROM auto_reply_cooldowns WHERE expires_at <= ?').run(nowMs);
     try {
       db.prepare("DELETE FROM auth_sessions WHERE expires_at < datetime('now', '-7 days')").run();
@@ -459,8 +686,89 @@ async function backupDatabase(destPath) {
 }
 
 
+function createBackupHistory({
+  filename,
+  file_path,
+  size_bytes = 0,
+  encrypted = false,
+  trigger_type = 'manual',
+  status = 'completed',
+  error_message = null,
+  created_by = 'system',
+} = {}) {
+  const db = getDb();
+  const info = db
+    .prepare(
+      `INSERT INTO backup_history (filename, file_path, size_bytes, encrypted, trigger_type, status, error_message, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      String(filename || ''),
+      String(file_path || ''),
+      Math.max(0, Number(size_bytes || 0)),
+      encrypted ? 1 : 0,
+      String(trigger_type || 'manual'),
+      String(status || 'completed'),
+      error_message ? String(error_message) : null,
+      created_by ? String(created_by) : 'system'
+    );
+  return getBackupHistoryById(info.lastInsertRowid);
+}
+
+
+function getBackupHistoryById(id) {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM backup_history WHERE id = ?').get(Number(id));
+  if (!row) return null;
+  return { ...row, encrypted: Boolean(row.encrypted), size_bytes: Number(row.size_bytes || 0) };
+}
+
+
+function listBackupHistory(limit = 50) {
+  const db = getDb();
+  const safeLimit = Math.min(Math.max(Math.floor(Number(limit) || 50), 1), 200);
+  return db
+    .prepare('SELECT * FROM backup_history ORDER BY id DESC LIMIT ?')
+    .all(safeLimit)
+    .map((row) => ({ ...row, encrypted: Boolean(row.encrypted), size_bytes: Number(row.size_bytes || 0) }));
+}
+
+
+function deleteBackupHistoryById(id) {
+  const db = getDb();
+  return db.prepare('DELETE FROM backup_history WHERE id = ?').run(Number(id)).changes > 0;
+}
+
+
+function pruneBackupHistoryRecords(keepCount = 14) {
+  const db = getDb();
+  const safeKeep = Math.max(1, Math.floor(Number(keepCount) || 14));
+  const stale = db
+    .prepare(
+      `SELECT id, filename, file_path FROM backup_history
+       WHERE status = 'completed'
+       ORDER BY id DESC LIMIT -1 OFFSET ?`
+    )
+    .all(safeKeep);
+  if (stale.length > 0) {
+    const delStmt = db.prepare('DELETE FROM backup_history WHERE id = ?');
+    for (const r of stale) {
+      delStmt.run(r.id);
+    }
+  }
+  return stale;
+}
+
+
 module.exports = {
   createWebhookLog,
+  updateWebhookLogDelivery,
+  listDueWebhookRetries,
+  listWebhookEndpoints,
+  getWebhookEndpointById,
+  createWebhookEndpoint,
+  updateWebhookEndpoint,
+  deleteWebhookEndpoint,
   getWebhookLogById,
   listWebhookLogs,
   queryWebhookLogs,
@@ -474,4 +782,9 @@ module.exports = {
   isMediaRefUsedByOtherSession,
   pruneOldLogs,
   backupDatabase,
+  createBackupHistory,
+  getBackupHistoryById,
+  listBackupHistory,
+  deleteBackupHistoryById,
+  pruneBackupHistoryRecords,
 };

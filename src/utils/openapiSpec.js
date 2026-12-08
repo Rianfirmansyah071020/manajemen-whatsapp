@@ -149,6 +149,18 @@ function buildAuthPaths({ jsonReq, okRes, createdRes, idParam }) {
         responses: okRes('2FA disabled'),
       },
     },
+    '/api/auth/login-key': {
+      post: {
+        summary: 'Login dengan API key sesi untuk menyetel cookie HttpOnly + CSRF tanpa simpan key di browser',
+        security: [],
+        requestBody: jsonReq({
+          type: 'object',
+          required: ['api_key'],
+          properties: { api_key: { type: 'string' } },
+        }),
+        responses: okRes('Cookie login berhasil'),
+      },
+    },
     '/api/auth/register': {
       post: {
         summary: 'Registrasi akun baru (jika diaktifkan)',
@@ -256,6 +268,9 @@ function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr,
             webhook_events: { type: 'array', items: { type: 'string' } },
             daily_limit: { type: 'integer' },
             hourly_limit: { type: 'integer' },
+            driver_type: { type: 'string', enum: ['wwebjs', 'cloud_api'] },
+            driver_config: { type: 'object', additionalProperties: true },
+            idle_hibernate_minutes: { type: 'integer', minimum: 0 },
             auto_reject_calls: { type: 'boolean' },
             call_reject_message: { type: 'string', nullable: true },
             warmup_enabled: { type: 'boolean' },
@@ -286,6 +301,9 @@ function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr,
             webhook_events: { type: 'array', items: { type: 'string' } },
             daily_limit: { type: 'integer' },
             hourly_limit: { type: 'integer' },
+            driver_type: { type: 'string', enum: ['wwebjs', 'cloud_api'] },
+            driver_config: { type: 'object', additionalProperties: true },
+            idle_hibernate_minutes: { type: 'integer', minimum: 0 },
             auto_reject_calls: { type: 'boolean' },
             call_reject_message: { type: 'string', nullable: true },
             warmup_enabled: { type: 'boolean' },
@@ -516,6 +534,23 @@ function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr,
     },
     '/api/sessions/{sessionId}/webhook-logs/{logId}/retry': {
       post: { summary: 'Kirim ulang event webhook dari log', parameters: [sidParam, idParam('logId')], responses: okRes('Webhook retried') },
+    },
+    '/api/sessions/{sessionId}/webhooks': {
+      get: { summary: 'Daftar endpoint tambahan multi-webhook milik sesi', parameters: [sidParam], responses: okRes('Webhook endpoints') },
+      post: {
+        summary: 'Tambah endpoint tambahan multi-webhook milik sesi',
+        parameters: [sidParam],
+        requestBody: jsonReq({ type: 'object', required: ['url'], properties: { url: { type: 'string' }, secret: { type: 'string' }, events: { type: 'array', items: { type: 'string' } }, is_active: { type: 'boolean' } } }),
+        responses: createdRes('Webhook endpoint added'),
+      },
+    },
+    '/api/sessions/{sessionId}/webhooks/{endpointId}': {
+      patch: { summary: 'Perbarui endpoint multi-webhook sesi', parameters: [sidParam, idParam('endpointId')], requestBody: jsonReq({ type: 'object', additionalProperties: true }), responses: okRes('Updated') },
+      delete: { summary: 'Hapus endpoint multi-webhook sesi', parameters: [sidParam, idParam('endpointId')], responses: okRes('Deleted') },
+    },
+    '/api/webhooks/meta-cloud/{sessionId}': {
+      get: { summary: 'Verifikasi webhook hub.challenge Meta WhatsApp Cloud API', security: [], parameters: [sidParam, qStr('hub.mode'), qStr('hub.verify_token'), qStr('hub.challenge')], responses: okRes('Challenge echoed') },
+      post: { summary: 'Receiver webhook inbound & status Meta WhatsApp Cloud API (signed X-Hub-Signature-256)', security: [], parameters: [sidParam], requestBody: jsonReq({ type: 'object', additionalProperties: true }), responses: okRes('Processed') },
     },
   };
 }
@@ -784,6 +819,14 @@ function buildMessageInboxPaths({ jsonReq, okRes, createdRes, acceptedRes, csvRe
         responses: okRes('Mute toggled'),
       },
     },
+    '/api/messages/conversations/{peer}/handoff': {
+      post: {
+        summary: 'Aktifkan atau matikan Mode Petugas (Human Handoff pause bot/flow)',
+        parameters: [peerParam, qStr('session_id')],
+        requestBody: jsonReq({ type: 'object', properties: { session_id: { type: 'string' }, active: { type: 'boolean', default: true }, minutes: { type: 'integer' } } }, false),
+        responses: okRes('Handoff toggled'),
+      },
+    },
     '/api/messages/inbox/read': {
       post: {
         summary: 'Tandai percakapan Live Inbox sebagai sudah dibaca (satu peer atau all=true)',
@@ -950,7 +993,7 @@ function buildAutomationPaths({ jsonReq, okRes, createdRes, pagedParams, qStr, q
         requestBody: jsonReq({
           type: 'object',
           required: ['session_id', 'scheduled_at'],
-          properties: { session_id: { type: 'string' }, title: { type: 'string' }, message_body: { type: 'string' }, target_mode: { type: 'string', enum: ['tag', 'contacts', 'csv'] }, tag_id: { type: 'integer' }, static_targets: { type: 'array', items: { oneOf: [{ type: 'string' }, { type: 'object' }] } }, recurrence: { type: 'string', enum: ['once', 'daily', 'weekly', 'monthly'] }, scheduled_at: { type: 'string', format: 'date-time' }, quiet_hours_respect: { type: 'boolean' } },
+          properties: { session_id: { type: 'string' }, title: { type: 'string' }, message_body: { type: 'string' }, target_mode: { type: 'string', enum: ['tag', 'contacts', 'csv'] }, tag_id: { type: 'integer' }, static_targets: { type: 'array', items: { oneOf: [{ type: 'string' }, { type: 'object' }] } }, recurrence: { type: 'string', enum: ['once', 'daily', 'weekly', 'monthly', 'cron'] }, cron_expression: { type: 'string', nullable: true }, scheduled_at: { type: 'string', format: 'date-time' }, quiet_hours_respect: { type: 'boolean' } },
         }),
         responses: createdRes('Created'),
       },
@@ -962,6 +1005,29 @@ function buildAutomationPaths({ jsonReq, okRes, createdRes, pagedParams, qStr, q
     },
     '/api/campaigns/{id}/runs': {
       get: { summary: 'Riwayat target eksekusi campaign', parameters: pagedParams([idParam(), qStr('status')]), responses: okRes('Campaign runs') },
+    },
+    '/api/campaigns/{id}/runs/export': {
+      get: { summary: 'Ekspor CSV riwayat eksekusi target campaign', parameters: [idParam()], responses: okRes('CSV export') },
+    },
+    '/api/flows': {
+      get: { summary: 'Daftar chatbot flow multi-langkah', parameters: [qStr('session_id')], responses: okRes('Chatbot flows') },
+      post: {
+        summary: 'Buat chatbot flow multi-langkah (question/menu/http_lookup/handoff)',
+        requestBody: jsonReq({ type: 'object', required: ['session_id', 'name', 'steps'], properties: { session_id: { type: 'string' }, name: { type: 'string' }, trigger_type: { type: 'string', enum: ['keyword', 'regex', 'fallback'] }, trigger_keyword: { type: 'string' }, steps: { type: 'array', items: { type: 'object' } }, timeout_minutes: { type: 'integer' }, priority: { type: 'integer' }, is_active: { type: 'boolean' } } }),
+        responses: createdRes('Flow created'),
+      },
+    },
+    '/api/flows/{id}': {
+      put: { summary: 'Perbarui chatbot flow', parameters: [idParam()], requestBody: jsonReq({ type: 'object', additionalProperties: true }), responses: okRes('Flow updated') },
+      delete: { summary: 'Hapus chatbot flow', parameters: [idParam()], responses: okRes('Flow deleted') },
+    },
+    '/api/smart-synonyms': {
+      get: { summary: 'Daftar kamus sinonim cerdas (global & per sesi)', parameters: [qStr('session_id')], responses: okRes('Smart synonyms') },
+      post: { summary: 'Tambah entri kamus sinonim cerdas', requestBody: jsonReq({ type: 'object', required: ['canonical_key', 'synonyms'], properties: { session_id: { type: 'string', nullable: true }, canonical_key: { type: 'string' }, synonyms: { oneOf: [{ type: 'array', items: { type: 'string' } }, { type: 'string' }] }, is_active: { type: 'boolean' } } }), responses: createdRes('Synonym created') },
+    },
+    '/api/smart-synonyms/{id}': {
+      put: { summary: 'Perbarui entri sinonim cerdas', parameters: [idParam()], requestBody: jsonReq({ type: 'object', additionalProperties: true }), responses: okRes('Synonym updated') },
+      delete: { summary: 'Hapus entri sinonim cerdas', parameters: [idParam()], responses: okRes('Synonym deleted') },
     },
     '/api/campaigns/{id}/pause': {
       post: { summary: 'Jeda campaign terjadwal dan bersihkan job antrean tertunda', parameters: [idParam()], responses: okRes('Paused') },
@@ -1040,6 +1106,15 @@ function buildSystemUserPaths({ jsonReq, okRes, createdRes, csvRes, binRes, page
     },
     '/api/system/backup': {
       get: { summary: 'Unduh snapshot cadangan database SQLite (admin)', responses: binRes('SQLite binary', 'application/x-sqlite3') },
+    },
+    '/api/system/backups': {
+      get: { summary: 'Daftar riwayat arsip backup database SQLite terkelola (admin)', responses: okRes('Backup history') },
+    },
+    '/api/system/backups/run': {
+      post: { summary: 'Jalankan snapshot backup SQLite terkompresi & terenkripsi opsional (admin)', requestBody: jsonReq({ type: 'object', properties: { encrypt: { type: 'boolean' } } }, false), responses: createdRes('Backup created') },
+    },
+    '/api/system/backups/restore': {
+      post: { summary: 'Pulihkan database SQLite dari arsip backup dengan PRAGMA integrity_check & pre-restore snapshot (admin)', requestBody: jsonReq({ type: 'object', properties: { backup_id: { type: 'integer' }, filename: { type: 'string' } } }), responses: okRes('Backup restored') },
     },
   };
 }

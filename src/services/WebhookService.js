@@ -14,11 +14,13 @@ class WebhookService {
     this.circuitState = new Map();
     this.adminAlertLastSent = new Map();
     this.inFlightCount = 0;
+    this.processingDueRetries = false;
     this.metrics = {
       dispatchedTotal: 0,
       deliveredTotal: 0,
       failedTotal: 0,
       circuitBlockedTotal: 0,
+      durableQueuedTotal: 0,
     };
   }
 
@@ -557,24 +559,93 @@ class WebhookService {
   }
 
   async dispatch(session, event, data, options = {}) {
-    const initialUrl = options.overrideUrl || session?.webhook_url;
+    const resPrimary = await this._dispatchToSingleTarget(
+      session,
+      options.overrideUrl || session?.webhook_url,
+      session?.webhook_secret || process.env.WEBHOOK_SECRET || session?.api_key || '',
+      event,
+      data,
+      {
+        ...options,
+        endpointId: options.endpointId || null,
+        sessionEventsRaw: options.sessionEventsRaw ?? session?.webhook_events,
+      }
+    );
+
+    if (
+      !options.overrideUrl &&
+      !options.singleEndpointOnly &&
+      !options.skipExtraEndpoints &&
+      session?.session_id &&
+      typeof db.isDbOpen === 'function' &&
+      db.isDbOpen() &&
+      typeof db.listWebhookEndpoints === 'function'
+    ) {
+      let endpoints = [];
+      try {
+        endpoints = db.listWebhookEndpoints(session.session_id, { activeOnly: true });
+      } catch {
+        endpoints = [];
+      }
+      if (endpoints.length > 0) {
+        await Promise.allSettled(
+          endpoints.map((ep) =>
+            this._dispatchToSingleTarget(
+              session,
+              ep.url,
+              ep.secret || session?.webhook_secret || process.env.WEBHOOK_SECRET || session?.api_key || '',
+              event,
+              data,
+              {
+                ...options,
+                endpointId: ep.id,
+                sessionEventsRaw: ep.events,
+                retries: ep.max_retries ?? options.retries,
+                timeoutMs: ep.timeout_ms ?? options.timeoutMs,
+              }
+            )
+          )
+        );
+      }
+    }
+
+    return resPrimary;
+  }
+
+  _buildRetryDelaySec(attemptCount = 1) {
+    const schedule = [5, 30, 120, 300, 900];
+    const idx = Math.min(Math.max(Number(attemptCount || 1) - 1, 0), schedule.length - 1);
+    return schedule[idx];
+  }
+
+  _computeNextRetrySqlite(delaySec) {
+    return new Date(Date.now() + delaySec * 1000).toISOString().slice(0, 19).replace('T', ' ');
+  }
+
+  async _dispatchToSingleTarget(session, initialUrl, secret, event, data, options = {}) {
     if (!session || !this.isValidHttpUrl(initialUrl)) {
       return { delivered: false, success: false, skipped: true, reason: 'no valid webhook_url' };
     }
-    if (!this._isEventSubscribed(session, event)) {
+    const subSession =
+      options.sessionEventsRaw !== undefined
+        ? { ...session, webhook_events: options.sessionEventsRaw }
+        : session;
+    if (!this._isEventSubscribed(subSession, event)) {
       return { delivered: false, success: false, skipped: true, reason: 'event filtered by session settings' };
     }
 
-    const payload = {
-      event,
-      session_id: session.session_id,
-      account_name: session.account_name,
-      category: session.category,
-      timestamp: new Date().toISOString(),
-      data,
-    };
+    const payload =
+      options.prebuiltPayload ||
+      {
+        event,
+        session_id: session.session_id,
+        account_name: session.account_name,
+        category: session.category,
+        timestamp: new Date().toISOString(),
+        data,
+      };
 
-    const rawBody = JSON.stringify(payload);
+    const rawBody = options.prebuiltRawBody || JSON.stringify(payload);
     const storedPayloadJson =
       rawBody.length <= 16384
         ? rawBody
@@ -585,40 +656,56 @@ class WebhookService {
             truncated: true,
             preview: rawBody.slice(0, 12000),
           });
+    const maxAttempts = Math.max(1, Math.min(8, Number(options.maxAttempts || 4)));
 
     const circuitKey = this._getCircuitKey(session.session_id, initialUrl);
     if (!options.bypassCircuitBreaker && this._isCircuitOpen(circuitKey)) {
       this.metrics.circuitBlockedTotal += 1;
       this._recordWebhookLog({
         session_id: session.session_id,
+        endpoint_id: options.endpointId || null,
+        delivery_id: options.deliveryId || crypto.randomUUID(),
         event,
         target_url: initialUrl,
         http_status: null,
         response_snippet: null,
         success: false,
         attempt: 0,
+        max_attempts: maxAttempts,
+        status: 'skipped',
         status_reason: 'circuit_open',
         error_message: 'Circuit breaker aktif — pengiriman dilewati sementara',
         payload_json: storedPayloadJson,
+        full_payload_json: rawBody,
       });
       return { delivered: false, success: false, skipped: true, reason: 'circuit_open' };
     }
     const maxConcurrent = Math.max(5, Number(process.env.WEBHOOK_MAX_CONCURRENT || 25));
+    const deliveryId = options.deliveryId || crypto.randomUUID();
     if (!options.bypassQueueLimit && this.inFlightCount >= maxConcurrent) {
-      this.emitLog(session.session_id, 'warn', `Webhook ${event} dilewati sementara karena antrean paralel penuh`);
-      this._recordWebhookLog({
-        session_id: session.session_id,
-        event,
-        target_url: initialUrl,
-        http_status: null,
-        response_snippet: null,
-        success: false,
-        attempt: 0,
-        status_reason: 'webhook_queue_saturated',
-        error_message: 'Antrean paralel webhook penuh — pengiriman dilewati sementara',
-        payload_json: storedPayloadJson,
-      });
-      return { delivered: false, success: false, skipped: true, reason: 'webhook_queue_saturated' };
+      this.metrics.durableQueuedTotal += 1;
+      this.emitLog(session.session_id, 'info', `Webhook ${event} dimasukkan ke antrean tunda persisten`);
+      if (!options.existingLogId) {
+        this._recordWebhookLog({
+          session_id: session.session_id,
+          endpoint_id: options.endpointId || null,
+          delivery_id: deliveryId,
+          event,
+          target_url: initialUrl,
+          http_status: null,
+          response_snippet: null,
+          success: false,
+          attempt: 0,
+          max_attempts: maxAttempts,
+          status: 'queued',
+          next_retry_at: this._computeNextRetrySqlite(2),
+          status_reason: 'webhook_queue_buffered',
+          error_message: 'Antrean paralel penuh — dijadwalkan di antrean persisten',
+          payload_json: storedPayloadJson,
+          full_payload_json: rawBody,
+        });
+      }
+      return { delivered: false, success: false, queued: true, reason: 'webhook_queue_buffered', deliveryId };
     }
 
     const timeoutMs = Number.isFinite(Number(options.timeoutMs ?? process.env.WEBHOOK_TIMEOUT_MS))
@@ -626,13 +713,14 @@ class WebhookService {
       : 5000;
     const rawRetries = Number(options.retries ?? options.maxRetries ?? process.env.WEBHOOK_RETRIES ?? 2);
     const maxRetries = Number.isFinite(rawRetries) ? Math.max(0, Math.min(5, Math.floor(rawRetries))) : 2;
-    const secret = session.webhook_secret || process.env.WEBHOOK_SECRET || session.api_key || '';
+    const timestampSec = String(Math.floor(Date.now() / 1000));
     const signature = this.buildSignature(rawBody, secret);
+    const signatureV2 = secret ? this.buildSignature(`${timestampSec}.${rawBody}`, secret) : '';
 
     let lastError = null;
     let lastStatus = null;
     let lastSnippet = '';
-    let attemptsMade = 0;
+    let attemptsMade = Number(options.startingAttempt || 0);
     let activeTargetUrl = initialUrl;
     this.metrics.dispatchedTotal += 1;
     this.inFlightCount += 1;
@@ -640,7 +728,7 @@ class WebhookService {
 
     try {
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-        attemptsMade = attempt + 1;
+        attemptsMade += 1;
         let currentUrl = initialUrl;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -653,18 +741,24 @@ class WebhookService {
               blockPrivate: options.blockPrivate,
             });
             if (!dnsCheck.ok) {
-              this._recordWebhookLog({
-                session_id: session.session_id,
-                event,
-                target_url: currentUrl,
-                http_status: null,
-                response_snippet: null,
-                success: false,
-                attempt: hop === 0 ? 0 : attemptsMade,
-                status_reason: 'ssrf_blocked',
-                error_message: dnsCheck.reason,
-                payload_json: storedPayloadJson,
-              });
+              if (!options.existingLogId) {
+                this._recordWebhookLog({
+                  session_id: session.session_id,
+                  endpoint_id: options.endpointId || null,
+                  delivery_id: deliveryId,
+                  event,
+                  target_url: currentUrl,
+                  http_status: null,
+                  response_snippet: null,
+                  success: false,
+                  attempt: hop === 0 ? 0 : attemptsMade,
+                  status: 'dead_letter',
+                  status_reason: 'ssrf_blocked',
+                  error_message: dnsCheck.reason,
+                  payload_json: storedPayloadJson,
+                  full_payload_json: rawBody,
+                });
+              }
               handledFinal = true;
               return { delivered: false, success: false, skipped: false, reason: dnsCheck.reason, error: dnsCheck.reason };
             }
@@ -680,7 +774,10 @@ class WebhookService {
                   'User-Agent': 'wa-multi-gateway/1.0',
                   'X-Webhook-Event': event,
                   'X-Session-Id': session.session_id,
+                  'X-Webhook-Delivery-Id': deliveryId,
+                  'X-Webhook-Timestamp': timestampSec,
                   ...(signature ? { 'X-Webhook-Signature': `sha256=${signature}` } : {}),
+                  ...(signatureV2 ? { 'X-Webhook-Signature-V2': `t=${timestampSec},v1=${signatureV2}` } : {}),
                 },
                 body: rawBody,
                 signal: controller.signal,
@@ -709,17 +806,24 @@ class WebhookService {
             this.metrics.deliveredTotal += 1;
             this._recordCircuitResult(circuitKey, true);
             this.emitLog(session.session_id, 'info', `Webhook ${event} delivered (${response.status})`);
-            this._recordWebhookLog({
-              session_id: session.session_id,
-              event,
-              target_url: activeTargetUrl,
-              http_status: response.status,
-              response_snippet: lastSnippet,
-              success: true,
-              attempt: attemptsMade,
-              status_reason: 'delivered',
-              payload_json: storedPayloadJson,
-            });
+            if (!options.existingLogId) {
+              this._recordWebhookLog({
+                session_id: session.session_id,
+                endpoint_id: options.endpointId || null,
+                delivery_id: deliveryId,
+                event,
+                target_url: activeTargetUrl,
+                http_status: response.status,
+                response_snippet: lastSnippet,
+                success: true,
+                attempt: attemptsMade,
+                max_attempts: maxAttempts,
+                status: 'delivered',
+                status_reason: 'delivered',
+                payload_json: storedPayloadJson,
+                full_payload_json: rawBody,
+              });
+            }
             handledFinal = true;
             return {
               delivered: true,
@@ -727,6 +831,7 @@ class WebhookService {
               status: response.status,
               responseSnippet: lastSnippet,
               attempt: attemptsMade,
+              deliveryId,
             };
           }
 
@@ -752,22 +857,42 @@ class WebhookService {
       }
 
       this.metrics.failedTotal += 1;
-      if (!lastStatus || lastStatus >= 500 || lastStatus === 408 || lastStatus === 429) {
+      const transient = !lastStatus || lastStatus >= 500 || lastStatus === 408 || lastStatus === 429;
+      if (transient) {
         this._recordCircuitResult(circuitKey, false);
       }
+      const canScheduleDurableRetry =
+        transient &&
+        event !== 'webhook.test' &&
+        options.enableDurableRetry !== false &&
+        attemptsMade < maxAttempts &&
+        typeof db.isDbOpen === 'function' &&
+        db.isDbOpen();
+
       this.emitLog(session.session_id, 'warn', `Webhook ${event} failed: ${lastError}`);
-      this._recordWebhookLog({
-        session_id: session.session_id,
-        event,
-        target_url: activeTargetUrl,
-        http_status: lastStatus,
-        response_snippet: lastSnippet || null,
-        success: false,
-        attempt: attemptsMade,
-        status_reason: 'delivery_failed',
-        error_message: lastError,
-        payload_json: storedPayloadJson,
-      });
+      if (!options.existingLogId) {
+        const nextRetryAt = canScheduleDurableRetry
+          ? this._computeNextRetrySqlite(this._buildRetryDelaySec(1))
+          : null;
+        this._recordWebhookLog({
+          session_id: session.session_id,
+          endpoint_id: options.endpointId || null,
+          delivery_id: deliveryId,
+          event,
+          target_url: activeTargetUrl,
+          http_status: lastStatus,
+          response_snippet: lastSnippet || null,
+          success: false,
+          attempt: attemptsMade,
+          max_attempts: maxAttempts,
+          status: canScheduleDurableRetry ? 'retrying' : 'dead_letter',
+          next_retry_at: nextRetryAt,
+          status_reason: 'delivery_failed',
+          error_message: lastError,
+          payload_json: storedPayloadJson,
+          full_payload_json: rawBody,
+        });
+      }
       return {
         delivered: false,
         success: false,
@@ -775,12 +900,93 @@ class WebhookService {
         status: lastStatus,
         responseSnippet: lastSnippet,
         error: lastError,
+        deliveryId,
       };
     } finally {
       this.inFlightCount = Math.max(0, this.inFlightCount - 1);
       if (!handledFinal && lastError && !lastStatus) {
-        // Already counted if normal loop fell through cleanly.
+        // Handled cleanly.
       }
+    }
+  }
+
+  async processDueWebhookRetries() {
+    if (this.processingDueRetries) return { processed: 0 };
+    if (typeof db.isDbOpen !== 'function' || !db.isDbOpen() || typeof db.listDueWebhookRetries !== 'function') {
+      return { processed: 0 };
+    }
+    this.processingDueRetries = true;
+    let processed = 0;
+    try {
+      const dueRows = db.listDueWebhookRetries(15);
+      for (const row of dueRows) {
+        const session = db.getSessionById(row.session_id);
+        if (!session) {
+          db.updateWebhookLogDelivery(row.id, { status: 'dead_letter', next_retry_at: null, error_message: 'Sesi sudah dihapus' });
+          continue;
+        }
+        let endpoint = null;
+        if (row.endpoint_id && typeof db.getWebhookEndpointById === 'function') {
+          endpoint = db.getWebhookEndpointById(row.endpoint_id, row.session_id);
+          if (!endpoint || !endpoint.is_active) {
+            db.updateWebhookLogDelivery(row.id, { status: 'dead_letter', next_retry_at: null, error_message: 'Endpoint dinonaktifkan atau dihapus' });
+            continue;
+          }
+        }
+        const targetUrl = endpoint?.url || row.target_url || session.webhook_url;
+        const secret =
+          endpoint?.secret || session.webhook_secret || process.env.WEBHOOK_SECRET || session.api_key || '';
+        const rawBody = row.full_payload_json || row.payload_json || '{}';
+        const res = await this._dispatchToSingleTarget(session, targetUrl, secret, row.event, null, {
+          prebuiltRawBody: rawBody,
+          retries: 0,
+          bypassQueueLimit: true,
+          existingLogId: row.id,
+          deliveryId: row.delivery_id || crypto.randomUUID(),
+          startingAttempt: Number(row.attempt || 0),
+          maxAttempts: Number(row.max_attempts || 4),
+          enableDurableRetry: false,
+        });
+        processed += 1;
+        const nextAttempt = Number(row.attempt || 0) + 1;
+        const maxAtt = Number(row.max_attempts || 4);
+        if (res.delivered) {
+          db.updateWebhookLogDelivery(row.id, {
+            success: true,
+            status: 'delivered',
+            status_reason: 'delivered',
+            http_status: res.status || 200,
+            response_snippet: res.responseSnippet || '',
+            attempt: nextAttempt,
+            error_message: null,
+            next_retry_at: null,
+          });
+        } else if (nextAttempt >= maxAtt || res.reason === 'ssrf_blocked') {
+          db.updateWebhookLogDelivery(row.id, {
+            success: false,
+            status: 'dead_letter',
+            status_reason: res.reason || 'delivery_failed',
+            http_status: res.status || null,
+            response_snippet: res.responseSnippet || null,
+            attempt: nextAttempt,
+            error_message: res.error || res.reason || 'Dead letter',
+            next_retry_at: null,
+          });
+        } else {
+          db.updateWebhookLogDelivery(row.id, {
+            success: false,
+            status: 'retrying',
+            http_status: res.status || null,
+            response_snippet: res.responseSnippet || null,
+            attempt: nextAttempt,
+            error_message: res.error || 'Scheduled retry',
+            next_retry_at: this._computeNextRetrySqlite(this._buildRetryDelaySec(nextAttempt)),
+          });
+        }
+      }
+      return { processed };
+    } finally {
+      this.processingDueRetries = false;
     }
   }
 

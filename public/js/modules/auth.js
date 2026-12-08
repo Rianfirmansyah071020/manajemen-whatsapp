@@ -47,6 +47,21 @@ export function resetAuthToLogin(toastMsg = null, nextRoute = null, resetViewCal
   state.campaigns = [];
   state.schedules = [];
   state.historyRows = [];
+  state.historyGroupedRows = [];
+  state.historyGroupedFallbackActive = false;
+  state.historyGroupedFallbackNoticeShown = false;
+  state.historyActiveGroup = null;
+  state.historyThread = [];
+  state.historyThreadMeta = {
+    hasMore: false,
+    oldestId: null,
+    loadingOlder: false,
+    applyFilters: true,
+    summary: null,
+    peerInfo: null,
+  };
+  state.historyMobileThreadOpen = false;
+  state.historySelectedFailedIds.clear();
   state.webhookLogs = [];
   state.auditLogs = [];
   state.inboxConversations = [];
@@ -75,6 +90,7 @@ export function resetAuthToLogin(toastMsg = null, nextRoute = null, resetViewCal
     state.mediaObjectUrls.clear();
   }
   state.uploadedMedia = { single: [], bulk: [], camp: [], inbox: [], autoreply: [], sched: [] };
+  state.integTesterFiles = [];
   state.inboxQuoteTarget = null;
   state.inboxFilter = { unreadOnly: false, q: '' };
   state.liveLogFilter = { level: 'all', q: '' };

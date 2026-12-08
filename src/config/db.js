@@ -20,6 +20,8 @@ module.exports = {
   parseStrictBoolean: core.parseStrictBoolean,
   invalidateGatewaySummaryStatsCache: core.invalidateGatewaySummaryStatsCache,
   invalidateMessageTokenCache: core.invalidateMessageTokenCache,
+  invalidateRuntimeCaches: core.invalidateRuntimeCaches,
+  setCacheInvalidationPublisher: core.setCacheInvalidationPublisher,
   getGatewaySetting: core.getGatewaySetting,
   getAllGatewaySettings: core.getAllGatewaySettings,
   setGatewaySettings: core.setGatewaySettings,

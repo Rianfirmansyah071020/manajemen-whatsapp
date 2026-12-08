@@ -15,6 +15,8 @@ const DRIVER_CAPABILITIES = Object.freeze({
     supportsContactsSync: true,
     supportsProxy: true,
     supportsTypingIndicator: true,
+    supportsTemplatesHsm: false,
+    supportsInteractive: false,
   }),
   cloud_api: Object.freeze({
     driverType: 'cloud_api',
@@ -27,6 +29,8 @@ const DRIVER_CAPABILITIES = Object.freeze({
     supportsContactsSync: false,
     supportsProxy: false,
     supportsTypingIndicator: false,
+    supportsTemplatesHsm: true,
+    supportsInteractive: true,
   }),
 });
 
@@ -137,6 +141,15 @@ function validateDriverConfig(driverType, rawConfig, { existingConfig = {} } = {
     else delete next.cloudPhoneNumberId;
   }
 
+  if (Object.prototype.hasOwnProperty.call(rawConfig, 'cloudWabaId')) {
+    const cleanWabaId = rawConfig.cloudWabaId ? String(rawConfig.cloudWabaId).trim() : '';
+    if (cleanWabaId && !/^[a-zA-Z0-9_-]{4,64}$/.test(cleanWabaId)) {
+      return { ok: false, error: 'cloudWabaId harus 4-64 karakter alfanumerik' };
+    }
+    if (cleanWabaId) next.cloudWabaId = cleanWabaId;
+    else delete next.cloudWabaId;
+  }
+
   const resolvedToken = resolveOptionalSecretField(rawConfig.cloudAccessToken, base.cloudAccessToken);
   if (resolvedToken) next.cloudAccessToken = resolvedToken;
   else delete next.cloudAccessToken;
@@ -176,6 +189,7 @@ function redactDriverConfig(driverConfig = {}) {
     proxyUrl: maskProxyUrl(cfg.proxyUrl),
     proxy_configured: Boolean(cfg.proxyUrl),
     cloudPhoneNumberId: cfg.cloudPhoneNumberId || null,
+    cloudWabaId: cfg.cloudWabaId || null,
     cloudGraphVersion: cfg.cloudGraphVersion || null,
     cloud_access_token_configured: Boolean(cfg.cloudAccessToken),
     cloud_verify_token_configured: Boolean(cfg.cloudVerifyToken),

@@ -10,6 +10,7 @@
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23047857'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='monospace' font-weight='bold' font-size='14'%3EWA%3C/text%3E%3C/svg%3E"
   />
   <link rel="stylesheet" href="/vendor/sweetalert2.min.css" />
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="/vendor/tailwind.min.css" />
   <script src="/js/theme-init.js"></script>
 </head>
@@ -1848,24 +1849,278 @@
                         <button type="button" id="btnClearSinglePickedTarget" aria-label="Hapus pilihan target" class="text-xs font-semibold text-[var(--danger-text)] underline shrink-0 min-h-[44px] px-2">Lepas</button>
                       </div>
                     </div>
-                    <div>
-                      <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                        <label for="singleMessageBody" class="app-label mb-0">Isi Pesan / Caption Media (Spintax <code class="font-mono">{a|b}</code>)</label>
-                        <div class="flex items-center gap-2">
-                          <span id="singleCharCountLabel" class="font-mono text-[11px] app-text-muted tabular-nums">0 karakter</span>
-                          <button type="button" id="btnPreviewSingleVars" class="app-btn app-btn-xs app-btn-secondary">Uji Variasi</button>
+                    <div class="app-subcard p-4 space-y-3.5">
+                      <div class="space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <label for="singleMediaMode" class="app-label mb-0">Jenis Konten Pesan</label>
+                          <span id="singleRichNonTextHint" class="hidden text-[11px] app-text-muted">Dikirim langsung sebagai objek native WhatsApp</span>
+                        </div>
+                        <div id="singleContentPillTray" class="flex flex-wrap gap-1.5"></div>
+                        <select id="singleMediaMode" data-no-live-search="true" aria-label="Tipe Konten dan Lampiran Tunggal" class="sr-only">
+                          <option value="text">Teks Saja</option>
+                          <option value="url">Media dari URL</option>
+                          <option value="file">Unggah File (Gambar / Audio / PDF)</option>
+                          <option value="location">Lokasi Peta (GPS)</option>
+                          <option value="poll">Jajak Pendapat (Poll)</option>
+                          <option value="contact">Kartu Kontak (vCard)</option>
+                          <option value="event">Acara Terjadwal (Event WA)</option>
+                        </select>
+                        <div id="singleDriverCapabilityWarn" class="hidden app-alert-warn rounded-xl px-3 py-2 text-xs">
+                          Akun yang dipilih menggunakan driver Meta Cloud API: tipe konten Poll dan Acara WhatsApp hanya didukung oleh akun WhatsApp Web (wwebjs).
                         </div>
                       </div>
-                      <div class="flex flex-wrap items-center gap-1.5 mb-2" data-token-strip-wrap="single">
-                        <div id="singleTokensChipBar" class="flex flex-wrap items-center gap-1.5"></div>
-                        <button type="button" data-open-tokens-crud="true" class="app-btn app-btn-xs app-btn-ghost text-[var(--brand-surface-text)]" title="Kelola daftar kata kunci & token cepat">
-                          <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                          <span>Kelola</span>
-                        </button>
+
+                      <div id="singleMediaUrlBox" class="hidden space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <label for="singleMediaUrl" class="app-label mb-0">URL Media (1 URL per baris untuk multi-media)</label>
+                          <button type="button" id="btnSingleProbeMediaUrl" class="app-btn app-btn-xs app-btn-secondary">
+                            <i data-lucide="search-check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                            <span>Tes Tautan</span>
+                          </button>
+                        </div>
+                        <textarea id="singleMediaUrl" rows="2" placeholder="https://contoh.local/gambar1.png&#10;https://contoh.local/dokumen.pdf" class="app-textarea font-mono text-xs"></textarea>
+                        <div id="singleUrlCardsPreview" class="hidden space-y-1.5"></div>
                       </div>
-                      <textarea id="singleMessageBody" rows="6" placeholder="Tulis pesan atau caption media di sini..." class="app-textarea text-sm"></textarea>
-                      <div id="singleVarChips" class="hidden flex flex-wrap items-center gap-1.5 mt-2"></div>
-                      <div id="singleVariationsPreview" class="hidden mt-2 app-card p-3 text-xs space-y-1.5"></div>
+                      <div id="singleMediaFileBox" class="hidden space-y-2">
+                        <label for="singleMediaFile" class="app-label">Pilih, Seret, atau Tempel File Lokal (Ctrl+V Gambar)</label>
+                        <div id="singleFileDropzone" class="app-dropzone space-y-2">
+                          <input id="singleMediaFile" type="file" multiple class="app-input text-xs" />
+                          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div class="flex flex-wrap items-center gap-2">
+                              <button type="button" id="btnSingleRecordVoice" class="app-btn app-btn-xs app-btn-secondary">
+                                <i data-lucide="mic" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                                <span>Rekam Suara</span>
+                              </button>
+                              <span id="singleVoiceRecStatus" class="hidden app-badge app-badge-danger text-[11px] font-mono">Merekam 00:00</span>
+                            </div>
+                            <label class="inline-flex items-center gap-1.5 app-text-secondary cursor-pointer min-h-[36px]">
+                              <input id="singleAutoCompressCheck" type="checkbox" checked class="app-checkbox" />
+                              <span>Kompres gambar &gt; 1.5 MB</span>
+                            </label>
+                          </div>
+                        </div>
+                        <div id="singleMediaPreview" class="hidden"></div>
+                      </div>
+                      <div id="singleMediaFlagsWrap" class="hidden flex flex-wrap gap-3 text-xs pt-1 border-t border-[var(--border-subtle)]">
+                        <label class="min-h-[40px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                          <input id="singleMediaAsDocCheck" type="checkbox" class="app-checkbox" />
+                          <span>Kirim sebagai Dokumen</span>
+                        </label>
+                        <label class="min-h-[40px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                          <input id="singleMediaAsStickerCheck" type="checkbox" class="app-checkbox" />
+                          <span>Kirim sebagai Stiker</span>
+                        </label>
+                        <label class="min-h-[40px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                          <input id="singleAudioAsVoiceCheck" type="checkbox" class="app-checkbox" />
+                          <span>Audio sebagai Voice Note</span>
+                        </label>
+                        <label class="min-h-[40px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                          <input id="singleMediaAsHdCheck" type="checkbox" class="app-checkbox" />
+                          <span>Gambar Kualitas HD</span>
+                        </label>
+                        <label class="min-h-[40px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                          <input id="singleViewOnceCheck" type="checkbox" class="app-checkbox" />
+                          <span>Sekali Lihat (ViewOnce)</span>
+                        </label>
+                        <label class="min-h-[40px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                          <input id="singleVideoAsGifCheck" type="checkbox" class="app-checkbox" />
+                          <span>Video sebagai GIF</span>
+                        </label>
+                      </div>
+
+                      <div id="singleMessageComposerWrap">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                          <label id="singleMessageLabel" for="singleMessageBody" class="app-label mb-0">Isi Pesan (Spintax <code class="font-mono">{a|b}</code>)</label>
+                          <div class="flex items-center gap-2">
+                            <span id="singleCharCountLabel" class="font-mono text-[11px] app-text-muted tabular-nums">0 karakter</span>
+                            <button type="button" id="btnPreviewSingleVars" class="app-btn app-btn-xs app-btn-secondary">Uji Variasi</button>
+                          </div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5 mb-2" data-token-strip-wrap="single">
+                          <div id="singleTokensChipBar" class="flex flex-wrap items-center gap-1.5"></div>
+                          <button type="button" data-open-tokens-crud="true" class="app-btn app-btn-xs app-btn-ghost text-[var(--brand-surface-text)]" title="Kelola daftar kata kunci &amp; token cepat">
+                            <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                            <span>Kelola</span>
+                          </button>
+                        </div>
+                        <div id="singleFormatToolbar" class="app-format-toolbar" role="toolbar" aria-label="Format teks WhatsApp">
+                          <button type="button" data-wa-fmt="bold" title="Tebal (*teks*)" class="app-btn app-btn-xs app-btn-ghost font-bold">B</button>
+                          <button type="button" data-wa-fmt="italic" title="Miring (_teks_)" class="app-btn app-btn-xs app-btn-ghost italic">I</button>
+                          <button type="button" data-wa-fmt="strike" title="Coret (~teks~)" class="app-btn app-btn-xs app-btn-ghost line-through">S</button>
+                          <button type="button" data-wa-fmt="mono" title="Kode (`teks`)" class="app-btn app-btn-xs app-btn-ghost font-mono">&lt;/&gt;</button>
+                          <button type="button" data-wa-fmt="list" title="Daftar (- item)" class="app-btn app-btn-xs app-btn-ghost">List</button>
+                          <button type="button" data-wa-fmt="spintax" title="Sisip Spintax ({A|B})" class="app-btn app-btn-xs app-btn-ghost font-mono">{a|b}</button>
+                        </div>
+                        <textarea id="singleMessageBody" rows="5" placeholder="Tulis pesan di sini..." class="app-textarea app-textarea-with-toolbar text-sm"></textarea>
+                        <p id="singleBodyWarnings" class="hidden mt-1.5 text-xs text-[var(--amber-text)] font-medium"></p>
+                        <div id="singleVarChips" class="hidden flex flex-wrap items-center gap-1.5 mt-2"></div>
+                        <div id="singleVariationsPreview" class="hidden mt-2 app-card p-3 text-xs space-y-1.5"></div>
+                      </div>
+
+                      <div id="singleLocationBox" class="hidden space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" id="btnSingleOpenMap" class="app-btn app-btn-sm app-btn-primary">
+                              <i data-lucide="map" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                              <span>Pilih Langsung di Peta</span>
+                            </button>
+                            <button type="button" id="btnSingleUseGps" class="app-btn app-btn-sm app-btn-secondary">
+                              <i data-lucide="locate-fixed" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                              <span>GPS Perangkat</span>
+                            </button>
+                            <button type="button" id="btnSingleSaveLocPreset" class="app-btn app-btn-sm app-btn-secondary" title="Simpan koordinat ini sebagai preset cepat">
+                              <i data-lucide="bookmark-plus" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                              <span>Simpan Preset</span>
+                            </button>
+                          </div>
+                          <a id="linkSingleOpenMaps" target="_blank" rel="noopener noreferrer" class="app-btn app-btn-xs app-btn-secondary pointer-events-none opacity-50">
+                            <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                            <span>Cek Eksternal</span>
+                          </a>
+                        </div>
+                        <div class="space-y-1.5">
+                          <span class="app-label mb-0 block">Preset Lokasi Cepat</span>
+                          <div id="singleLocPresetsTray" class="flex flex-wrap gap-1.5"></div>
+                        </div>
+                        <details class="text-xs">
+                          <summary class="cursor-pointer app-text-muted hover:app-text-primary select-none">Atau tempel tautan Google Maps / koordinat mentah</summary>
+                          <div class="flex flex-col sm:flex-row gap-2 pt-2">
+                            <input id="singleLocPasteInput" type="text" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
+                            <button type="button" id="btnSingleParseLocPaste" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ambil Koordinat</button>
+                          </div>
+                        </details>
+                        <p id="singleGpsStatus" class="hidden text-xs font-medium"></p>
+                        <div class="grid grid-cols-2 gap-2">
+                          <div>
+                            <label for="singleLocLat" class="app-label">Latitude</label>
+                            <input id="singleLocLat" type="number" step="any" placeholder="-0.6258" class="app-input font-mono text-xs" />
+                          </div>
+                          <div>
+                            <label for="singleLocLng" class="app-label">Longitude</label>
+                            <input id="singleLocLng" type="number" step="any" placeholder="100.1204" class="app-input font-mono text-xs" />
+                          </div>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label for="singleLocName" class="app-label">Nama Lokasi (opsional)</label>
+                            <input id="singleLocName" type="text" placeholder="RSUD Pariaman - Gedung IGD" class="app-input text-xs" />
+                          </div>
+                          <div>
+                            <label for="singleLocAddress" class="app-label">Alamat / Keterangan (opsional)</label>
+                            <input id="singleLocAddress" type="text" placeholder="Jl. Prof. M. Yamin SH No. 5" class="app-input text-xs" />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div id="singlePollBox" class="hidden space-y-2.5">
+                        <div class="space-y-1">
+                          <span class="app-label mb-0 block">Template Polling Cepat</span>
+                          <div id="singlePollPresetsTray" class="flex flex-wrap gap-1.5"></div>
+                        </div>
+                        <div>
+                          <div class="flex items-center justify-between gap-2">
+                            <label for="singlePollTitle" class="app-label">Pertanyaan Poll</label>
+                            <span id="singlePollTitleCount" class="font-mono text-[11px] app-text-muted">0/255</span>
+                          </div>
+                          <input id="singlePollTitle" type="text" maxlength="255" placeholder="Pilih jadwal kontrol yang diinginkan:" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="singlePollOptions" class="app-label">Opsi Jawaban Polling (min. 2, maks. 12 opsi)</label>
+                          <div id="singlePollBuilder"></div>
+                          <textarea id="singlePollOptions" rows="3" placeholder="Pagi (08:00 WIB)&#10;Siang (13:00 WIB)" class="app-textarea text-xs"></textarea>
+                        </div>
+                        <label class="min-h-[44px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
+                          <input id="singlePollMultiCheck" type="checkbox" class="app-checkbox" />
+                          <span>Izinkan pemilih mencentang lebih dari satu opsi</span>
+                        </label>
+                      </div>
+
+                      <div id="singleContactBox" class="hidden space-y-2.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <span class="app-label mb-0">Data Kartu Kontak (vCard)</span>
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <button type="button" id="btnPickSingleVcardContact" class="app-btn app-btn-xs app-btn-secondary">
+                              <i data-lucide="book-user" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                              <span>Buku Kontak</span>
+                            </button>
+                            <button type="button" id="btnCheckSingleVcardWa" class="app-btn app-btn-xs app-btn-secondary">
+                              <i data-lucide="shield-check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                              <span>Cek Nomor WA</span>
+                            </button>
+                            <button type="button" id="btnSaveSingleVcardPreset" class="app-btn app-btn-xs app-btn-secondary">
+                              <i data-lucide="bookmark-plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                              <span>Simpan Preset</span>
+                            </button>
+                          </div>
+                        </div>
+                        <div id="singleContactPresetsTray" class="flex flex-wrap gap-1.5"></div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label for="singleVcardName" class="app-label">Nama Tampilan Kontak (vCard)</label>
+                            <input id="singleVcardName" type="text" placeholder="Pendaftaran RSUD" class="app-input text-xs" />
+                          </div>
+                          <div>
+                            <label for="singleVcardPhone" class="app-label">Nomor WhatsApp Kontak</label>
+                            <input id="singleVcardPhone" type="text" inputmode="numeric" placeholder="6281234567890" class="app-input font-mono text-xs" />
+                          </div>
+                          <div>
+                            <label for="singleVcardOrg" class="app-label">Instansi / Unit (opsional)</label>
+                            <input id="singleVcardOrg" type="text" placeholder="RSUD Pariaman - CS" class="app-input text-xs" />
+                          </div>
+                          <div>
+                            <label for="singleVcardEmail" class="app-label">Email Kontak (opsional)</label>
+                            <input id="singleVcardEmail" type="email" placeholder="info@rsud.local" class="app-input font-mono text-xs" />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div id="singleEventBox" class="hidden space-y-2.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <span class="app-label mb-0">Detail Acara Terjadwal</span>
+                          <div id="singleEventQuickBar" class="flex flex-wrap items-center gap-1.5">
+                            <button type="button" data-event-start-preset="today_1h" class="app-btn app-btn-xs app-btn-secondary">Mulai +1 Jam</button>
+                            <button type="button" data-event-start-preset="tomorrow_9" class="app-btn app-btn-xs app-btn-secondary">Besok 09:00</button>
+                            <button type="button" data-event-duration-min="60" class="app-btn app-btn-xs app-btn-secondary">Durasi +1j</button>
+                            <button type="button" data-event-duration-min="120" class="app-btn app-btn-xs app-btn-secondary">Durasi +2j</button>
+                          </div>
+                        </div>
+                        <div>
+                          <label for="singleEventName" class="app-label">Nama Acara WhatsApp</label>
+                          <input id="singleEventName" type="text" placeholder="Rapat Koordinasi Unit" class="app-input text-xs" />
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label for="singleEventStart" class="app-label">Waktu Mulai (WIB)</label>
+                            <input id="singleEventStart" type="datetime-local" class="app-input font-mono text-xs" />
+                          </div>
+                          <div>
+                            <label for="singleEventEnd" class="app-label">Waktu Selesai (opsional)</label>
+                            <input id="singleEventEnd" type="datetime-local" class="app-input font-mono text-xs" />
+                          </div>
+                        </div>
+                        <p id="singleEventDurationNote" class="hidden text-xs font-medium"></p>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <div class="flex items-center justify-between gap-2">
+                              <label for="singleEventLocation" class="app-label">Lokasi / Ruang</label>
+                              <button type="button" id="btnSingleEventMap" class="text-[11px] font-semibold text-[var(--brand-surface-text)] underline mb-1">Pilih dari Peta</button>
+                            </div>
+                            <input id="singleEventLocation" type="text" placeholder="Aula Lt. 2" class="app-input text-xs" />
+                          </div>
+                          <div>
+                            <label for="singleEventCallType" class="app-label">Tautan Panggilan WA</label>
+                            <select id="singleEventCallType" class="app-input text-xs">
+                              <option value="none">Tanpa Panggilan</option>
+                              <option value="video">Video Call WA</option>
+                              <option value="voice">Voice Call WA</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div>
+                          <label for="singleEventDesc" class="app-label">Deskripsi Acara (opsional)</label>
+                          <input id="singleEventDesc" type="text" placeholder="Agenda dan catatan singkat" class="app-input text-xs" />
+                        </div>
+                      </div>
                     </div>
 
                     <details id="singleAdvancedDetails" class="app-subcard px-3.5 py-2.5 text-xs group">
@@ -1926,7 +2181,8 @@
                         <span id="singlePreviewMeta" class="font-mono text-[11px] app-text-muted truncate max-w-[160px]">Siap ketik</span>
                       </div>
                       <div class="app-inbox-canvas p-3.5 flex flex-col items-end gap-2">
-                        <div class="w-full max-w-[92%] rounded-2xl rounded-br-sm px-3.5 py-2.5 text-xs bg-[var(--bubble-out-bg)] text-[var(--bubble-out-text)] shadow-sm space-y-1.5">
+                        <div class="w-full max-w-[92%] rounded-2xl rounded-br-sm px-3.5 py-2.5 text-xs bg-[var(--bubble-out-bg)] text-[var(--bubble-out-text)] shadow-sm space-y-2">
+                          <div id="singlePreviewRichCard" class="hidden"></div>
                           <div id="singlePreviewMediaBadge" class="hidden text-[11px] font-mono bg-black/15 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5"></div>
                           <div id="singlePreviewBubbleText" class="text-[13px] leading-relaxed break-words whitespace-pre-wrap">Tulis pesan di sebelah kiri untuk melihat simulasi tampilan di WhatsApp penerima.</div>
                           <div class="flex items-center justify-end gap-1 text-[11px] opacity-85 font-mono tabular-nums">
@@ -1937,129 +2193,8 @@
                       </div>
                     </div>
 
-                    <div class="app-subcard p-4 space-y-3.5">
-                      <div>
-                        <label for="singleMediaMode" class="app-label">Tipe Konten &amp; Lampiran</label>
-                        <select id="singleMediaMode" class="app-input text-xs">
-                          <option value="text">Teks Saja</option>
-                          <option value="url">Media dari URL</option>
-                          <option value="file">Unggah File (Gambar / Audio / PDF)</option>
-                          <option value="location">Lokasi Peta (GPS)</option>
-                          <option value="poll">Jajak Pendapat (Poll)</option>
-                          <option value="contact">Kartu Kontak (vCard)</option>
-                          <option value="event">Acara Terjadwal (Event WA)</option>
-                        </select>
-                      </div>
-                      <div id="singleMediaUrlBox" class="hidden">
-                        <label for="singleMediaUrl" class="app-label">URL Media (1 URL per baris untuk multi-media)</label>
-                        <textarea id="singleMediaUrl" rows="2" placeholder="https://contoh.local/gambar1.png&#10;https://contoh.local/dokumen.pdf" class="app-textarea font-mono text-xs"></textarea>
-                      </div>
-                      <div id="singleMediaFileBox" class="hidden">
-                        <label for="singleMediaFile" class="app-label">Pilih File Lokal (bisa lebih dari 1, maks. 10 file / 5 MB per file)</label>
-                        <input id="singleMediaFile" type="file" multiple class="app-input text-xs" />
-                        <div id="singleMediaPreview" class="hidden"></div>
-                      </div>
-                      <div id="singleMediaFlagsWrap" class="hidden flex flex-wrap gap-3 text-xs pt-1">
-                        <label class="min-h-[44px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
-                          <input id="singleMediaAsDocCheck" type="checkbox" class="app-checkbox" />
-                          <span>Kirim sebagai Dokumen</span>
-                        </label>
-                        <label class="min-h-[44px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
-                          <input id="singleMediaAsStickerCheck" type="checkbox" class="app-checkbox" />
-                          <span>Kirim sebagai Stiker</span>
-                        </label>
-                        <label class="min-h-[44px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
-                          <input id="singleAudioAsVoiceCheck" type="checkbox" class="app-checkbox" />
-                          <span>Audio sebagai Voice Note</span>
-                        </label>
-                        <label class="min-h-[44px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
-                          <input id="singleMediaAsHdCheck" type="checkbox" class="app-checkbox" />
-                          <span>Gambar Kualitas HD</span>
-                        </label>
-                        <label class="min-h-[44px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
-                          <input id="singleViewOnceCheck" type="checkbox" class="app-checkbox" />
-                          <span>Sekali Lihat (ViewOnce)</span>
-                        </label>
-                        <label class="min-h-[44px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
-                          <input id="singleVideoAsGifCheck" type="checkbox" class="app-checkbox" />
-                          <span>Video sebagai GIF</span>
-                        </label>
-                      </div>
-                      <div id="singleLocationBox" class="hidden space-y-2.5">
-                        <div class="grid grid-cols-2 gap-2">
-                          <div>
-                            <label for="singleLocLat" class="app-label">Latitude</label>
-                            <input id="singleLocLat" type="number" step="any" placeholder="-0.6258" class="app-input font-mono text-xs" />
-                          </div>
-                          <div>
-                            <label for="singleLocLng" class="app-label">Longitude</label>
-                            <input id="singleLocLng" type="number" step="any" placeholder="100.1204" class="app-input font-mono text-xs" />
-                          </div>
-                        </div>
-                        <div>
-                          <label for="singleLocName" class="app-label">Nama / Alamat Lokasi (opsional)</label>
-                          <input id="singleLocName" type="text" placeholder="RSUD Pariaman - Gedung IGD" class="app-input text-xs" />
-                        </div>
-                      </div>
-                      <div id="singlePollBox" class="hidden space-y-2.5">
-                        <div>
-                          <label for="singlePollTitle" class="app-label">Pertanyaan Poll</label>
-                          <input id="singlePollTitle" type="text" placeholder="Pilih jadwal kontrol yang diinginkan:" class="app-input text-xs" />
-                        </div>
-                        <div>
-                          <label for="singlePollOptions" class="app-label">Opsi Jawaban (1 per baris, min. 2 opsi)</label>
-                          <textarea id="singlePollOptions" rows="3" placeholder="Pagi (08:00 WIB)&#10;Siang (13:00 WIB)" class="app-textarea text-xs"></textarea>
-                        </div>
-                        <label class="min-h-[44px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
-                          <input id="singlePollMultiCheck" type="checkbox" class="app-checkbox" />
-                          <span>Izinkan pemilih mencentang lebih dari satu opsi</span>
-                        </label>
-                      </div>
-                      <div id="singleContactBox" class="hidden space-y-2.5">
-                        <div>
-                          <label for="singleVcardName" class="app-label">Nama Tampilan Kontak (vCard)</label>
-                          <input id="singleVcardName" type="text" placeholder="Pendaftaran RSUD" class="app-input text-xs" />
-                        </div>
-                        <div>
-                          <label for="singleVcardPhone" class="app-label">Nomor WhatsApp Kontak</label>
-                          <input id="singleVcardPhone" type="text" inputmode="numeric" placeholder="6281234567890" class="app-input font-mono text-xs" />
-                        </div>
-                      </div>
-                      <div id="singleEventBox" class="hidden space-y-2.5">
-                        <div>
-                          <label for="singleEventName" class="app-label">Nama Acara WhatsApp</label>
-                          <input id="singleEventName" type="text" placeholder="Rapat Koordinasi Unit" class="app-input text-xs" />
-                        </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <div>
-                            <label for="singleEventStart" class="app-label">Waktu Mulai (WIB)</label>
-                            <input id="singleEventStart" type="datetime-local" class="app-input font-mono text-xs" />
-                          </div>
-                          <div>
-                            <label for="singleEventEnd" class="app-label">Waktu Selesai (opsional)</label>
-                            <input id="singleEventEnd" type="datetime-local" class="app-input font-mono text-xs" />
-                          </div>
-                        </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <div>
-                            <label for="singleEventLocation" class="app-label">Lokasi / Ruang</label>
-                            <input id="singleEventLocation" type="text" placeholder="Aula Lt. 2" class="app-input text-xs" />
-                          </div>
-                          <div>
-                            <label for="singleEventCallType" class="app-label">Tautan Panggilan WA</label>
-                            <select id="singleEventCallType" class="app-input text-xs">
-                              <option value="none">Tanpa Panggilan</option>
-                              <option value="video">Video Call WA</option>
-                              <option value="voice">Voice Call WA</option>
-                            </select>
-                          </div>
-                        </div>
-                        <div>
-                          <label for="singleEventDesc" class="app-label">Deskripsi Acara (opsional)</label>
-                          <input id="singleEventDesc" type="text" placeholder="Agenda dan catatan singkat" class="app-input text-xs" />
-                        </div>
-                      </div>
-                      <p class="text-xs app-text-muted leading-relaxed pt-1 border-t border-[var(--border-subtle)]">
+                    <div class="app-subcard p-4 space-y-3">
+                      <p class="text-xs app-text-muted leading-relaxed">
                         Format nomor: <code class="font-mono">628...</code> / <code class="font-mono">08...</code> atau grup <code class="font-mono">@g.us</code>. Diproses berurutan mengikuti jeda anti-ban.
                       </p>
                       <p id="singleSendFeedback" class="text-xs min-h-[1.25rem] app-text-muted" role="status"></p>
@@ -2157,111 +2292,273 @@
                 </div>
 
                 <div class="lg:col-span-6 space-y-3 min-w-0">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <label for="bulkMessageBody" class="app-label mb-0">
-                      Pesan Fleksibel (Spintax <code class="font-mono">{a|b}</code> &amp; <code class="font-mono">{{sapaan_waktu}}</code>)
-                    </label>
-                    <button type="button" id="btnPreviewBulkVars" class="app-btn app-btn-sm app-btn-secondary">Uji 3 Variasi</button>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-1.5" data-token-strip-wrap="bulk">
-                    <div id="bulkTokensChipBar" class="flex flex-wrap items-center gap-1.5"></div>
-                    <button type="button" data-open-tokens-crud="true" class="app-btn app-btn-xs app-btn-ghost text-[var(--brand-surface-text)]" title="Kelola daftar kata kunci & token cepat">
-                      <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                      <span>Kelola</span>
-                    </button>
-                  </div>
-                  <textarea id="bulkMessageBody" rows="5" placeholder="{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, jadwal Anda di {{poli|Poliklinik}}." class="app-textarea text-sm"></textarea>
-                  <div id="bulkPreviewBox" class="app-subcard p-3 text-xs app-text-secondary">
-                    0 penerima valid terdeteksi.
-                  </div>
-                  <div id="bulkVariationsResult" class="hidden app-card p-3 text-xs space-y-1.5"></div>
-
-                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end pt-1">
-                    <div>
-                      <label for="bulkMediaMode" class="app-label">Jenis Konten / Lampiran</label>
-                      <select id="bulkMediaMode" class="app-input text-xs">
+                  <div class="app-subcard p-3.5 space-y-3">
+                    <div class="space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <label for="bulkMediaMode" class="app-label mb-0">Jenis Konten Broadcast</label>
+                        <span id="bulkRichNonTextHint" class="hidden text-[11px] app-text-muted">Objek native WA (dikirim ke semua penerima)</span>
+                      </div>
+                      <div id="bulkContentPillTray" class="flex flex-wrap gap-1.5"></div>
+                      <select id="bulkMediaMode" data-no-live-search="true" aria-label="Jenis Konten dan Lampiran Broadcast" class="sr-only">
                         <option value="none">Teks Saja (Tanpa Lampiran)</option>
                         <option value="url">Gunakan URL Media</option>
                         <option value="file">Upload File (Maks 12MB)</option>
                         <option value="location">Kirim Lokasi (Peta GPS)</option>
                         <option value="poll">Kirim Polling Interaktif</option>
+                        <option value="contact">Kartu Kontak (vCard)</option>
                         <option value="event">Kirim Acara WhatsApp</option>
                       </select>
+                      <div id="bulkDriverCapabilityWarn" class="hidden app-alert-warn rounded-xl px-3 py-2 text-xs">
+                        Akun pengirim menggunakan Meta Cloud API: tipe konten Poll dan Acara hanya tersedia untuk akun WhatsApp Web (wwebjs).
+                      </div>
                     </div>
-                    <div id="bulkMediaUrlWrap" class="hidden sm:col-span-2">
-                      <label for="bulkMediaUrl" class="app-label">URL Media (1 URL per baris untuk multi-media)</label>
+
+                    <div id="bulkMediaUrlWrap" class="hidden space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <label for="bulkMediaUrl" class="app-label mb-0">URL Media (1 URL per baris untuk multi-media)</label>
+                        <button type="button" id="btnBulkProbeMediaUrl" class="app-btn app-btn-xs app-btn-secondary">
+                          <i data-lucide="search-check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                          <span>Tes Tautan</span>
+                        </button>
+                      </div>
                       <textarea id="bulkMediaUrl" rows="2" placeholder="https://contoh.local/poster.png&#10;https://contoh.local/brosur.pdf" class="app-textarea font-mono text-xs"></textarea>
+                      <div id="bulkUrlCardsPreview" class="hidden space-y-1.5"></div>
                     </div>
-                    <div id="bulkMediaFileWrap" class="hidden sm:col-span-2">
-                      <label for="bulkMediaFile" class="app-label">Pilih File Lokal (bisa multi-file, maks. 10 file)</label>
-                      <input id="bulkMediaFile" type="file" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv" class="app-input py-2 text-xs" />
+                    <div id="bulkMediaFileWrap" class="hidden space-y-2">
+                      <label for="bulkMediaFile" class="app-label">Pilih, Seret, atau Tempel File Lokal (Ctrl+V Gambar)</label>
+                      <div id="bulkFileDropzone" class="app-dropzone space-y-2">
+                        <input id="bulkMediaFile" type="file" multiple accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.csv" class="app-input py-2 text-xs" />
+                        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" id="btnBulkRecordVoice" class="app-btn app-btn-xs app-btn-secondary">
+                              <i data-lucide="mic" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                              <span>Rekam Suara</span>
+                            </button>
+                            <span id="bulkVoiceRecStatus" class="hidden app-badge app-badge-danger text-[11px] font-mono">Merekam 00:00</span>
+                          </div>
+                          <label class="inline-flex items-center gap-1.5 app-text-secondary cursor-pointer min-h-[36px]">
+                            <input id="bulkAutoCompressCheck" type="checkbox" checked class="app-checkbox" />
+                            <span>Kompres gambar &gt; 1.5 MB</span>
+                          </label>
+                        </div>
+                      </div>
                       <div id="bulkMediaPreview" class="hidden"></div>
                     </div>
+                    <div id="bulkMediaFlagsWrap" class="hidden flex flex-wrap gap-3 pt-1 border-t border-[var(--border-subtle)] text-xs">
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="bulkMediaAsDocCheck" type="checkbox" class="app-checkbox" />
+                        <span>Media sebagai Dokumen</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="bulkMediaAsStickerCheck" type="checkbox" class="app-checkbox" />
+                        <span>Media sebagai Stiker</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="bulkAudioAsVoiceCheck" type="checkbox" class="app-checkbox" />
+                        <span>Audio sebagai Voice Note</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="bulkMediaAsHdCheck" type="checkbox" class="app-checkbox" />
+                        <span>Gambar HD</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="bulkViewOnceCheck" type="checkbox" class="app-checkbox" />
+                        <span>ViewOnce</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="bulkVideoAsGifCheck" type="checkbox" class="app-checkbox" />
+                        <span>Video sebagai GIF</span>
+                      </label>
+                    </div>
+
+                    <div id="bulkMessageComposerWrap" class="space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <label id="bulkMessageLabel" for="bulkMessageBody" class="app-label mb-0">
+                          Pesan Fleksibel (Spintax <code class="font-mono">{a|b}</code> &amp; <code class="font-mono">{{sapaan_waktu}}</code>)
+                        </label>
+                        <button type="button" id="btnPreviewBulkVars" class="app-btn app-btn-sm app-btn-secondary">Uji 3 Variasi</button>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1.5" data-token-strip-wrap="bulk">
+                        <div id="bulkTokensChipBar" class="flex flex-wrap items-center gap-1.5"></div>
+                        <button type="button" data-open-tokens-crud="true" class="app-btn app-btn-xs app-btn-ghost text-[var(--brand-surface-text)]" title="Kelola daftar kata kunci &amp; token cepat">
+                          <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                          <span>Kelola</span>
+                        </button>
+                      </div>
+                      <div>
+                        <div id="bulkFormatToolbar" class="app-format-toolbar" role="toolbar" aria-label="Format teks WhatsApp broadcast">
+                          <button type="button" data-wa-fmt="bold" title="Tebal (*teks*)" class="app-btn app-btn-xs app-btn-ghost font-bold">B</button>
+                          <button type="button" data-wa-fmt="italic" title="Miring (_teks_)" class="app-btn app-btn-xs app-btn-ghost italic">I</button>
+                          <button type="button" data-wa-fmt="strike" title="Coret (~teks~)" class="app-btn app-btn-xs app-btn-ghost line-through">S</button>
+                          <button type="button" data-wa-fmt="mono" title="Kode (`teks`)" class="app-btn app-btn-xs app-btn-ghost font-mono">&lt;/&gt;</button>
+                          <button type="button" data-wa-fmt="list" title="Daftar (- item)" class="app-btn app-btn-xs app-btn-ghost">List</button>
+                          <button type="button" data-wa-fmt="spintax" title="Sisip Spintax ({A|B})" class="app-btn app-btn-xs app-btn-ghost font-mono">{a|b}</button>
+                        </div>
+                        <textarea id="bulkMessageBody" rows="5" placeholder="{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, jadwal Anda di {{poli|Poliklinik}}." class="app-textarea app-textarea-with-toolbar text-sm"></textarea>
+                      </div>
+                      <p id="bulkBodyWarnings" class="hidden text-xs text-[var(--amber-text)] font-medium"></p>
+                      <div id="bulkVariationsResult" class="hidden app-card p-3 text-xs space-y-1.5"></div>
+                    </div>
+
+                    <div id="bulkLocationBox" class="hidden space-y-2.5 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <button type="button" id="btnBulkOpenMap" class="app-btn app-btn-sm app-btn-primary">
+                            <i data-lucide="map" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                            <span>Pilih Langsung di Peta</span>
+                          </button>
+                          <button type="button" id="btnBulkUseGps" class="app-btn app-btn-sm app-btn-secondary">
+                            <i data-lucide="locate-fixed" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                            <span>GPS Perangkat</span>
+                          </button>
+                          <button type="button" id="btnBulkSaveLocPreset" class="app-btn app-btn-sm app-btn-secondary">
+                            <i data-lucide="bookmark-plus" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                            <span>Simpan Preset</span>
+                          </button>
+                        </div>
+                        <a id="linkBulkOpenMaps" target="_blank" rel="noopener noreferrer" class="app-btn app-btn-xs app-btn-secondary pointer-events-none opacity-50">
+                          <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                          <span>Cek Eksternal</span>
+                        </a>
+                      </div>
+                      <div id="bulkLocPresetsTray" class="flex flex-wrap gap-1.5"></div>
+                      <details class="text-xs">
+                        <summary class="cursor-pointer app-text-muted hover:app-text-primary select-none">Atau tempel link Maps / koordinat mentah</summary>
+                        <div class="flex flex-col sm:flex-row gap-2 pt-2">
+                          <input id="bulkLocPasteInput" type="text" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
+                          <button type="button" id="btnBulkParseLocPaste" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ambil Koordinat</button>
+                        </div>
+                      </details>
+                      <p id="bulkGpsStatus" class="hidden text-xs font-medium"></p>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label for="bulkLocLat" class="app-label">Latitude</label>
+                          <input id="bulkLocLat" type="number" step="any" placeholder="-0.6258" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="bulkLocLng" class="app-label">Longitude</label>
+                          <input id="bulkLocLng" type="number" step="any" placeholder="100.1204" class="app-input font-mono text-xs" />
+                        </div>
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label for="bulkLocName" class="app-label">Nama Lokasi (opsional)</label>
+                          <input id="bulkLocName" type="text" placeholder="RSUD Pariaman - Gedung IGD" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="bulkLocAddress" class="app-label">Alamat / Keterangan (opsional)</label>
+                          <input id="bulkLocAddress" type="text" placeholder="Jl. Prof. M. Yamin SH No. 5" class="app-input text-xs" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div id="bulkPollBox" class="hidden space-y-2.5 text-xs">
+                      <div id="bulkPollPresetsTray" class="flex flex-wrap gap-1.5"></div>
+                      <div>
+                        <div class="flex items-center justify-between gap-2">
+                          <label for="bulkPollTitle" class="app-label">Pertanyaan Poll</label>
+                          <span id="bulkPollTitleCount" class="font-mono text-[11px] app-text-muted">0/255</span>
+                        </div>
+                        <input id="bulkPollTitle" type="text" maxlength="255" placeholder="Pilih jadwal pelayanan yang diharapkan:" class="app-input text-xs" />
+                      </div>
+                      <div>
+                        <label for="bulkPollOptions" class="app-label">Opsi Jawaban Polling (min. 2, maks. 12 opsi)</label>
+                        <div id="bulkPollBuilder"></div>
+                        <textarea id="bulkPollOptions" rows="3" placeholder="Pagi (08:00 WIB)&#10;Siang (13:00 WIB)" class="app-textarea text-xs"></textarea>
+                      </div>
+                      <label class="min-h-[36px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
+                        <input id="bulkPollMultiCheck" type="checkbox" class="app-checkbox" />
+                        <span>Izinkan pemilih mencentang lebih dari satu opsi</span>
+                      </label>
+                    </div>
+
+                    <div id="bulkContactBox" class="hidden space-y-2.5 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="app-label mb-0">Data Kartu Kontak (vCard)</span>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <button type="button" id="btnPickBulkVcardContact" class="app-btn app-btn-xs app-btn-secondary">
+                            <i data-lucide="book-user" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                            <span>Buku Kontak</span>
+                          </button>
+                          <button type="button" id="btnSaveBulkVcardPreset" class="app-btn app-btn-xs app-btn-secondary">
+                            <i data-lucide="bookmark-plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                            <span>Simpan Preset</span>
+                          </button>
+                        </div>
+                      </div>
+                      <div id="bulkContactPresetsTray" class="flex flex-wrap gap-1.5"></div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label for="bulkVcardName" class="app-label">Nama Tampilan Kontak</label>
+                          <input id="bulkVcardName" type="text" placeholder="CS RSUD Pariaman" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="bulkVcardPhone" class="app-label">Nomor WhatsApp Kontak</label>
+                          <input id="bulkVcardPhone" type="text" inputmode="numeric" placeholder="6281234567890" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="bulkVcardOrg" class="app-label">Instansi / Unit (opsional)</label>
+                          <input id="bulkVcardOrg" type="text" placeholder="RSUD Pariaman" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="bulkVcardEmail" class="app-label">Email Kontak (opsional)</label>
+                          <input id="bulkVcardEmail" type="email" placeholder="info@rsud.local" class="app-input font-mono text-xs" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div id="bulkEventBox" class="hidden space-y-2.5 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="app-label mb-0">Detail Acara Terjadwal</span>
+                        <div id="bulkEventQuickBar" class="flex flex-wrap items-center gap-1.5">
+                          <button type="button" data-event-start-preset="today_1h" class="app-btn app-btn-xs app-btn-secondary">Mulai +1 Jam</button>
+                          <button type="button" data-event-start-preset="tomorrow_9" class="app-btn app-btn-xs app-btn-secondary">Besok 09:00</button>
+                          <button type="button" data-event-duration-min="60" class="app-btn app-btn-xs app-btn-secondary">Durasi +1j</button>
+                        </div>
+                      </div>
+                      <div>
+                        <label for="bulkEventName" class="app-label">Nama Acara WhatsApp</label>
+                        <input id="bulkEventName" type="text" placeholder="Sosialisasi Layanan Poli" class="app-input text-xs" />
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label for="bulkEventStart" class="app-label">Waktu Mulai (WIB)</label>
+                          <input id="bulkEventStart" type="datetime-local" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="bulkEventEnd" class="app-label">Waktu Selesai (opsional)</label>
+                          <input id="bulkEventEnd" type="datetime-local" class="app-input font-mono text-xs" />
+                        </div>
+                      </div>
+                      <p id="bulkEventDurationNote" class="hidden text-xs font-medium"></p>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <div class="flex items-center justify-between gap-2">
+                            <label for="bulkEventLocation" class="app-label">Lokasi / Ruang</label>
+                            <button type="button" id="btnBulkEventMap" class="text-[11px] font-semibold text-[var(--brand-surface-text)] underline mb-1">Pilih dari Peta</button>
+                          </div>
+                          <input id="bulkEventLocation" type="text" placeholder="Aula Lt. 2" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="bulkEventCallType" class="app-label">Tautan Panggilan WA</label>
+                          <select id="bulkEventCallType" class="app-input text-xs">
+                            <option value="none">Tanpa Panggilan</option>
+                            <option value="video">Video Call WA</option>
+                            <option value="voice">Voice Call WA</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label for="bulkEventDesc" class="app-label">Deskripsi Acara (opsional)</label>
+                        <input id="bulkEventDesc" type="text" placeholder="Agenda dan catatan singkat" class="app-input text-xs" />
+                      </div>
+                    </div>
                   </div>
-                  <div id="bulkLocationBox" class="hidden app-subcard p-3 space-y-2.5 text-xs">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label for="bulkLocLat" class="app-label">Latitude</label>
-                        <input id="bulkLocLat" type="number" step="any" placeholder="-0.6258" class="app-input font-mono text-xs" />
-                      </div>
-                      <div>
-                        <label for="bulkLocLng" class="app-label">Longitude</label>
-                        <input id="bulkLocLng" type="number" step="any" placeholder="100.1204" class="app-input font-mono text-xs" />
-                      </div>
-                    </div>
-                    <div>
-                      <label for="bulkLocName" class="app-label">Nama / Alamat Lokasi (opsional)</label>
-                      <input id="bulkLocName" type="text" placeholder="RSUD Pariaman - Gedung IGD" class="app-input text-xs" />
-                    </div>
+
+                  <div id="bulkPreviewBox" class="app-subcard p-3 text-xs app-text-secondary">
+                    0 penerima valid terdeteksi.
                   </div>
-                  <div id="bulkPollBox" class="hidden app-subcard p-3 space-y-2.5 text-xs">
-                    <div>
-                      <label for="bulkPollTitle" class="app-label">Pertanyaan Poll</label>
-                      <input id="bulkPollTitle" type="text" placeholder="Pilih jadwal pelayanan yang diharapkan:" class="app-input text-xs" />
-                    </div>
-                    <div>
-                      <label for="bulkPollOptions" class="app-label">Opsi Jawaban (1 per baris, min. 2 opsi)</label>
-                      <textarea id="bulkPollOptions" rows="3" placeholder="Pagi (08:00 WIB)&#10;Siang (13:00 WIB)" class="app-textarea text-xs"></textarea>
-                    </div>
-                    <label class="min-h-[36px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
-                      <input id="bulkPollMultiCheck" type="checkbox" class="app-checkbox" />
-                      <span>Izinkan pemilih mencentang lebih dari satu opsi</span>
-                    </label>
-                  </div>
-                  <div id="bulkEventBox" class="hidden app-subcard p-3 space-y-2.5 text-xs">
-                    <div>
-                      <label for="bulkEventName" class="app-label">Nama Acara WhatsApp</label>
-                      <input id="bulkEventName" type="text" placeholder="Sosialisasi Layanan Poli" class="app-input text-xs" />
-                    </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label for="bulkEventStart" class="app-label">Waktu Mulai (WIB)</label>
-                        <input id="bulkEventStart" type="datetime-local" class="app-input font-mono text-xs" />
-                      </div>
-                      <div>
-                        <label for="bulkEventEnd" class="app-label">Waktu Selesai (opsional)</label>
-                        <input id="bulkEventEnd" type="datetime-local" class="app-input font-mono text-xs" />
-                      </div>
-                    </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label for="bulkEventLocation" class="app-label">Lokasi / Ruang</label>
-                        <input id="bulkEventLocation" type="text" placeholder="Aula Lt. 2" class="app-input text-xs" />
-                      </div>
-                      <div>
-                        <label for="bulkEventCallType" class="app-label">Tautan Panggilan WA</label>
-                        <select id="bulkEventCallType" class="app-input text-xs">
-                          <option value="none">Tanpa Panggilan</option>
-                          <option value="video">Video Call WA</option>
-                          <option value="voice">Voice Call WA</option>
-                        </select>
-                      </div>
-                    </div>
-                    <div>
-                      <label for="bulkEventDesc" class="app-label">Deskripsi Acara (opsional)</label>
-                      <input id="bulkEventDesc" type="text" placeholder="Agenda dan catatan singkat" class="app-input text-xs" />
-                    </div>
-                  </div>
+
                   <details id="bulkAdvancedDetails" class="app-subcard px-3.5 py-2.5 text-xs group">
                     <summary class="font-semibold app-text-primary cursor-pointer select-none min-h-[44px] flex items-center justify-between gap-2">
                       <span>Opsi Lanjutan Antrean Broadcast</span>
@@ -2283,32 +2580,6 @@
                         <label class="min-h-[44px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
                           <input id="bulkRespectQuietHoursCheck" type="checkbox" checked class="app-checkbox" />
                           <span>Hormati Jam Kirim Aman (Quiet Hours)</span>
-                        </label>
-                      </div>
-                      <div id="bulkMediaFlagsWrap" class="flex flex-wrap gap-3 pt-1 border-t border-[var(--border-subtle)]">
-                        <label class="min-h-[36px] inline-flex items-center gap-1.5 text-xs app-text-secondary cursor-pointer">
-                          <input id="bulkMediaAsDocCheck" type="checkbox" class="app-checkbox" />
-                          <span>Media sebagai Dokumen</span>
-                        </label>
-                        <label class="min-h-[36px] inline-flex items-center gap-1.5 text-xs app-text-secondary cursor-pointer">
-                          <input id="bulkMediaAsStickerCheck" type="checkbox" class="app-checkbox" />
-                          <span>Media sebagai Stiker</span>
-                        </label>
-                        <label class="min-h-[36px] inline-flex items-center gap-1.5 text-xs app-text-secondary cursor-pointer">
-                          <input id="bulkAudioAsVoiceCheck" type="checkbox" class="app-checkbox" />
-                          <span>Audio sebagai Voice Note</span>
-                        </label>
-                        <label class="min-h-[36px] inline-flex items-center gap-1.5 text-xs app-text-secondary cursor-pointer">
-                          <input id="bulkMediaAsHdCheck" type="checkbox" class="app-checkbox" />
-                          <span>Gambar HD</span>
-                        </label>
-                        <label class="min-h-[36px] inline-flex items-center gap-1.5 text-xs app-text-secondary cursor-pointer">
-                          <input id="bulkViewOnceCheck" type="checkbox" class="app-checkbox" />
-                          <span>ViewOnce</span>
-                        </label>
-                        <label class="min-h-[36px] inline-flex items-center gap-1.5 text-xs app-text-secondary cursor-pointer">
-                          <input id="bulkVideoAsGifCheck" type="checkbox" class="app-checkbox" />
-                          <span>Video sebagai GIF</span>
                         </label>
                       </div>
                       <div class="max-w-xs">
@@ -2429,47 +2700,247 @@
                   <div id="campContactsPickerBox" class="space-y-2"></div>
                 </div>
 
-                <div class="space-y-2">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <label for="campMessageBody" class="app-label mb-0">Isi Pesan Campaign (Spintax <code class="font-mono">{a|b}</code> &amp; <code class="font-mono">{{sapaan_waktu}}</code>)</label>
-                    <button type="button" id="btnPreviewCampVars" class="app-btn app-btn-sm app-btn-secondary">Uji 3 Variasi</button>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-1.5" data-token-strip-wrap="campaign">
-                    <div id="campTokensChipBar" class="flex flex-wrap items-center gap-1.5"></div>
-                    <button type="button" data-open-tokens-crud="true" class="app-btn app-btn-xs app-btn-ghost text-[var(--brand-surface-text)]" title="Kelola daftar kata kunci & token cepat">
-                      <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                      <span>Kelola</span>
-                    </button>
-                  </div>
-                  <textarea id="campMessageBody" rows="3" required placeholder="{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, kami informasikan jadwal layanan {{keterangan|RSUD}}." class="app-textarea text-sm"></textarea>
-                  <div id="campVariationsPreview" class="hidden app-card p-3 text-xs space-y-1.5"></div>
-                </div>
-
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-                  <div>
-                    <label for="campMediaMode" class="app-label">Lampiran Media Opsional</label>
-                    <select id="campMediaMode" class="app-input text-xs">
-                      <option value="none">Tanpa Lampiran</option>
+                <div class="app-subcard p-3.5 space-y-3">
+                  <div class="space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <label for="campMediaMode" class="app-label mb-0">Jenis Konten Campaign</label>
+                      <span id="campRichNonTextHint" class="hidden text-[11px] app-text-muted">Objek native WA disimpan pada jadwal campaign</span>
+                    </div>
+                    <div id="campContentPillTray" class="flex flex-wrap gap-1.5"></div>
+                    <select id="campMediaMode" data-no-live-search="true" aria-label="Jenis Konten dan Lampiran Campaign" class="sr-only">
+                      <option value="none">Teks Saja (Tanpa Lampiran)</option>
                       <option value="url">URL Media (http/https)</option>
                       <option value="file">Upload File Lokal (Maks 12MB)</option>
+                      <option value="location">Lokasi Peta (GPS)</option>
+                      <option value="poll">Polling Interaktif</option>
+                      <option value="contact">Kartu Kontak (vCard)</option>
+                      <option value="event">Acara Terjadwal (Event WA)</option>
                     </select>
+                    <div id="campDriverCapabilityWarn" class="hidden app-alert-warn rounded-xl px-3 py-2 text-xs">
+                      Akun pengirim menggunakan Meta Cloud API: Polling dan Acara WhatsApp hanya didukung oleh WhatsApp Web (wwebjs).
+                    </div>
                   </div>
-                  <div id="campMediaUrlWrap" class="hidden">
-                    <label for="campMediaUrl" class="app-label">URL Media (1 URL per baris)</label>
+
+                  <div id="campMediaUrlWrap" class="hidden space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <label for="campMediaUrl" class="app-label mb-0">URL Media (1 URL per baris)</label>
+                      <button type="button" id="btnCampProbeMediaUrl" class="app-btn app-btn-xs app-btn-secondary">
+                        <i data-lucide="search-check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span>Tes Tautan</span>
+                      </button>
+                    </div>
                     <textarea id="campMediaUrl" rows="2" placeholder="https://contoh.local/brosur.pdf" class="app-textarea font-mono text-xs"></textarea>
+                    <div id="campUrlCardsPreview" class="hidden space-y-1.5"></div>
                   </div>
-                  <div id="campMediaFileWrap" class="hidden">
-                    <label for="campMediaFile" class="app-label">Pilih File Lokal (bisa multi-file, maks. 10 file)</label>
-                    <input id="campMediaFile" type="file" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv" class="app-input py-2 text-xs" />
+                  <div id="campMediaFileWrap" class="hidden space-y-2">
+                    <label for="campMediaFile" class="app-label">Pilih, Seret, atau Tempel File Lokal (Ctrl+V Gambar)</label>
+                    <div id="campFileDropzone" class="app-dropzone space-y-2">
+                      <input id="campMediaFile" type="file" multiple accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.csv" class="app-input py-2 text-xs" />
+                      <label class="inline-flex items-center gap-1.5 app-text-secondary cursor-pointer min-h-[36px] text-xs">
+                        <input id="campAutoCompressCheck" type="checkbox" checked class="app-checkbox" />
+                        <span>Kompres gambar &gt; 1.5 MB sebelum simpan</span>
+                      </label>
+                    </div>
                     <div id="campMediaPreview" class="hidden"></div>
                   </div>
+                  <div id="campMediaFlagsWrap" class="hidden flex flex-wrap gap-3 text-xs pt-1 border-t border-[var(--border-subtle)]">
+                    <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                      <input id="campMediaAsDocCheck" type="checkbox" class="app-checkbox" />
+                      <span>Sebagai Dokumen</span>
+                    </label>
+                    <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                      <input id="campMediaAsStickerCheck" type="checkbox" class="app-checkbox" />
+                      <span>Sebagai Stiker</span>
+                    </label>
+                    <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                      <input id="campAudioAsVoiceCheck" type="checkbox" class="app-checkbox" />
+                      <span>Voice Note</span>
+                    </label>
+                    <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                      <input id="campMediaAsHdCheck" type="checkbox" class="app-checkbox" />
+                      <span>HD</span>
+                    </label>
+                    <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                      <input id="campViewOnceCheck" type="checkbox" class="app-checkbox" />
+                      <span>ViewOnce</span>
+                    </label>
+                    <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                      <input id="campVideoAsGifCheck" type="checkbox" class="app-checkbox" />
+                      <span>GIF</span>
+                    </label>
+                  </div>
+
+                  <div id="campMessageComposerWrap" class="space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <label id="campMessageLabel" for="campMessageBody" class="app-label mb-0">Isi Pesan Campaign (Spintax <code class="font-mono">{a|b}</code> &amp; <code class="font-mono">{{sapaan_waktu}}</code>)</label>
+                      <button type="button" id="btnPreviewCampVars" class="app-btn app-btn-sm app-btn-secondary">Uji 3 Variasi</button>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5" data-token-strip-wrap="campaign">
+                      <div id="campTokensChipBar" class="flex flex-wrap items-center gap-1.5"></div>
+                      <button type="button" data-open-tokens-crud="true" class="app-btn app-btn-xs app-btn-ghost text-[var(--brand-surface-text)]" title="Kelola daftar kata kunci &amp; token cepat">
+                        <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span>Kelola</span>
+                      </button>
+                    </div>
+                    <div>
+                      <div id="campFormatToolbar" class="app-format-toolbar" role="toolbar" aria-label="Format teks WhatsApp campaign">
+                        <button type="button" data-wa-fmt="bold" title="Tebal (*teks*)" class="app-btn app-btn-xs app-btn-ghost font-bold">B</button>
+                        <button type="button" data-wa-fmt="italic" title="Miring (_teks_)" class="app-btn app-btn-xs app-btn-ghost italic">I</button>
+                        <button type="button" data-wa-fmt="strike" title="Coret (~teks~)" class="app-btn app-btn-xs app-btn-ghost line-through">S</button>
+                        <button type="button" data-wa-fmt="mono" title="Kode (`teks`)" class="app-btn app-btn-xs app-btn-ghost font-mono">&lt;/&gt;</button>
+                        <button type="button" data-wa-fmt="list" title="Daftar (- item)" class="app-btn app-btn-xs app-btn-ghost">List</button>
+                        <button type="button" data-wa-fmt="spintax" title="Sisip Spintax ({A|B})" class="app-btn app-btn-xs app-btn-ghost font-mono">{a|b}</button>
+                      </div>
+                      <textarea id="campMessageBody" rows="3" placeholder="{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, kami informasikan jadwal layanan {{keterangan|RSUD}}." class="app-textarea app-textarea-with-toolbar text-sm"></textarea>
+                    </div>
+                    <div id="campVariationsPreview" class="hidden app-card p-3 text-xs space-y-1.5"></div>
+                  </div>
+
+                  <div id="campLocationBox" class="hidden space-y-2.5 text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" id="btnCampOpenMap" class="app-btn app-btn-sm app-btn-primary">
+                          <i data-lucide="map" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                          <span>Pilih Langsung di Peta</span>
+                        </button>
+                        <button type="button" id="btnCampUseGps" class="app-btn app-btn-sm app-btn-secondary">
+                          <i data-lucide="locate-fixed" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                          <span>GPS Perangkat</span>
+                        </button>
+                        <button type="button" id="btnCampSaveLocPreset" class="app-btn app-btn-sm app-btn-secondary">
+                          <i data-lucide="bookmark-plus" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                          <span>Simpan Preset</span>
+                        </button>
+                      </div>
+                      <a id="linkCampOpenMaps" target="_blank" rel="noopener noreferrer" class="app-btn app-btn-xs app-btn-secondary pointer-events-none opacity-50">
+                        <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span>Cek Eksternal</span>
+                      </a>
+                    </div>
+                    <div id="campLocPresetsTray" class="flex flex-wrap gap-1.5"></div>
+                    <details class="text-xs">
+                      <summary class="cursor-pointer app-text-muted hover:app-text-primary select-none">Atau tempel link Maps / koordinat mentah</summary>
+                      <div class="flex flex-col sm:flex-row gap-2 pt-2">
+                        <input id="campLocPasteInput" type="text" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
+                        <button type="button" id="btnCampParseLocPaste" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ambil Koordinat</button>
+                      </div>
+                    </details>
+                    <p id="campGpsStatus" class="hidden text-xs font-medium"></p>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label for="campLocLat" class="app-label">Latitude</label>
+                        <input id="campLocLat" type="number" step="any" placeholder="-0.6258" class="app-input font-mono text-xs" />
+                      </div>
+                      <div>
+                        <label for="campLocLng" class="app-label">Longitude</label>
+                        <input id="campLocLng" type="number" step="any" placeholder="100.1204" class="app-input font-mono text-xs" />
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label for="campLocName" class="app-label">Nama Lokasi (opsional)</label>
+                        <input id="campLocName" type="text" placeholder="RSUD Pariaman" class="app-input text-xs" />
+                      </div>
+                      <div>
+                        <label for="campLocAddress" class="app-label">Alamat Lokasi (opsional)</label>
+                        <input id="campLocAddress" type="text" placeholder="Jl. Prof. M. Yamin SH No. 5" class="app-input text-xs" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div id="campPollBox" class="hidden space-y-2.5 text-xs">
+                    <div>
+                      <label for="campPollTitle" class="app-label">Pertanyaan Poll</label>
+                      <input id="campPollTitle" type="text" placeholder="Pilih jadwal pelayanan:" class="app-input text-xs" />
+                    </div>
+                    <div>
+                      <label for="campPollOptions" class="app-label">Opsi Jawaban Polling (min. 2, maks. 12 opsi)</label>
+                      <div id="campPollBuilder"></div>
+                      <textarea id="campPollOptions" rows="3" placeholder="Pagi&#10;Siang" class="app-textarea text-xs"></textarea>
+                    </div>
+                    <label class="min-h-[36px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
+                      <input id="campPollMultiCheck" type="checkbox" class="app-checkbox" />
+                      <span>Izinkan pemilih mencentang lebih dari satu opsi</span>
+                    </label>
+                  </div>
+
+                  <div id="campContactBox" class="hidden space-y-2.5 text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="app-label mb-0">Data Kartu Kontak (vCard)</span>
+                      <button type="button" id="btnPickCampVcardContact" class="app-btn app-btn-xs app-btn-secondary">
+                        <i data-lucide="book-user" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span>Ambil dari Buku Kontak Akun</span>
+                      </button>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label for="campVcardName" class="app-label">Nama Tampilan Kontak</label>
+                        <input id="campVcardName" type="text" placeholder="CS RSUD Pariaman" class="app-input text-xs" />
+                      </div>
+                      <div>
+                        <label for="campVcardPhone" class="app-label">Nomor WhatsApp Kontak</label>
+                        <input id="campVcardPhone" type="text" inputmode="numeric" placeholder="6281234567890" class="app-input font-mono text-xs" />
+                      </div>
+                      <div>
+                        <label for="campVcardOrg" class="app-label">Instansi / Unit (opsional)</label>
+                        <input id="campVcardOrg" type="text" placeholder="RSUD Pariaman" class="app-input text-xs" />
+                      </div>
+                      <div>
+                        <label for="campVcardEmail" class="app-label">Email Kontak (opsional)</label>
+                        <input id="campVcardEmail" type="email" placeholder="info@rsud.local" class="app-input font-mono text-xs" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div id="campEventBox" class="hidden space-y-2.5 text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="app-label mb-0">Detail Acara Terjadwal</span>
+                      <div id="campEventQuickBar" class="flex flex-wrap items-center gap-1.5">
+                        <button type="button" data-event-start-preset="today_1h" class="app-btn app-btn-xs app-btn-secondary">Mulai +1 Jam</button>
+                        <button type="button" data-event-start-preset="tomorrow_9" class="app-btn app-btn-xs app-btn-secondary">Besok 09:00</button>
+                        <button type="button" data-event-duration-min="60" class="app-btn app-btn-xs app-btn-secondary">Durasi +1j</button>
+                      </div>
+                    </div>
+                    <div>
+                      <label for="campEventName" class="app-label">Nama Acara WhatsApp</label>
+                      <input id="campEventName" type="text" placeholder="Sosialisasi Layanan" class="app-input text-xs" />
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label for="campEventStart" class="app-label">Waktu Mulai (WIB)</label>
+                        <input id="campEventStart" type="datetime-local" class="app-input font-mono text-xs" />
+                      </div>
+                      <div>
+                        <label for="campEventEnd" class="app-label">Waktu Selesai (opsional)</label>
+                        <input id="campEventEnd" type="datetime-local" class="app-input font-mono text-xs" />
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label for="campEventLocation" class="app-label">Lokasi / Ruang</label>
+                        <input id="campEventLocation" type="text" placeholder="Aula Lt. 2" class="app-input text-xs" />
+                      </div>
+                      <div>
+                        <label for="campEventCallType" class="app-label">Tautan Panggilan WA</label>
+                        <select id="campEventCallType" class="app-input text-xs">
+                          <option value="none">Tanpa Panggilan</option>
+                          <option value="video">Video Call WA</option>
+                          <option value="voice">Voice Call WA</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label for="campEventDesc" class="app-label">Deskripsi Acara (opsional)</label>
+                      <input id="campEventDesc" type="text" placeholder="Agenda singkat" class="app-input text-xs" />
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-3">
                   <label class="min-h-[44px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer">
                     <input id="campQuietHoursCheck" type="checkbox" checked class="app-checkbox" />
                     <span>Patuhi Jam Kirim Aman (Quiet Hours)</span>
                   </label>
-                </div>
-
-                <div class="flex justify-end">
                   <button type="submit" id="btnCreateCampaignSubmit" class="app-btn app-btn-primary text-sm">
                     Jadwalkan Campaign Massal
                   </button>
@@ -2550,38 +3021,230 @@
                       </select>
                     </div>
                   </div>
-                  <div>
-                    <label for="schedMessageBody" class="app-label">Isi Pesan / Caption</label>
-                    <textarea id="schedMessageBody" rows="2" placeholder="Tulis isi pesan terjadwal..." class="app-textarea text-xs"></textarea>
-                  </div>
-                  <div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
-                    <div>
-                      <label for="schedMediaMode" class="app-label">Lampiran Opsional</label>
-                      <select id="schedMediaMode" class="app-input text-xs">
+                  <div class="app-subcard p-3.5 space-y-3">
+                    <div class="space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <label for="schedMediaMode" class="app-label mb-0">Jenis Konten Jadwal</label>
+                        <span id="schedRichNonTextHint" class="hidden text-[11px] app-text-muted">Objek native WA dikirim saat waktu jatuh tempo</span>
+                      </div>
+                      <div id="schedContentPillTray" class="flex flex-wrap gap-1.5"></div>
+                      <select id="schedMediaMode" data-no-live-search="true" aria-label="Jenis Konten dan Lampiran Jadwal Tunggal" class="sr-only">
                         <option value="none">Tanpa Lampiran</option>
                         <option value="url">URL Media (http/https)</option>
                         <option value="file">Upload File Lokal</option>
+                        <option value="location">Lokasi Peta (GPS)</option>
+                        <option value="poll">Polling Interaktif</option>
+                        <option value="contact">Kartu Kontak (vCard)</option>
+                        <option value="event">Acara Terjadwal (Event WA)</option>
                       </select>
+                      <div id="schedDriverCapabilityWarn" class="hidden app-alert-warn rounded-xl px-3 py-2 text-xs">
+                        Akun yang dipilih menggunakan Meta Cloud API: tipe Polling dan Acara hanya tersedia di WhatsApp Web (wwebjs).
+                      </div>
                     </div>
-                    <div id="schedMediaUrlWrap" class="hidden md:col-span-2">
-                      <label for="schedMediaUrl" class="app-label">URL Media (1 URL per baris)</label>
+
+                    <div id="schedMediaUrlWrap" class="hidden space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <label for="schedMediaUrl" class="app-label mb-0">URL Media (1 URL per baris)</label>
+                        <button type="button" id="btnSchedProbeMediaUrl" class="app-btn app-btn-xs app-btn-secondary">
+                          <i data-lucide="search-check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                          <span>Tes Tautan</span>
+                        </button>
+                      </div>
                       <textarea id="schedMediaUrl" rows="2" placeholder="https://contoh.local/lampiran.pdf" class="app-textarea font-mono text-xs"></textarea>
+                      <div id="schedUrlCardsPreview" class="hidden space-y-1.5"></div>
                     </div>
-                    <div id="schedMediaFileWrap" class="hidden md:col-span-2">
-                      <label for="schedMediaFile" class="app-label">Pilih File Lokal (maks. 12MB)</label>
-                      <input id="schedMediaFile" type="file" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv" class="app-input py-2 text-xs" />
+                    <div id="schedMediaFileWrap" class="hidden space-y-2">
+                      <label for="schedMediaFile" class="app-label">Pilih, Seret, atau Tempel File Lokal (maks. 12MB)</label>
+                      <div id="schedFileDropzone" class="app-dropzone space-y-2">
+                        <input id="schedMediaFile" type="file" multiple accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.csv" class="app-input py-2 text-xs" />
+                        <label class="inline-flex items-center gap-1.5 app-text-secondary cursor-pointer min-h-[36px] text-xs">
+                          <input id="schedAutoCompressCheck" type="checkbox" checked class="app-checkbox" />
+                          <span>Kompres gambar &gt; 1.5 MB</span>
+                        </label>
+                      </div>
                       <div id="schedMediaPreview" class="hidden"></div>
                     </div>
-                    <div class="md:col-span-3 space-y-1">
+                    <div id="schedMediaFlagsWrap" class="hidden flex flex-wrap gap-3 text-xs pt-1 border-t border-[var(--border-subtle)]">
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="schedMediaAsDocCheck" type="checkbox" class="app-checkbox" />
+                        <span>Sebagai Dokumen</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="schedMediaAsStickerCheck" type="checkbox" class="app-checkbox" />
+                        <span>Sebagai Stiker</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="schedAudioAsVoiceCheck" type="checkbox" class="app-checkbox" />
+                        <span>Voice Note</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="schedMediaAsHdCheck" type="checkbox" class="app-checkbox" />
+                        <span>HD</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="schedViewOnceCheck" type="checkbox" class="app-checkbox" />
+                        <span>ViewOnce</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 app-text-secondary cursor-pointer">
+                        <input id="schedVideoAsGifCheck" type="checkbox" class="app-checkbox" />
+                        <span>GIF</span>
+                      </label>
+                    </div>
+
+                    <div id="schedMessageComposerWrap">
+                      <label id="schedMessageLabel" for="schedMessageBody" class="app-label">Isi Pesan / Caption</label>
+                      <textarea id="schedMessageBody" rows="2" placeholder="Tulis isi pesan terjadwal..." class="app-textarea text-xs"></textarea>
+                    </div>
+
+                    <div id="schedLocationBox" class="hidden space-y-2.5 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <button type="button" id="btnSchedOpenMap" class="app-btn app-btn-sm app-btn-primary">
+                            <i data-lucide="map" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                            <span>Pilih Langsung di Peta</span>
+                          </button>
+                          <button type="button" id="btnSchedUseGps" class="app-btn app-btn-sm app-btn-secondary">
+                            <i data-lucide="locate-fixed" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                            <span>GPS Perangkat</span>
+                          </button>
+                          <button type="button" id="btnSchedSaveLocPreset" class="app-btn app-btn-sm app-btn-secondary">
+                            <i data-lucide="bookmark-plus" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                            <span>Simpan Preset</span>
+                          </button>
+                        </div>
+                        <a id="linkSchedOpenMaps" target="_blank" rel="noopener noreferrer" class="app-btn app-btn-xs app-btn-secondary pointer-events-none opacity-50">
+                          <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                          <span>Cek Eksternal</span>
+                        </a>
+                      </div>
+                      <div id="schedLocPresetsTray" class="flex flex-wrap gap-1.5"></div>
+                      <details class="text-xs">
+                        <summary class="cursor-pointer app-text-muted hover:app-text-primary select-none">Atau tempel link Maps / koordinat mentah</summary>
+                        <div class="flex flex-col sm:flex-row gap-2 pt-2">
+                          <input id="schedLocPasteInput" type="text" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
+                          <button type="button" id="btnSchedParseLocPaste" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ambil Koordinat</button>
+                        </div>
+                      </details>
+                      <p id="schedGpsStatus" class="hidden text-xs font-medium"></p>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label for="schedLocLat" class="app-label">Latitude</label>
+                          <input id="schedLocLat" type="number" step="any" placeholder="-0.6258" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="schedLocLng" class="app-label">Longitude</label>
+                          <input id="schedLocLng" type="number" step="any" placeholder="100.1204" class="app-input font-mono text-xs" />
+                        </div>
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label for="schedLocName" class="app-label">Nama Lokasi (opsional)</label>
+                          <input id="schedLocName" type="text" placeholder="RSUD Pariaman" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="schedLocAddress" class="app-label">Alamat Lokasi (opsional)</label>
+                          <input id="schedLocAddress" type="text" placeholder="Jl. Prof. M. Yamin SH No. 5" class="app-input text-xs" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div id="schedPollBox" class="hidden space-y-2.5 text-xs">
+                      <div>
+                        <label for="schedPollTitle" class="app-label">Pertanyaan Poll</label>
+                        <input id="schedPollTitle" type="text" placeholder="Pilih konfirmasi jadwal:" class="app-input text-xs" />
+                      </div>
+                      <div>
+                        <label for="schedPollOptions" class="app-label">Opsi Jawaban Polling (min. 2, maks. 12 opsi)</label>
+                        <div id="schedPollBuilder"></div>
+                        <textarea id="schedPollOptions" rows="3" placeholder="Hadir&#10;Jadwalkan Ulang" class="app-textarea text-xs"></textarea>
+                      </div>
+                      <label class="min-h-[36px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
+                        <input id="schedPollMultiCheck" type="checkbox" class="app-checkbox" />
+                        <span>Izinkan pemilih mencentang lebih dari satu opsi</span>
+                      </label>
+                    </div>
+
+                    <div id="schedContactBox" class="hidden space-y-2.5 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="app-label mb-0">Data Kartu Kontak (vCard)</span>
+                        <button type="button" id="btnPickSchedVcardContact" class="app-btn app-btn-xs app-btn-secondary">
+                          <i data-lucide="book-user" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                          <span>Ambil dari Buku Kontak Akun</span>
+                        </button>
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label for="schedVcardName" class="app-label">Nama Tampilan Kontak</label>
+                          <input id="schedVcardName" type="text" placeholder="Petugas Jaga RSUD" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="schedVcardPhone" class="app-label">Nomor WhatsApp Kontak</label>
+                          <input id="schedVcardPhone" type="text" inputmode="numeric" placeholder="6281234567890" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="schedVcardOrg" class="app-label">Instansi / Unit (opsional)</label>
+                          <input id="schedVcardOrg" type="text" placeholder="RSUD Pariaman" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="schedVcardEmail" class="app-label">Email Kontak (opsional)</label>
+                          <input id="schedVcardEmail" type="email" placeholder="info@rsud.local" class="app-input font-mono text-xs" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div id="schedEventBox" class="hidden space-y-2.5 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="app-label mb-0">Detail Acara Terjadwal</span>
+                        <div id="schedEventQuickBar" class="flex flex-wrap items-center gap-1.5">
+                          <button type="button" data-event-start-preset="today_1h" class="app-btn app-btn-xs app-btn-secondary">Mulai +1 Jam</button>
+                          <button type="button" data-event-start-preset="tomorrow_9" class="app-btn app-btn-xs app-btn-secondary">Besok 09:00</button>
+                          <button type="button" data-event-duration-min="60" class="app-btn app-btn-xs app-btn-secondary">Durasi +1j</button>
+                        </div>
+                      </div>
+                      <div>
+                        <label for="schedEventName" class="app-label">Nama Acara WhatsApp</label>
+                        <input id="schedEventName" type="text" placeholder="Jadwal Konsultasi" class="app-input text-xs" />
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label for="schedEventStart" class="app-label">Waktu Mulai (WIB)</label>
+                          <input id="schedEventStart" type="datetime-local" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="schedEventEnd" class="app-label">Waktu Selesai (opsional)</label>
+                          <input id="schedEventEnd" type="datetime-local" class="app-input font-mono text-xs" />
+                        </div>
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label for="schedEventLocation" class="app-label">Lokasi / Ruang</label>
+                          <input id="schedEventLocation" type="text" placeholder="Poli Rawat Jalan" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="schedEventCallType" class="app-label">Tautan Panggilan WA</label>
+                          <select id="schedEventCallType" class="app-input text-xs">
+                            <option value="none">Tanpa Panggilan</option>
+                            <option value="video">Video Call WA</option>
+                            <option value="voice">Voice Call WA</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label for="schedEventDesc" class="app-label">Deskripsi Acara (opsional)</label>
+                        <input id="schedEventDesc" type="text" placeholder="Agenda singkat" class="app-input text-xs" />
+                      </div>
+                    </div>
+
+                    <div class="space-y-1">
                       <p id="schedMediaKeepNote" class="hidden text-[11px] font-mono app-text-secondary"></p>
                       <label id="schedClearMediaWrap" class="hidden min-h-[36px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
                         <input id="schedClearMediaCheck" type="checkbox" class="app-checkbox" />
                         <span>Hapus lampiran file tersimpan saat simpan</span>
                       </label>
                     </div>
-                    <div class="md:col-start-3 flex justify-end">
-                      <button type="submit" id="btnSchedSubmit" class="app-btn app-btn-primary text-xs shrink-0">Jadwalkan Pesan</button>
-                    </div>
+                  </div>
+                  <div class="flex justify-end">
+                    <button type="submit" id="btnSchedSubmit" class="app-btn app-btn-primary text-xs shrink-0">Jadwalkan Pesan</button>
                   </div>
                 </form>
 
@@ -2839,6 +3502,32 @@
                   <p id="historyTotalLabel" class="text-xs app-text-muted">Memuat data...</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
+                  <div role="group" aria-label="Mode tampilan riwayat pesan" class="inline-flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
+                    <button
+                      type="button"
+                      id="btnHistoryModeGrouped"
+                      aria-pressed="true"
+                      class="app-btn app-btn-xs app-btn-primary"
+                    >
+                      <i data-lucide="users" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                      <span>Per Nomor</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="btnHistoryModeFlat"
+                      aria-pressed="false"
+                      class="app-btn app-btn-xs app-btn-ghost"
+                    >
+                      <i data-lucide="list" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                      <span>Semua Log</span>
+                    </button>
+                  </div>
+                  <div id="histGroupScopeWrap" class="shrink-0">
+                    <select id="histGroupScopeSelect" aria-label="Cakupan pengelompokan nomor" class="app-input text-xs">
+                      <option value="session_peer">Per Nomor &amp; Akun WA</option>
+                      <option value="peer">Gabung Lintas Akun</option>
+                    </select>
+                  </div>
                   <button type="button" id="btnBulkRetryHistory" class="hidden app-btn app-btn-sm app-btn-primary">
                     Kirim Ulang Terpilih (<span id="selectedHistoryFailedCount">0</span>)
                   </button>
@@ -2852,7 +3541,7 @@
               <form id="historyFilterForm" class="app-subcard p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
                 <div class="sm:col-span-2">
                   <label for="histQueryInput" class="app-label">Kata Kunci</label>
-                  <input id="histQueryInput" type="search" placeholder="Cari nomor / isi pesan..." class="app-input app-input-pill text-xs" />
+                  <input id="histQueryInput" type="search" placeholder="Cari nomor, nama kontak, atau isi pesan..." class="app-input app-input-pill text-xs" />
                 </div>
                 <div>
                   <label for="histSessionSelect" class="app-label">Akun WhatsApp</label>
@@ -2896,9 +3585,41 @@
                 </div>
               </form>
 
-              <div id="historyTableContainer" class="space-y-2"></div>
+              <div id="historyGroupedWorkspace" class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <div id="historyPeerListPane" class="lg:col-span-5 flex flex-col gap-3 min-w-0">
+                  <div id="historyTableContainer" class="space-y-2"></div>
+                  <div id="historyPaginationBar"></div>
+                </div>
 
-              <div id="historyPaginationBar"></div>
+                <div id="historyThreadPane" class="hidden lg:flex lg:col-span-7 flex-col min-w-0 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 p-3 sm:p-4 space-y-3 lg:sticky lg:top-4 lg:h-[calc(100vh-14.5rem)] lg:min-h-[480px] lg:max-h-[760px]">
+                  <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      id="btnHistoryThreadBack"
+                      class="lg:hidden app-btn app-btn-sm app-btn-secondary shrink-0"
+                    >
+                      <i data-lucide="arrow-left" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                      <span>Daftar Nomor</span>
+                    </button>
+                    <div id="historyThreadHeader" class="flex-1 min-w-0 app-subcard px-3.5 py-2.5 text-xs">
+                      Klik salah satu nomor HP di daftar untuk menampilkan riwayat percakapan lengkap.
+                    </div>
+                  </div>
+                  <div class="relative flex-1 min-h-0 flex flex-col">
+                    <div id="historyThreadContainer" class="app-scroll-thin app-inbox-canvas flex-1 overflow-y-auto space-y-2.5 rounded-xl border border-[var(--border-subtle)] p-3.5 sm:p-4 min-h-[300px] max-h-[520px] lg:max-h-none"></div>
+                    <button
+                      type="button"
+                      id="btnHistoryScrollBottom"
+                      aria-label="Gulir ke pesan terbaru"
+                      title="Ke pesan terbaru"
+                      class="hidden absolute bottom-3 right-4 z-10 min-h-[40px] px-3 py-1.5 rounded-full app-btn app-btn-primary shadow-md text-xs"
+                    >
+                      <i data-lucide="arrow-down" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                      <span>Terbaru</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -3029,6 +3750,18 @@
                     <button type="button" id="btnInboxVoiceRecord" disabled aria-label="Rekam pesan suara" class="app-btn app-btn-sm app-btn-secondary shrink-0">
                       <i data-lucide="mic" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
                       <span>Rekam Suara</span>
+                    </button>
+                    <button type="button" id="btnInboxSendLocation" disabled aria-label="Kirim lokasi GPS di kotak masuk" class="app-btn app-btn-sm app-btn-secondary shrink-0">
+                      <i data-lucide="map-pin" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                      <span>Lokasi GPS</span>
+                    </button>
+                    <button type="button" id="btnInboxSendContact" disabled aria-label="Kirim kartu kontak vCard di kotak masuk" class="app-btn app-btn-sm app-btn-secondary shrink-0">
+                      <i data-lucide="contact" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                      <span>Kontak</span>
+                    </button>
+                    <button type="button" id="btnInboxSendPoll" disabled aria-label="Kirim polling di kotak masuk" class="app-btn app-btn-sm app-btn-secondary shrink-0">
+                      <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                      <span>Poll</span>
                     </button>
                     <span id="inboxVoiceStatus" class="hidden app-badge app-badge-danger gap-1.5 text-[11px] font-mono">
                       <span>Merekam</span>
@@ -3679,12 +4412,199 @@
               </div>
 
               <div class="lg:col-span-7 space-y-4 min-w-0">
+                <div class="app-subcard p-4 space-y-3.5 text-xs">
+                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 class="text-sm font-bold app-text-primary">Penguji Kirim API &amp; Generator Snippet</h3>
+                      <p class="text-[11px] app-text-muted">Pilih jenis konten untuk melihat contoh kode REST API serta menguji pengiriman langsung.</p>
+                    </div>
+                  </div>
+
+                  <div id="integContentTypeTray" class="flex flex-wrap gap-1.5" role="group" aria-label="Jenis konten integrasi API">
+                    <button type="button" data-integ-type="text" aria-pressed="true" class="integ-type-tab app-btn app-btn-xs app-btn-primary">Teks</button>
+                    <button type="button" data-integ-type="file" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">Upload File</button>
+                    <button type="button" data-integ-type="url" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">URL / Multi-Media</button>
+                    <button type="button" data-integ-type="location" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">Lokasi GPS</button>
+                    <button type="button" data-integ-type="poll" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">Polling</button>
+                    <button type="button" data-integ-type="contact" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">Kontak vCard</button>
+                    <button type="button" data-integ-type="event" aria-pressed="false" class="integ-type-tab app-btn app-btn-xs app-btn-secondary">Acara</button>
+                  </div>
+
+                  <form id="integApiTesterForm" class="space-y-3 pt-1 border-t border-[var(--border-subtle)]" novalidate>
+                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div class="sm:col-span-7">
+                        <label for="integTestTo" class="app-label">Nomor Tujuan / JID Grup (to)</label>
+                        <input id="integTestTo" type="text" value="6281234567890" placeholder="6281234567890 atau 120363...@g.us" class="app-input font-mono text-xs" />
+                      </div>
+                      <div class="sm:col-span-5">
+                        <label class="inline-flex items-center gap-2 min-h-[44px] px-2 cursor-pointer app-text-secondary">
+                          <input id="integTestForceQueue" type="checkbox" class="app-checkbox" />
+                          <span>Force Queue</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div data-integ-panel="text" class="space-y-2">
+                      <label for="integTestMessage" class="app-label">Isi Pesan Teks (message)</label>
+                      <textarea id="integTestMessage" rows="3" class="app-textarea text-xs" placeholder="Notifikasi dari sistem eksternal...">Notifikasi antrean dari sistem eksternal</textarea>
+                    </div>
+
+                    <div data-integ-panel="file" class="hidden space-y-2.5">
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label for="integFileModeSelect" class="app-label">Format Request Upload File</label>
+                          <select id="integFileModeSelect" class="app-input text-xs">
+                            <option value="multipart">Multipart Form-Data (Upload Biner Langsung)</option>
+                            <option value="base64">JSON Base64 (mediaBase64 + mimetype)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label for="integTestFileInput" class="app-label">Pilih Berkas Uji (Multi-File)</label>
+                          <input id="integTestFileInput" type="file" multiple class="app-input text-xs py-1.5" />
+                        </div>
+                      </div>
+                      <div id="integTestFilesBar" class="hidden flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+                        <div id="integTestFilesList" class="flex flex-wrap gap-1.5 text-[11px] font-mono"></div>
+                        <button type="button" id="btnClearIntegFiles" class="app-btn app-btn-xs app-btn-secondary shrink-0">Hapus File</button>
+                      </div>
+                      <div>
+                        <label for="integTestFileCaption" class="app-label">Caption File (opsional)</label>
+                        <input id="integTestFileCaption" type="text" placeholder="Lampiran dokumen dari API eksternal" class="app-input text-xs" />
+                      </div>
+                      <div class="flex flex-wrap gap-x-4 gap-y-1.5">
+                        <label class="inline-flex items-center gap-1.5 min-h-[36px] cursor-pointer"><input id="integFlagDoc" type="checkbox" class="app-checkbox" /><span>Kirim Dokumen</span></label>
+                        <label class="inline-flex items-center gap-1.5 min-h-[36px] cursor-pointer"><input id="integFlagHd" type="checkbox" class="app-checkbox" /><span>Gambar HD</span></label>
+                        <label class="inline-flex items-center gap-1.5 min-h-[36px] cursor-pointer"><input id="integFlagViewOnce" type="checkbox" class="app-checkbox" /><span>Sekali Lihat</span></label>
+                        <label class="inline-flex items-center gap-1.5 min-h-[36px] cursor-pointer"><input id="integFlagVoice" type="checkbox" class="app-checkbox" /><span>Voice Note</span></label>
+                        <label class="inline-flex items-center gap-1.5 min-h-[36px] cursor-pointer"><input id="integFlagSticker" type="checkbox" class="app-checkbox" /><span>Stiker</span></label>
+                        <label class="inline-flex items-center gap-1.5 min-h-[36px] cursor-pointer"><input id="integFlagGif" type="checkbox" class="app-checkbox" /><span>Video GIF</span></label>
+                      </div>
+                    </div>
+
+                    <div data-integ-panel="url" class="hidden space-y-2.5">
+                      <div>
+                        <label for="integTestUrls" class="app-label">Daftar URL Media (1 URL per baris untuk Multi-Media)</label>
+                        <textarea id="integTestUrls" rows="2" class="app-textarea font-mono text-xs" placeholder="https://example.com/dokumen.pdf">https://example.com/lampiran-hasil.pdf</textarea>
+                      </div>
+                      <div>
+                        <label for="integTestUrlCaption" class="app-label">Caption / Keterangan Media (opsional)</label>
+                        <input id="integTestUrlCaption" type="text" placeholder="Hasil pemeriksaan terlampir" class="app-input text-xs" />
+                      </div>
+                      <div class="flex flex-wrap gap-x-4 gap-y-1.5">
+                        <label class="inline-flex items-center gap-1.5 min-h-[36px] cursor-pointer"><input id="integUrlFlagDoc" type="checkbox" class="app-checkbox" /><span>Kirim Dokumen</span></label>
+                        <label class="inline-flex items-center gap-1.5 min-h-[36px] cursor-pointer"><input id="integUrlFlagHd" type="checkbox" class="app-checkbox" /><span>Gambar HD</span></label>
+                        <label class="inline-flex items-center gap-1.5 min-h-[36px] cursor-pointer"><input id="integUrlFlagViewOnce" type="checkbox" class="app-checkbox" /><span>Sekali Lihat</span></label>
+                      </div>
+                    </div>
+
+                    <div data-integ-panel="location" class="hidden space-y-2.5">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="app-label m-0">Koordinat Lokasi GPS</span>
+                        <button type="button" id="btnIntegPickMap" class="app-btn app-btn-xs app-btn-secondary">
+                          <i data-lucide="map-pin" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                          <span>Pilih Langsung di Peta</span>
+                        </button>
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label for="integLocLat" class="app-label">Latitude</label>
+                          <input id="integLocLat" type="number" step="any" value="-0.6258" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="integLocLng" class="app-label">Longitude</label>
+                          <input id="integLocLng" type="number" step="any" value="100.1204" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="integLocName" class="app-label">Nama Lokasi</label>
+                          <input id="integLocName" type="text" value="RSUD Pariaman" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="integLocAddress" class="app-label">Alamat</label>
+                          <input id="integLocAddress" type="text" value="Jl. Prof. M. Yamin SH No. 5, Pariaman" class="app-input text-xs" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div data-integ-panel="poll" class="hidden space-y-2.5">
+                      <div>
+                        <label for="integPollTitle" class="app-label">Pertanyaan Polling</label>
+                        <input id="integPollTitle" type="text" value="Konfirmasi kehadiran kontrol besok?" class="app-input text-xs" />
+                      </div>
+                      <div>
+                        <label for="integPollOptions" class="app-label">Opsi Jawaban (1 opsi per baris, minimal 2)</label>
+                        <textarea id="integPollOptions" rows="3" class="app-textarea text-xs">Hadir Pagi
+Hadir Siang
+Reschedule</textarea>
+                      </div>
+                      <label class="inline-flex items-center gap-2 min-h-[36px] cursor-pointer">
+                        <input id="integPollMulti" type="checkbox" class="app-checkbox" />
+                        <span>Izinkan pilih lebih dari 1 jawaban</span>
+                      </label>
+                    </div>
+
+                    <div data-integ-panel="contact" class="hidden space-y-2.5">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="app-label m-0">Data Kartu Kontak vCard</span>
+                        <button type="button" id="btnIntegPickContact" class="app-btn app-btn-xs app-btn-secondary">
+                          <i data-lucide="contact" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                          <span>Ambil dari Kontak</span>
+                        </button>
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label for="integContactName" class="app-label">Nama Kontak</label>
+                          <input id="integContactName" type="text" value="Loket Informasi RSUD" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="integContactPhone" class="app-label">Nomor Telepon</label>
+                          <input id="integContactPhone" type="text" value="6281234567890" class="app-input font-mono text-xs" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div data-integ-panel="event" class="hidden space-y-2.5">
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div class="sm:col-span-2">
+                          <label for="integEventName" class="app-label">Nama Acara</label>
+                          <input id="integEventName" type="text" value="Jadwal Rapat Koordinasi Unit" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="integEventStart" class="app-label">Waktu Mulai</label>
+                          <input id="integEventStart" type="datetime-local" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="integEventEnd" class="app-label">Waktu Selesai (opsional)</label>
+                          <input id="integEventEnd" type="datetime-local" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="integEventLoc" class="app-label">Lokasi Acara</label>
+                          <input id="integEventLoc" type="text" value="Aula Lantai 2 RSUD Pariaman" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="integEventDesc" class="app-label">Deskripsi</label>
+                          <input id="integEventDesc" type="text" value="Koordinasi layanan mingguan" class="app-input text-xs" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button type="submit" id="btnRunIntegApiSend" class="app-btn app-btn-sm app-btn-primary">
+                        <i data-lucide="send" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                        <span>Uji Kirim via /api/messages/send</span>
+                      </button>
+                      <span id="integApiTestStatus" class="hidden text-xs font-mono"></span>
+                    </div>
+                    <pre id="integApiTestResultBox" class="hidden app-code-block p-3 text-xs overflow-x-auto max-h-48"></pre>
+                  </form>
+                </div>
+
                 <div class="space-y-2.5">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="app-tab-tray" role="tablist" aria-label="Bahasa snippet API">
                       <button type="button" role="tab" id="tabSnippetCurl" data-snippet-lang="curl" aria-selected="true" aria-controls="apiSnippetPanel" class="snippet-tab app-tab is-active text-xs">cURL</button>
                       <button type="button" role="tab" id="tabSnippetNode" data-snippet-lang="node" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab text-xs">Node.js</button>
                       <button type="button" role="tab" id="tabSnippetPhp" data-snippet-lang="php" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab text-xs">PHP</button>
+                      <button type="button" role="tab" id="tabSnippetPython" data-snippet-lang="python" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab text-xs">Python</button>
                     </div>
                     <button type="button" id="btnCopySnippet" class="app-btn app-btn-sm app-btn-secondary">
                       <i data-lucide="copy" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
@@ -3692,9 +4612,12 @@
                     </button>
                   </div>
                   <div id="apiSnippetPanel" role="tabpanel" aria-labelledby="tabSnippetCurl" data-shared-tabpanel="true" class="rounded-xl border border-[var(--border-subtle)] overflow-hidden">
-                    <div class="flex items-center justify-between gap-2 px-3.5 py-2 bg-[var(--bg-subtle)] border-b border-[var(--border-subtle)] text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[var(--bg-subtle)] border-b border-[var(--border-subtle)] text-xs">
                       <span id="apiSnippetLangLabel" class="font-bold app-text-primary">cURL</span>
-                      <code class="font-mono text-[11px] app-badge app-badge-emerald">POST /api/messages/send</code>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span id="apiSnippetContentTypeBadge" class="app-badge app-badge-indigo font-mono text-[11px]">application/json</span>
+                        <code class="font-mono text-[11px] app-badge app-badge-emerald">POST /api/messages/send</code>
+                      </div>
                     </div>
                     <pre id="apiSnippetBox" class="app-code-block border-0 rounded-none p-4 text-xs overflow-x-auto whitespace-pre-wrap break-all leading-relaxed"></pre>
                   </div>
@@ -4968,6 +5891,221 @@
     </div>
   </div>
 
+  <!-- Modal Pilih Kontak untuk vCard -->
+  <div id="vcardPickerModal" role="dialog" aria-modal="true" aria-labelledby="vcardPickerModalTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
+    <div class="app-modal-panel app-surface-elevated rounded-[20px] max-w-lg w-full p-5 space-y-3 my-auto">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 id="vcardPickerModalTitle" class="text-base font-bold app-text-primary">Pilih Kontak untuk Kartu vCard</h3>
+          <p class="text-xs app-text-muted">Mengambil nama dan nomor telepon dari buku kontak akun WhatsApp aktif.</p>
+        </div>
+        <button type="button" data-close-modal="vcardPickerModal" aria-label="Tutup pemilih kontak vCard" class="app-btn app-btn-ghost p-0">
+          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+        </button>
+      </div>
+      <input id="vcardPickerSearchInput" type="search" placeholder="Cari nama atau nomor kontak..." class="app-input app-input-pill text-xs" />
+      <div id="vcardPickerList" class="app-scroll-thin max-h-72 overflow-y-auto space-y-1.5 text-xs"></div>
+    </div>
+  </div>
+
+  <!-- Modal Kirim Konten Kaya Cepat (Lokasi GPS / vCard / Poll) dari Live Inbox -->
+  <div id="inboxRichModal" role="dialog" aria-modal="true" aria-labelledby="inboxRichModalTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
+    <form id="inboxRichForm" class="app-modal-panel app-surface-elevated rounded-[20px] max-w-lg w-full p-5 space-y-4 my-auto">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 id="inboxRichModalTitle" class="text-base font-bold app-text-primary">Kirim Lokasi / Kontak / Polling</h3>
+          <p id="inboxRichModalSubtitle" class="text-xs app-text-muted">Langsung ke utas obrolan aktif.</p>
+        </div>
+        <button type="button" data-close-modal="inboxRichModal" aria-label="Tutup modal konten cepat kotak masuk" class="app-btn app-btn-ghost p-0">
+          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+        </button>
+      </div>
+      <input type="hidden" id="inboxRichKindInput" value="location" />
+      <div class="app-tab-tray" role="tablist" aria-label="Pilih tipe kirim cepat kotak masuk">
+        <button type="button" role="tab" id="tabInboxRichLocation" data-inbox-rich-tab="location" aria-selected="true" aria-controls="inboxRichLocationBox" class="app-tab is-active text-xs flex-1">
+          <i data-lucide="map-pin" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+          <span>Lokasi GPS</span>
+        </button>
+        <button type="button" role="tab" id="tabInboxRichContact" data-inbox-rich-tab="contact" aria-selected="false" aria-controls="inboxRichContactBox" class="app-tab text-xs flex-1">
+          <i data-lucide="contact" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+          <span>Kontak vCard</span>
+        </button>
+        <button type="button" role="tab" id="tabInboxRichPoll" data-inbox-rich-tab="poll" aria-selected="false" aria-controls="inboxRichPollBox" class="app-tab text-xs flex-1">
+          <i data-lucide="bar-chart-3" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+          <span>Polling</span>
+        </button>
+      </div>
+
+      <div id="inboxRichLocationBox" role="tabpanel" aria-labelledby="tabInboxRichLocation" class="space-y-2.5 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="btnInboxOpenMap" class="app-btn app-btn-sm app-btn-primary">
+              <i data-lucide="map" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+              <span>Pilih di Peta</span>
+            </button>
+            <button type="button" id="btnInboxUseGps" class="app-btn app-btn-sm app-btn-secondary">
+              <i data-lucide="locate-fixed" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+              <span>GPS</span>
+            </button>
+            <button type="button" id="btnInboxSaveLocPreset" class="app-btn app-btn-sm app-btn-secondary">
+              <i data-lucide="bookmark-plus" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+              <span>Preset</span>
+            </button>
+          </div>
+          <a id="linkInboxOpenMaps" target="_blank" rel="noopener noreferrer" class="app-btn app-btn-xs app-btn-secondary pointer-events-none opacity-50">
+            <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+            <span>Eksternal</span>
+          </a>
+        </div>
+        <div id="inboxLocPresetsTray" class="flex flex-wrap gap-1.5"></div>
+        <details class="text-xs">
+          <summary class="cursor-pointer app-text-muted hover:app-text-primary select-none">Tempel tautan Google Maps / koordinat</summary>
+          <div class="flex flex-col sm:flex-row gap-2 pt-2">
+            <input id="inboxLocPasteInput" type="text" placeholder="Tempel link Maps / koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
+            <button type="button" id="btnInboxParseLocPaste" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ambil</button>
+          </div>
+        </details>
+        <p id="inboxGpsStatus" class="hidden text-xs font-medium"></p>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label for="inboxLocLat" class="app-label">Latitude</label>
+            <input id="inboxLocLat" type="number" step="any" placeholder="-0.6258" class="app-input font-mono text-xs" />
+          </div>
+          <div>
+            <label for="inboxLocLng" class="app-label">Longitude</label>
+            <input id="inboxLocLng" type="number" step="any" placeholder="100.1204" class="app-input font-mono text-xs" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div>
+            <label for="inboxLocName" class="app-label">Nama Lokasi (opsional)</label>
+            <input id="inboxLocName" type="text" placeholder="RSUD Pariaman - IGD" class="app-input text-xs" />
+          </div>
+          <div>
+            <label for="inboxLocAddress" class="app-label">Alamat (opsional)</label>
+            <input id="inboxLocAddress" type="text" placeholder="Jl. Prof. M. Yamin SH No. 5" class="app-input text-xs" />
+          </div>
+        </div>
+      </div>
+
+      <div id="inboxRichContactBox" role="tabpanel" aria-labelledby="tabInboxRichContact" class="hidden space-y-2.5 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <span class="app-label mb-0">Data Kontak vCard</span>
+          <button type="button" id="btnPickInboxVcardContact" class="app-btn app-btn-xs app-btn-secondary">
+            <i data-lucide="book-user" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+            <span>Ambil dari Buku Kontak Akun</span>
+          </button>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div>
+            <label for="inboxVcardName" class="app-label">Nama Tampilan Kontak</label>
+            <input id="inboxVcardName" type="text" placeholder="Loket Informasi RSUD" class="app-input text-xs" />
+          </div>
+          <div>
+            <label for="inboxVcardPhone" class="app-label">Nomor WhatsApp Kontak</label>
+            <input id="inboxVcardPhone" type="text" inputmode="numeric" placeholder="6281234567890" class="app-input font-mono text-xs" />
+          </div>
+          <div>
+            <label for="inboxVcardOrg" class="app-label">Instansi / Unit (opsional)</label>
+            <input id="inboxVcardOrg" type="text" placeholder="RSUD Pariaman" class="app-input text-xs" />
+          </div>
+          <div>
+            <label for="inboxVcardEmail" class="app-label">Email (opsional)</label>
+            <input id="inboxVcardEmail" type="email" placeholder="info@rsud.local" class="app-input font-mono text-xs" />
+          </div>
+        </div>
+      </div>
+
+      <div id="inboxRichPollBox" role="tabpanel" aria-labelledby="tabInboxRichPoll" class="hidden space-y-2.5 text-xs">
+        <div>
+          <label for="inboxPollTitle" class="app-label">Pertanyaan Polling</label>
+          <input id="inboxPollTitle" type="text" placeholder="Apakah layanan sudah membantu?" class="app-input text-xs" />
+        </div>
+        <div>
+          <label for="inboxPollOptions" class="app-label">Opsi Jawaban Polling (min. 2, maks. 12 opsi)</label>
+          <div id="inboxPollBuilder"></div>
+          <textarea id="inboxPollOptions" rows="3" placeholder="Ya, Sangat Membantu&#10;Perlu Bantuan Lanjutan" class="app-textarea text-xs"></textarea>
+        </div>
+        <label class="min-h-[36px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
+          <input id="inboxPollMultiCheck" type="checkbox" class="app-checkbox" />
+          <span>Izinkan pemilih mencentang lebih dari satu opsi</span>
+        </label>
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+        <button type="button" data-close-modal="inboxRichModal" class="app-btn app-btn-sm app-btn-secondary">Batal</button>
+        <button type="submit" id="btnInboxRichSubmit" class="app-btn app-btn-sm app-btn-primary">
+          <i data-lucide="send" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+          <span>Kirim ke Obrolan</span>
+        </button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Modal Peta Interaktif In-App Ala WhatsApp -->
+  <div id="mapPickerModal" role="dialog" aria-modal="true" aria-labelledby="mapPickerModalTitle" class="hidden fixed inset-0 z-[55] bg-slate-900/65 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
+    <div class="app-modal-panel app-surface-elevated rounded-[20px] max-w-3xl w-full p-5 space-y-3.5 my-auto">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 id="mapPickerModalTitle" class="text-base font-bold app-text-primary">Pilih Lokasi Langsung di Peta</h3>
+          <p class="text-xs app-text-muted">Ketuk peta, geser pin, atau cari nama jalan/lokasi tanpa perlu membuka Google Maps.</p>
+        </div>
+        <button type="button" data-close-modal="mapPickerModal" aria-label="Tutup peta interaktif" class="app-btn app-btn-ghost p-0">
+          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      <div class="relative">
+        <div class="flex gap-2">
+          <input id="mapPickerSearchInput" type="search" autocomplete="off" placeholder="Cari nama tempat, jalan, puskesmas, atau kecamatan..." class="app-input app-input-pill text-xs flex-1" />
+          <button type="button" id="btnMapPickerSearch" class="app-btn app-btn-sm app-btn-secondary shrink-0">Cari</button>
+          <button type="button" id="btnMapPickerGps" class="app-btn app-btn-sm app-btn-secondary shrink-0" title="Pusatkan ke GPS perangkat (HTTPS/localhost)">
+            <i data-lucide="locate-fixed" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+            <span class="hidden sm:inline">GPS Saya</span>
+          </button>
+        </div>
+        <div id="mapPickerSearchResults" class="hidden absolute left-0 right-0 top-full mt-1 z-30 rounded-xl app-surface-elevated border border-[var(--border-control)] app-scroll-thin max-h-60 overflow-y-auto p-1.5 space-y-1 shadow-lg"></div>
+      </div>
+
+      <div id="mapPickerQuickList" class="flex flex-wrap gap-1.5"></div>
+
+      <div id="mapPickerOfflineNote" class="hidden app-alert-warn rounded-xl px-3 py-2 text-xs">
+        Mode Offline / Cache Terbatas: tile jalan OSM menunggu koneksi internet, Anda tetap dapat memilih Preset RSUD, Riwayat, atau mengklik koordinat pada area kanvas.
+      </div>
+
+      <div id="mapPickerCanvas" class="app-map-canvas" aria-label="Peta interaktif pemilihan koordinat"></div>
+
+      <p id="mapPickerStatusText" class="text-xs app-text-muted"></p>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+        <div>
+          <label for="mapPickerLatInput" class="app-label">Latitude</label>
+          <input id="mapPickerLatInput" type="number" step="any" class="app-input font-mono text-xs" />
+        </div>
+        <div>
+          <label for="mapPickerLngInput" class="app-label">Longitude</label>
+          <input id="mapPickerLngInput" type="number" step="any" class="app-input font-mono text-xs" />
+        </div>
+        <div>
+          <label for="mapPickerNameInput" class="app-label">Nama Lokasi</label>
+          <input id="mapPickerNameInput" type="text" placeholder="Nama tempat / gedung" class="app-input text-xs" />
+        </div>
+        <div>
+          <label for="mapPickerAddrInput" class="app-label">Alamat Terdeteksi</label>
+          <input id="mapPickerAddrInput" type="text" placeholder="Nama jalan / alamat lengkap" class="app-input text-xs" />
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+        <button type="button" data-close-modal="mapPickerModal" class="app-btn app-btn-sm app-btn-secondary">Batal</button>
+        <button type="button" id="btnMapPickerConfirm" class="app-btn app-btn-sm app-btn-primary">
+          <i data-lucide="check" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+          <span>Gunakan Lokasi Ini</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <div
     id="sessionCardMenuPortal"
     role="menu"
@@ -4979,6 +6117,7 @@
   <script src="/socket.io/socket.io.js"></script>
   <script src="/vendor/lucide.min.js"></script>
   <script src="/vendor/sweetalert2.min.js"></script>
+  <script src="/vendor/leaflet/leaflet.js"></script>
   <script src="/js/utils.js"></script>
   <script src="/js/live-select.js"></script>
   <script src="/js/target-picker.js"></script>

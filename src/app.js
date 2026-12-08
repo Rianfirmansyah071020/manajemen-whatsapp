@@ -1,4 +1,5 @@
 require('dotenv').config();
+const crypto = require('crypto');
 const http = require('http');
 const path = require('path');
 const express = require('express');
@@ -6,8 +7,17 @@ const cors = require('cors');
 const { Server } = require('socket.io');
 
 const db = require('./config/db');
-const { initRedis, getRedisStatus, pingRedis, closeRedis } = require('./config/redis');
+const {
+  initRedis,
+  isRedisAvailable,
+  getRedisStatus,
+  createBullMQConnection,
+  getSharedCommandClient,
+  pingRedis,
+  closeRedis,
+} = require('./config/redis');
 const { createGzipMiddleware } = require('./middlewares/compressionMiddleware');
+const { createMultipartMessageMiddleware } = require('./middlewares/multipartMessageMiddleware');
 const {
   resolveAuthFromRequest,
   isAdminOrMaster,
@@ -29,6 +39,7 @@ const messageRoutes = require('./routes/messageRoutes');
 const automationRoutes = require('./routes/automationRoutes');
 const systemRoutes = require('./routes/systemRoutes');
 const webhookIngressRoutes = require('./routes/webhookIngressRoutes');
+const { apiGeoRouter, tileGeoRouter } = require('./routes/geoRoutes');
 const systemController = require('./controllers/systemController');
 const { redactDriverConfig } = require('./services/drivers/WaTransportAdapter');
 
@@ -71,11 +82,83 @@ function wrapRoomScopedEmitter(io) {
   };
 }
 
+const REDIS_SOCKET_CHANNEL = 'wa_gw:socket_events';
+const REDIS_CACHE_CHANNEL = 'wa_gw:cache_invalidate';
+
+function createWorkerSocketPublisher(instanceId) {
+  return {
+    emit(eventName, payload) {
+      if (!isRedisAvailable()) return;
+      const client = getSharedCommandClient();
+      if (!client) return;
+      try {
+        const serialized = JSON.stringify({ originId: instanceId, eventName, payload });
+        client.publish(REDIS_SOCKET_CHANNEL, serialized).catch(() => {});
+      } catch {}
+    },
+    to() {
+      return { emit() {} };
+    },
+  };
+}
+
+function attachRedisPubSubBridge({ ioBridge = null, role = 'all' } = {}) {
+  if (!isRedisAvailable()) return null;
+  const instanceId = crypto.randomUUID();
+  const cmdClient = getSharedCommandClient();
+
+  if (typeof db.setCacheInvalidationPublisher === 'function' && cmdClient) {
+    db.setCacheInvalidationPublisher((scope = 'all') => {
+      if (!isRedisAvailable()) return;
+      const c = getSharedCommandClient();
+      if (!c) return;
+      c.publish(REDIS_CACHE_CHANNEL, JSON.stringify({ originId: instanceId, scope })).catch(() => {});
+    });
+  }
+
+  const sub = createBullMQConnection(() => {}, { commandClient: false });
+  sub.subscribe(REDIS_SOCKET_CHANNEL, REDIS_CACHE_CHANNEL).catch(() => {});
+  sub.on('message', (channel, rawMsg) => {
+    try {
+      const msg = JSON.parse(rawMsg || '{}');
+      if (!msg || msg.originId === instanceId) return;
+      if (channel === REDIS_CACHE_CHANNEL && typeof db.invalidateRuntimeCaches === 'function') {
+        db.invalidateRuntimeCaches(msg.scope || 'all');
+      } else if (channel === REDIS_SOCKET_CHANNEL && ioBridge && msg.eventName) {
+        ioBridge.emit(msg.eventName, msg.payload, { fromPubSub: true });
+      }
+    } catch {}
+  });
+
+  if (role === 'worker') {
+    SessionManager.setSocketIO(createWorkerSocketPublisher(instanceId));
+  }
+
+  return {
+    instanceId,
+    publishSocketEvent(eventName, payload) {
+      if (!isRedisAvailable()) return;
+      const c = getSharedCommandClient();
+      if (!c) return;
+      try {
+        c.publish(REDIS_SOCKET_CHANNEL, JSON.stringify({ originId: instanceId, eventName, payload })).catch(() => {});
+      } catch {}
+    },
+    async close() {
+      try {
+        await sub.unsubscribe().catch(() => {});
+        await sub.quit().catch(() => sub.disconnect());
+      } catch {}
+    },
+  };
+}
+
 function createApp(options = {}) {
   db.initDb(options.dbPath);
   AuthService.ensureInitialAdmin();
 
   const app = express();
+  app.disable('x-powered-by');
   const server = http.createServer(app);
   const rawTrustProxy = String(process.env.TRUST_PROXY ?? 'loopback').trim();
   if (rawTrustProxy) {
@@ -109,7 +192,7 @@ function createApp(options = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'same-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(self)');
     if (req.secure || process.env.COOKIE_SECURE === 'true') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
@@ -135,6 +218,7 @@ function createApp(options = {}) {
 
   const largeJsonParser = express.json({ limit: process.env.MEDIA_BODY_LIMIT || '45mb' });
   const defaultJsonParser = express.json({ limit: process.env.JSON_BODY_LIMIT || '2mb' });
+  app.use(['/api/messages/send', '/api/messages/send-bulk'], createMultipartMessageMiddleware());
   app.use(
     [
       '/api/messages/send',
@@ -279,10 +363,17 @@ function createApp(options = {}) {
     return payload;
   };
 
+  let redisPubSubBridge = null;
+  const shouldPublishSocketAcrossNodes = () =>
+    Boolean(redisPubSubBridge && (resolveGatewayRole() !== 'all' || process.env.GATEWAY_CLUSTER === 'true'));
+
   // Route per-session events to master/admin operators and authorized session rooms only.
   const ioBridge = {
-    emit(eventName, rawPayload) {
+    emit(eventName, rawPayload, emitOpts = {}) {
       const payload = sanitizeSocketPayload(rawPayload);
+      if (!emitOpts.fromPubSub && shouldPublishSocketAcrossNodes()) {
+        redisPubSubBridge.publishSocketEvent(eventName, payload);
+      }
       if (eventName === 'queue:updated' && payload?.queues) {
         io.to('master').emit('queue:updated', payload);
         for (const [sid, qStats] of Object.entries(payload.queues)) {
@@ -381,6 +472,16 @@ function createApp(options = {}) {
   app.set('disconnectApiKeySockets', (apiKeyId) => ioBridge.disconnectApiKeySockets(apiKeyId));
   app.set('ioInstance', io);
   SessionManager.setSocketIO(ioBridge);
+  redisPubSubBridge = attachRedisPubSubBridge({ ioBridge, role: resolveGatewayRole() });
+  server.once('close', () => {
+    if (typeof db.setCacheInvalidationPublisher === 'function') {
+      db.setCacheInvalidationPublisher(null);
+    }
+    if (redisPubSubBridge) {
+      redisPubSubBridge.close().catch(() => {});
+      redisPubSubBridge = null;
+    }
+  });
 
   app.get(['/livez', '/api/livez'], (_req, res) => {
     return res.json({ status: 'alive', uptimeSeconds: Math.floor(process.uptime()) });
@@ -544,6 +645,7 @@ function createApp(options = {}) {
   app.use('/api/users', userRoutes);
   app.use('/api/sessions', sessionRoutes);
   app.use('/api/messages', messageRoutes);
+  app.use('/api/geo', apiGeoRouter);
   app.use('/api/system', systemRoutes);
   app.use('/api', automationRoutes);
 
@@ -551,6 +653,7 @@ function createApp(options = {}) {
     res.status(404).json({ success: false, error: 'Endpoint API tidak ditemukan' });
   });
 
+  app.use('/geo-tiles', tileGeoRouter);
   const publicDir = path.join(__dirname, '..', 'public');
   app.use('/vendor', express.static(path.join(publicDir, 'vendor'), { maxAge: '7d' }));
   app.use(express.static(publicDir));
@@ -696,6 +799,7 @@ async function startWorker(options = {}) {
   console.log(
     `[Worker] Mode: ${redisResult.available ? 'BullMQ (Redis)' : 'In-Memory Fallback'} (${redisResult.reason})`
   );
+  const workerBridge = attachRedisPubSubBridge({ ioBridge: null, role: 'worker' });
 
   await restoreBackgroundWorkersAndSessions({ restoreSessions: true, startScheduler: true });
 
@@ -704,6 +808,10 @@ async function startWorker(options = {}) {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`\n[Worker Shutdown] Menerima ${signal}, menutup worker dan sesi...`);
+    if (typeof db.setCacheInvalidationPublisher === 'function') {
+      db.setCacheInvalidationPublisher(null);
+    }
+    if (workerBridge) await workerBridge.close().catch(() => {});
     await SchedulerService.stopAndDrain(5000);
     await QueueService.shutdown();
     await SessionManager.shutdownAll();

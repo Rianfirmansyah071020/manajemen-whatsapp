@@ -3,10 +3,15 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { promisify } = require('util');
+const { pipeline } = require('stream/promises');
 const Database = require('better-sqlite3');
 const db = require('../config/db');
 const cryptoStore = require('../utils/cryptoStore');
 const { appendFileLog } = require('../utils/logger');
+
+const gzipAsync = promisify(zlib.gzip);
+const gunzipAsync = promisify(zlib.gunzip);
 
 const REQUIRED_CORE_TABLES = ['users', 'sessions', 'gateway_settings', 'message_logs'];
 
@@ -49,7 +54,7 @@ class BackupService {
       throw new Error('Database belum aktif');
     }
     const backupDir = this.resolveBackupDir();
-    fs.mkdirSync(backupDir, { recursive: true });
+    await fs.promises.mkdir(backupDir, { recursive: true });
 
     const shouldEncrypt =
       encrypt !== null && encrypt !== undefined
@@ -64,10 +69,18 @@ class BackupService {
 
     try {
       await db.backupDatabase(rawTmpPath);
-      const rawBuf = await fs.promises.readFile(rawTmpPath);
-      const gzBuf = zlib.gzipSync(rawBuf, { level: zlib.constants.Z_BEST_SPEED });
-      const finalBuf = shouldEncrypt ? cryptoStore.encryptBinaryBuffer(gzBuf) : gzBuf;
-      await fs.promises.writeFile(destPath, finalBuf);
+      if (shouldEncrypt) {
+        const rawBuf = await fs.promises.readFile(rawTmpPath);
+        const gzBuf = await gzipAsync(rawBuf, { level: zlib.constants.Z_BEST_SPEED });
+        const finalBuf = cryptoStore.encryptBinaryBuffer(gzBuf);
+        await fs.promises.writeFile(destPath, finalBuf);
+      } else {
+        await pipeline(
+          fs.createReadStream(rawTmpPath),
+          zlib.createGzip({ level: zlib.constants.Z_BEST_SPEED }),
+          fs.createWriteStream(destPath)
+        );
+      }
       const stat = await fs.promises.stat(destPath);
 
       const record = db.createBackupHistory({
@@ -84,8 +97,8 @@ class BackupService {
       const pruned = db.pruneBackupHistoryRecords(keepCount);
       for (const old of pruned) {
         try {
-          if (old.file_path && old.file_path.startsWith(path.resolve(backupDir))) {
-            fs.rmSync(old.file_path, { force: true });
+          if (old.file_path && path.resolve(old.file_path).startsWith(path.resolve(backupDir))) {
+            await fs.promises.rm(old.file_path, { force: true });
           }
         } catch {
           // Ignore already deleted old file.
@@ -94,9 +107,7 @@ class BackupService {
 
       return record;
     } catch (err) {
-      try {
-        fs.rmSync(destPath, { force: true });
-      } catch {}
+      await fs.promises.rm(destPath, { force: true }).catch(() => {});
       db.createBackupHistory({
         filename,
         file_path: destPath,
@@ -109,21 +120,19 @@ class BackupService {
       });
       throw err;
     } finally {
-      try {
-        fs.rmSync(rawTmpPath, { force: true });
-      } catch {}
+      await fs.promises.rm(rawTmpPath, { force: true }).catch(() => {});
     }
   }
 
-  _materializePlainSqlite(srcPath, tempSqlitePath) {
-    let buf = fs.readFileSync(srcPath);
+  async _materializePlainSqlite(srcPath, tempSqlitePath) {
+    let buf = await fs.promises.readFile(srcPath);
     if (buf.subarray(0, 5).toString('utf8') === 'WABK1') {
       buf = cryptoStore.decryptBinaryBuffer(buf);
     }
     if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
-      buf = zlib.gunzipSync(buf);
+      buf = await gunzipAsync(buf);
     }
-    fs.writeFileSync(tempSqlitePath, buf);
+    await fs.promises.writeFile(tempSqlitePath, buf);
   }
 
   _verifySqliteIntegrity(sqliteFilePath) {
@@ -172,7 +181,9 @@ class BackupService {
     }
 
     const safeTargetPath = this._ensureSafeChildPath(backupDir, targetPath);
-    if (!fs.existsSync(safeTargetPath)) {
+    try {
+      await fs.promises.access(safeTargetPath, fs.constants.F_OK);
+    } catch {
       const err = new Error('File backup tidak ditemukan di penyimpanan');
       err.statusCode = 404;
       throw err;
@@ -188,7 +199,7 @@ class BackupService {
 
     const candidateTmp = path.join(backupDir, `.restore-candidate-${Date.now()}-${process.pid}.db`);
     try {
-      this._materializePlainSqlite(safeTargetPath, candidateTmp);
+      await this._materializePlainSqlite(safeTargetPath, candidateTmp);
       this._verifySqliteIntegrity(candidateTmp);
 
       const preRestore = await this.runBackup({
@@ -199,11 +210,9 @@ class BackupService {
 
       db.closeDb();
       for (const suffix of ['', '-wal', '-shm']) {
-        try {
-          fs.rmSync(`${activeDbPath}${suffix}`, { force: true });
-        } catch {}
+        await fs.promises.rm(`${activeDbPath}${suffix}`, { force: true }).catch(() => {});
       }
-      fs.copyFileSync(candidateTmp, activeDbPath);
+      await fs.promises.copyFile(candidateTmp, activeDbPath);
       db.initDb(activeDbPath);
 
       return {
@@ -211,10 +220,41 @@ class BackupService {
         preRestoreFilename: preRestore?.filename || null,
       };
     } finally {
-      try {
-        fs.rmSync(candidateTmp, { force: true });
-      } catch {}
+      await fs.promises.rm(candidateTmp, { force: true }).catch(() => {});
     }
+  }
+
+  async getBackupDownloadInfo(backupId) {
+    const row = db.getBackupHistoryById(backupId);
+    if (!row) {
+      const err = new Error('Riwayat backup tidak ditemukan');
+      err.statusCode = 404;
+      throw err;
+    }
+    const backupDir = this.resolveBackupDir();
+    const safePath = this._ensureSafeChildPath(backupDir, row.file_path);
+    try {
+      await fs.promises.access(safePath, fs.constants.R_OK);
+    } catch {
+      const err = new Error('File backup tidak ditemukan di penyimpanan');
+      err.statusCode = 404;
+      throw err;
+    }
+    return { row, filePath: safePath };
+  }
+
+  async deleteBackupRecordAndFile(backupId) {
+    const row = db.getBackupHistoryById(backupId);
+    if (!row) return false;
+    const backupDir = this.resolveBackupDir();
+    try {
+      if (row.file_path && path.resolve(row.file_path).startsWith(path.resolve(backupDir))) {
+        await fs.promises.rm(row.file_path, { force: true });
+      }
+    } catch {
+      // Ignore already missing file on disk
+    }
+    return db.deleteBackupHistoryById(row.id);
   }
 
   async maybeRunAutoBackup() {
@@ -223,6 +263,7 @@ class BackupService {
 
     const intervalHours = Math.max(1, Number(db.getGatewaySetting('auto_backup_interval_hours', '24')) || 24);
     const intervalMs = intervalHours * 3600_000;
+    const cronExpr = String(db.getGatewaySetting('auto_backup_cron', '') || '').trim();
     const now = Date.now();
     if (this.lastAutoBackupAttemptAt && now - this.lastAutoBackupAttemptAt < Math.min(intervalMs, 300_000)) {
       return null;
@@ -230,18 +271,51 @@ class BackupService {
     this.lastAutoBackupAttemptAt = now;
 
     const latest = db
-      .listBackupHistory(20)
+      .listBackupHistory(200)
       .find((b) => b.status === 'completed' && b.trigger_type === 'auto');
-    if (latest?.created_at) {
-      const lastMs = Date.parse(`${String(latest.created_at).replace(' ', 'T')}Z`);
-      if (Number.isFinite(lastMs) && now - lastMs < intervalMs) {
-        return null;
+    const lastMs = latest?.created_at
+      ? Date.parse(`${String(latest.created_at).replace(' ', 'T')}Z`)
+      : NaN;
+
+    if (cronExpr) {
+      try {
+        const MessageComposer = require('./MessageComposerService');
+        const cronCheck = MessageComposer.validateCronExpression(cronExpr);
+        if (cronCheck.ok) {
+          const baseDate = Number.isFinite(lastMs) ? new Date(lastMs + 60_000) : new Date(now - 24 * 3600_000);
+          const nextDueSql = MessageComposer.computeNextCronRun(cronExpr, { fromDate: baseDate });
+          const nextDueMs = nextDueSql ? Date.parse(`${String(nextDueSql).replace(' ', 'T')}Z`) : Infinity;
+          if (!Number.isFinite(nextDueMs) || now < nextDueMs) {
+            return null;
+          }
+        } else if (Number.isFinite(lastMs) && now - lastMs < intervalMs) {
+          return null;
+        }
+      } catch {
+        if (Number.isFinite(lastMs) && now - lastMs < intervalMs) return null;
       }
+    } else if (Number.isFinite(lastMs) && now - lastMs < intervalMs) {
+      return null;
     }
 
-    const res = await this.runBackup({ triggerType: 'auto', createdBy: 'scheduler' });
-    appendFileLog('info', `[AutoBackup] Backup otomatis selesai: ${res.filename} (${res.size_bytes} bytes)`);
-    return res;
+    try {
+      const res = await this.runBackup({ triggerType: 'auto', createdBy: 'scheduler' });
+      appendFileLog('info', `[AutoBackup] Backup otomatis selesai: ${res.filename} (${res.size_bytes} bytes)`);
+      return res;
+    } catch (err) {
+      appendFileLog('error', `[AutoBackup] Backup otomatis gagal: ${err.message}`);
+      try {
+        const WebhookService = require('./WebhookService');
+        WebhookService.dispatchAdminAlert('admin.auto_backup_failed', {
+          severity: 'error',
+          session_id: 'system',
+          error: err.message,
+        }).catch(() => {});
+      } catch {
+        // Ignore alert error during shutdown/test
+      }
+      throw err;
+    }
   }
 }
 

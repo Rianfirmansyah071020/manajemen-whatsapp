@@ -5,6 +5,13 @@ function createHelpers(origin) {
     required,
     content: { 'application/json': { schema } },
   });
+  const jsonAndMultipartReq = (jsonSchema, multipartSchema, required = true) => ({
+    required,
+    content: {
+      'application/json': { schema: jsonSchema },
+      'multipart/form-data': { schema: multipartSchema },
+    },
+  });
   const statusRes = (code = 200, description = 'Berhasil', extra = {}) => ({
     [code]: {
       description,
@@ -64,6 +71,7 @@ function createHelpers(origin) {
   return {
     origin,
     jsonReq,
+    jsonAndMultipartReq,
     okRes,
     createdRes,
     acceptedRes,
@@ -246,7 +254,7 @@ function buildAuthPaths({ jsonReq, okRes, createdRes, idParam }) {
   };
 }
 
-function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr, qBool, sidParam, gidParam, idParam }) {
+function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr, qInt, qBool, sidParam, gidParam, idParam }) {
   return {
     '/api/sessions': {
       get: {
@@ -530,10 +538,19 @@ function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr,
       },
     },
     '/api/sessions/{sessionId}/webhook-logs': {
-      get: { summary: 'Riwayat pengiriman webhook sesi', parameters: pagedParams([sidParam, qBool('success'), qStr('event')]), responses: okRes('Webhook logs') },
+      get: { summary: 'Riwayat pengiriman webhook sesi', parameters: pagedParams([sidParam, qBool('success'), qStr('status'), qInt('endpoint_id', 'Filter endpoint webhook'), qStr('event')]), responses: okRes('Webhook logs') },
+    },
+    '/api/sessions/{sessionId}/webhook-logs/retry-bulk': {
+      post: { summary: 'Replay massal log webhook gagal/dead-letter', parameters: [sidParam], requestBody: jsonReq({ type: 'object', properties: { logIds: { type: 'array', items: { type: 'integer' } }, status: { type: 'string' } } }, false), responses: okRes('Bulk retried') },
     },
     '/api/sessions/{sessionId}/webhook-logs/{logId}/retry': {
       post: { summary: 'Kirim ulang event webhook dari log', parameters: [sidParam, idParam('logId')], responses: okRes('Webhook retried') },
+    },
+    '/api/sessions/{sessionId}/cloud/verify': {
+      post: { summary: 'Verifikasi kredensial & kualitas nomor Meta Cloud API', parameters: [sidParam], responses: okRes('Cloud API verified') },
+    },
+    '/api/sessions/{sessionId}/cloud/templates': {
+      get: { summary: 'Daftar template HSM yang disetujui dari akun WABA Meta Cloud API', parameters: [sidParam, qInt('limit', 'Maks template', 50)], responses: okRes('WABA templates') },
     },
     '/api/sessions/{sessionId}/webhooks': {
       get: { summary: 'Daftar endpoint tambahan multi-webhook milik sesi', parameters: [sidParam], responses: okRes('Webhook endpoints') },
@@ -697,13 +714,65 @@ function buildContactPaths({ jsonReq, okRes, createdRes, csvRes, pagedParams, qS
   };
 }
 
-function buildMessageInboxPaths({ jsonReq, okRes, createdRes, acceptedRes, csvRes, binRes, pagedParams, qStr, qInt, qBool, sidParam, peerParam, idParam }) {
+function buildMessageInboxPaths({ jsonReq, jsonAndMultipartReq, okRes, createdRes, acceptedRes, csvRes, binRes, pagedParams, qStr, qInt, qBool, sidParam, peerParam, idParam }) {
   return {
     '/api/messages/send': {
-      post: { summary: 'Kirim pesan tunggal / multi-media / HD / ViewOnce / kontak / lokasi / polling / event', requestBody: jsonReq({ $ref: '#/components/schemas/SendMessageRequest' }), responses: acceptedRes('Queued') },
+      post: {
+        summary: 'Kirim pesan tunggal: teks, unggah file (multipart/base64), URL/multi-media, HD, ViewOnce, kontak, lokasi, polling, atau event',
+        requestBody: jsonAndMultipartReq(
+          { $ref: '#/components/schemas/SendMessageRequest' },
+          {
+            type: 'object',
+            required: ['to'],
+            properties: {
+              session_id: { type: 'string', example: 'cs-utama' },
+              to: { type: 'string', example: '6281234567890' },
+              message: { type: 'string' },
+              caption: { type: 'string' },
+              file: { type: 'string', format: 'binary', description: 'Berkas biner tunggal untuk dikirim via multipart/form-data' },
+              files: { type: 'array', items: { type: 'string', format: 'binary' }, description: 'Multi-berkas biner via multipart/form-data' },
+              sendMediaAsDocument: { type: 'boolean' },
+              sendMediaAsHd: { type: 'boolean' },
+              sendAudioAsVoice: { type: 'boolean' },
+              isViewOnce: { type: 'boolean' },
+              location: { type: 'string', description: 'JSON string {latitude,longitude,name,address}' },
+              poll: { type: 'string', description: 'JSON string {title,options,allowMultipleAnswers}' },
+              contact: { type: 'string', description: 'JSON string {name,phone} atau {vcard}' },
+              event: { type: 'string', description: 'JSON string {name,startTime,endTime,description,location}' },
+              forceQueue: { type: 'boolean' },
+            },
+          }
+        ),
+        responses: acceptedRes('Queued'),
+      },
     },
     '/api/messages/send-bulk': {
-      post: { summary: 'Kirim broadcast massal / multi-media (maks. 500 penerima per permintaan)', requestBody: jsonReq({ $ref: '#/components/schemas/BulkSendRequest' }), responses: acceptedRes('Queued') },
+      post: {
+        summary: 'Kirim broadcast massal: teks, unggah file (multipart/base64), multi-media, kontak, lokasi, polling, atau event (maks. 500 penerima)',
+        requestBody: jsonAndMultipartReq(
+          { $ref: '#/components/schemas/BulkSendRequest' },
+          {
+            type: 'object',
+            properties: {
+              session_id: { type: 'string' },
+              recipients: { type: 'string', description: 'JSON array nomor target atau object penerima' },
+              tag_id: { type: 'integer' },
+              contact_ids: { type: 'string', description: 'JSON array ID kontak' },
+              message: { type: 'string' },
+              caption: { type: 'string' },
+              file: { type: 'string', format: 'binary' },
+              files: { type: 'array', items: { type: 'string', format: 'binary' } },
+              sendMediaAsDocument: { type: 'boolean' },
+              location: { type: 'string', description: 'JSON string {latitude,longitude,name,address}' },
+              poll: { type: 'string', description: 'JSON string {title,options,allowMultipleAnswers}' },
+              contact: { type: 'string', description: 'JSON string {name,phone} atau {vcard}' },
+              event: { type: 'string', description: 'JSON string {name,startTime,endTime,description,location}' },
+              forceQueue: { type: 'boolean' },
+            },
+          }
+        ),
+        responses: acceptedRes('Queued'),
+      },
     },
     '/api/messages/retry/{logId}': {
       post: { summary: 'Kirim ulang satu pesan gagal', parameters: [idParam('logId')], responses: acceptedRes('Queued') },
@@ -759,11 +828,27 @@ function buildMessageInboxPaths({ jsonReq, okRes, createdRes, acceptedRes, csvRe
     '/api/messages/logs': {
       get: { summary: 'Riwayat & audit pesan terpaginasi (terindeks FTS5)', parameters: pagedParams([qStr('session_id'), qStr('status'), qStr('direction'), qStr('q'), qStr('dateFrom'), qStr('dateTo')]), responses: okRes('Paged logs') },
     },
+    '/api/messages/logs/grouped': {
+      get: { summary: 'Riwayat & audit pesan terkelompok per nomor HP pengirim/lawan chat', parameters: pagedParams([qStr('session_id'), qStr('status'), qStr('direction'), qStr('q'), qStr('dateFrom'), qStr('dateTo'), qStr('groupScope')]), responses: okRes('Grouped peer history') },
+    },
+    '/api/messages/logs/peer-thread': {
+      get: { summary: 'Riwayat percakapan dua arah untuk nomor HP tertentu pada tab Riwayat & Audit', parameters: [qStr('peer'), qStr('session_id'), qStr('groupScope'), qStr('status'), qStr('direction'), qStr('q'), qStr('dateFrom'), qStr('dateTo'), qBool('applyFilters'), qInt('limit', 'Jumlah pesan per load', 60), qInt('beforeId', 'Cursor log ID sebelumnya')], responses: okRes('Grouped peer thread messages') },
+    },
     '/api/messages/logs/export': {
       get: { summary: 'Ekspor log pesan ke CSV UTF-8 BOM', parameters: [qStr('session_id'), qStr('status'), qStr('direction'), qStr('q'), qStr('dateFrom'), qStr('dateTo')], responses: csvRes('CSV download') },
     },
     '/api/messages/analytics': {
-      get: { summary: 'Analitik funnel pengiriman, top auto-reply, heatmap jam WIB & kuota sesi', parameters: [qStr('session_id'), qInt('days', 'Rentang hari (1-90)', 7)], responses: okRes('Analytics metrics') },
+      get: { summary: 'Analitik funnel pengiriman, SLA operator, top auto-reply, heatmap jam WIB & kuota sesi', parameters: [qStr('session_id'), qInt('days', 'Rentang hari (1-90)', 7)], responses: okRes('Analytics metrics') },
+    },
+    '/api/messages/analytics/export': {
+      get: { summary: 'Ekspor analitik & SLA operator ke CSV atau JSON', parameters: [qStr('session_id'), qInt('days', 'Rentang hari (1-90)', 7), qStr('format', 'csv atau json', 'csv')], responses: okRes('Analytics export') },
+    },
+    '/api/messages/retry-filtered': {
+      post: {
+        summary: 'Kirim ulang massal pesan gagal berdasarkan filter (hingga 500 log)',
+        requestBody: jsonReq({ type: 'object', properties: { session_id: { type: 'string' }, q: { type: 'string' }, dateFrom: { type: 'string' }, dateTo: { type: 'string' }, limit: { type: 'integer' }, forceQueue: { type: 'boolean' }, respectQuietHours: { type: 'boolean' }, ignoreOptOut: { type: 'boolean' } } }, false),
+        responses: acceptedRes('Filtered retry queued'),
+      },
     },
     '/api/messages/conversations': {
       get: { summary: 'Daftar percakapan Live Inbox + filter tugas operator/status tiket/arsip', parameters: pagedParams([qStr('session_id'), qStr('q'), qBool('unreadOnly'), qStr('assigned'), qStr('ticketStatus'), qStr('archived')]), responses: okRes('Paged conversations') },
@@ -772,7 +857,7 @@ function buildMessageInboxPaths({ jsonReq, okRes, createdRes, acceptedRes, csvRe
       get: { summary: 'Daftar operator yang berhak ditugaskan pada sesi inbox', parameters: [qStr('session_id')], responses: okRes('Assignable agents') },
     },
     '/api/messages/conversations/{peer}': {
-      get: { summary: 'Riwayat chat dua arah beserta metadata tiket/penugasan', parameters: [peerParam, qStr('session_id'), qInt('limit', 'Jumlah pesan per load', 60), qInt('beforeId', 'Cursor log ID sebelumnya')], responses: okRes('Thread messages') },
+      get: { summary: 'Riwayat chat dua arah beserta metadata tiket/penugasan', parameters: [peerParam, qStr('session_id'), qStr('q'), qBool('starredOnly'), qInt('limit', 'Jumlah pesan per load', 60), qInt('beforeId', 'Cursor log ID sebelumnya')], responses: okRes('Thread messages') },
     },
     '/api/messages/conversations/{peer}/meta': {
       get: { summary: 'Ambil metadata penugasan & status tiket percakapan', parameters: [peerParam, qStr('session_id')], responses: okRes('Conversation meta') },
@@ -967,6 +1052,7 @@ function buildAutomationPaths({ jsonReq, okRes, createdRes, pagedParams, qStr, q
       },
     },
     '/api/auto-replies/{id}': {
+      get: { summary: 'Ambil detail satu aturan auto-reply', parameters: [idParam()], responses: okRes('Auto reply detail') },
       patch: {
         summary: 'Perbarui aturan auto-reply',
         parameters: [idParam()],
@@ -980,8 +1066,12 @@ function buildAutomationPaths({ jsonReq, okRes, createdRes, pagedParams, qStr, q
       post: { summary: 'Jadwalkan satu pesan terpisah', requestBody: jsonReq({ $ref: '#/components/schemas/ScheduleRequest' }), responses: createdRes('Created') },
     },
     '/api/schedules/{id}': {
+      get: { summary: 'Ambil detail jadwal pesan tunggal', parameters: [idParam()], responses: okRes('Schedule detail') },
       put: { summary: 'Perbarui jadwal pesan tunggal', parameters: [idParam()], requestBody: jsonReq({ $ref: '#/components/schemas/ScheduleRequest' }), responses: okRes('Updated') },
       delete: { summary: 'Hapus jadwal pesan tunggal', parameters: [idParam()], responses: okRes('Deleted') },
+    },
+    '/api/schedules/{id}/clone': {
+      post: { summary: 'Duplikat jadwal pesan tunggal menjadi draft jadwal baru', parameters: [idParam()], requestBody: jsonReq({ type: 'object', properties: { scheduled_at: { type: 'string', format: 'date-time' } } }, false), responses: createdRes('Cloned schedule') },
     },
     '/api/schedules/{id}/cancel': {
       post: { summary: 'Batalkan jadwal pesan pending', parameters: [idParam()], responses: okRes('Cancelled') },
@@ -1017,9 +1107,21 @@ function buildAutomationPaths({ jsonReq, okRes, createdRes, pagedParams, qStr, q
         responses: createdRes('Flow created'),
       },
     },
+    '/api/flows/test': {
+      post: {
+        summary: 'Simulasi eksekusi chatbot flow multi-langkah tanpa mengubah state percakapan',
+        requestBody: jsonReq({ type: 'object', properties: { flow_id: { type: 'integer' }, session_id: { type: 'string' }, message: { type: 'string' }, current_step_id: { type: 'string' }, context: { type: 'object', additionalProperties: true }, steps: { type: 'array', items: { type: 'object' } } } }),
+        responses: okRes('Flow simulation result'),
+      },
+    },
     '/api/flows/{id}': {
+      get: { summary: 'Ambil detail chatbot flow', parameters: [idParam()], responses: okRes('Flow detail') },
       put: { summary: 'Perbarui chatbot flow', parameters: [idParam()], requestBody: jsonReq({ type: 'object', additionalProperties: true }), responses: okRes('Flow updated') },
       delete: { summary: 'Hapus chatbot flow', parameters: [idParam()], responses: okRes('Flow deleted') },
+    },
+    '/api/flows/{id}/states': {
+      get: { summary: 'Daftar sesi percakapan aktif yang sedang berada di dalam chatbot flow', parameters: [idParam()], responses: okRes('Active flow states') },
+      delete: { summary: 'Reset state aktif chatbot flow', parameters: [idParam(), qStr('peer')], responses: okRes('Flow states cleared') },
     },
     '/api/smart-synonyms': {
       get: { summary: 'Daftar kamus sinonim cerdas (global & per sesi)', parameters: [qStr('session_id')], responses: okRes('Smart synonyms') },
@@ -1104,17 +1206,38 @@ function buildSystemUserPaths({ jsonReq, okRes, createdRes, csvRes, binRes, page
     '/api/system/logs/prune': {
       post: { summary: 'Bersihkan log, file media lama & paksa batas disk media (admin)', requestBody: jsonReq({ type: 'object', properties: { days: { type: 'integer', minimum: 1 } } }, false), responses: okRes('Pruned') },
     },
+    '/api/system/logs/files': {
+      get: { summary: 'Daftar file log aplikasi pada direktori LOG_DIR (admin)', responses: okRes('Log files list') },
+    },
+    '/api/system/logs/files/{filename}': {
+      get: { summary: 'Unduh file log tertentu secara aman (admin)', parameters: [{ name: 'filename', in: 'path', required: true, schema: { type: 'string' } }], responses: binRes('Log file', 'text/plain') },
+    },
     '/api/system/backup': {
       get: { summary: 'Unduh snapshot cadangan database SQLite (admin)', responses: binRes('SQLite binary', 'application/x-sqlite3') },
     },
     '/api/system/backups': {
       get: { summary: 'Daftar riwayat arsip backup database SQLite terkelola (admin)', responses: okRes('Backup history') },
     },
+    '/api/system/backups/{id}/download': {
+      get: { summary: 'Unduh file arsip backup tertentu dari riwayat (admin)', parameters: [idParam()], responses: binRes('Backup archive', 'application/octet-stream') },
+    },
     '/api/system/backups/run': {
       post: { summary: 'Jalankan snapshot backup SQLite terkompresi & terenkripsi opsional (admin)', requestBody: jsonReq({ type: 'object', properties: { encrypt: { type: 'boolean' } } }, false), responses: createdRes('Backup created') },
     },
     '/api/system/backups/restore': {
       post: { summary: 'Pulihkan database SQLite dari arsip backup dengan PRAGMA integrity_check & pre-restore snapshot (admin)', requestBody: jsonReq({ type: 'object', properties: { backup_id: { type: 'integer' }, filename: { type: 'string' } } }), responses: okRes('Backup restored') },
+    },
+    '/api/system/backups/{id}': {
+      delete: { summary: 'Hapus riwayat & file arsip backup dari penyimpanan (admin)', parameters: [idParam()], responses: okRes('Backup deleted') },
+    },
+    '/api/system/database/vacuum': {
+      post: { summary: 'Optimasi & susutkan ukuran database SQLite dengan PRAGMA wal_checkpoint + VACUUM (admin)', responses: okRes('Vacuum complete') },
+    },
+    '/api/system/cache/prune': {
+      post: { summary: 'Bersihkan cache sementara Chromium, .wwebjs_cache, dan ubin peta kedaluwarsa (admin)', responses: okRes('Caches pruned') },
+    },
+    '/api/system/webhooks/reset-circuits': {
+      post: { summary: 'Reset seluruh status circuit breaker pengiriman webhook (admin)', responses: okRes('Circuits reset') },
     },
   };
 }
@@ -1152,6 +1275,9 @@ function buildOpenApiSpec(origin = 'http://localhost:3000') {
           required: ['to'],
           properties: {
             session_id: { type: 'string', example: 'cs-utama' },
+            session_pool: { type: 'array', items: { type: 'string' } },
+            session_category: { type: 'string' },
+            routing_strategy: { type: 'string', enum: ['round_robin', 'least_used_quota', 'sticky_peer'] },
             to: { type: 'string', example: '6281234567890' },
             message: { type: 'string' },
             mediaUrl: { type: 'string' },
@@ -1193,19 +1319,45 @@ function buildOpenApiSpec(origin = 'http://localhost:3000') {
               type: 'object',
               properties: { name: { type: 'string' }, startTime: { type: 'string', format: 'date-time' }, endTime: { type: 'string', format: 'date-time' }, description: { type: 'string' }, location: { type: 'string' } },
             },
+            template: {
+              type: 'object',
+              properties: { name: { type: 'string' }, language: { type: 'object' }, components: { type: 'array', items: { type: 'object' } } },
+            },
+            interactive: {
+              type: 'object',
+              properties: { type: { type: 'string' }, body: { type: 'object' }, action: { type: 'object' } },
+            },
           },
         },
         BulkSendRequest: {
           type: 'object',
           properties: {
             session_id: { type: 'string' },
+            session_pool: { type: 'array', items: { type: 'string' } },
+            session_category: { type: 'string' },
+            routing_strategy: { type: 'string', enum: ['round_robin', 'least_used_quota', 'sticky_peer'] },
             recipients: { type: 'array', items: { oneOf: [{ type: 'string' }, { type: 'object' }] } },
             tag_id: { type: 'integer' },
             contact_ids: { type: 'array', items: { type: 'integer' } },
             message: { type: 'string' },
             template_id: { type: 'integer' },
             variants: { type: 'array', items: { type: 'string' } },
+            mediaUrl: { type: 'string' },
+            mediaBase64: { type: 'string' },
+            mimetype: { type: 'string' },
+            filename: { type: 'string' },
+            caption: { type: 'string' },
             mediaItems: { type: 'array', items: { $ref: '#/components/schemas/MediaItem' } },
+            sendAudioAsVoice: { type: 'boolean' },
+            sendMediaAsDocument: { type: 'boolean' },
+            sendMediaAsSticker: { type: 'boolean' },
+            sendMediaAsHd: { type: 'boolean' },
+            isViewOnce: { type: 'boolean' },
+            sendVideoAsGif: { type: 'boolean' },
+            contact: { type: 'object', properties: { name: { type: 'string' }, phone: { type: 'string' }, vcard: { type: 'string' } } },
+            location: { type: 'object', properties: { latitude: { type: 'number' }, longitude: { type: 'number' }, name: { type: 'string' }, address: { type: 'string' } } },
+            poll: { type: 'object', properties: { title: { type: 'string' }, options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 12 }, allowMultipleAnswers: { type: 'boolean' } } },
+            event: { type: 'object', properties: { name: { type: 'string' }, startTime: { type: 'string', format: 'date-time' }, endTime: { type: 'string', format: 'date-time' }, description: { type: 'string' }, location: { type: 'string' } } },
             forceQueue: { type: 'boolean' },
             simulateTyping: { type: 'boolean' },
             delayMs: { type: 'integer', minimum: 0, maximum: 600000 },
@@ -1245,7 +1397,7 @@ function resolveFolderGroup(apiPath) {
   if (apiPath.startsWith('/api/sessions')) return 'Sessions, Status & Profile';
   if (apiPath.includes('/conversations') || apiPath.includes('/inbox') || apiPath.includes('/notes') || apiPath === '/api/messages/star') return 'Team Inbox';
   if (apiPath.startsWith('/api/messages')) return 'Messages, Queues & Analytics';
-  if (apiPath.startsWith('/api/templates') || apiPath.startsWith('/api/message-tokens') || apiPath.startsWith('/api/auto-replies') || apiPath.startsWith('/api/schedules') || apiPath.startsWith('/api/campaigns')) return 'Automation & Campaigns';
+  if (apiPath.startsWith('/api/templates') || apiPath.startsWith('/api/message-tokens') || apiPath.startsWith('/api/auto-replies') || apiPath.startsWith('/api/schedules') || apiPath.startsWith('/api/campaigns') || apiPath.startsWith('/api/flows') || apiPath.startsWith('/api/smart-synonyms')) return 'Automation & Campaigns';
   if (apiPath.startsWith('/api/users') || apiPath.startsWith('/api/system')) return 'System & Admin';
   return 'Health & Docs';
 }

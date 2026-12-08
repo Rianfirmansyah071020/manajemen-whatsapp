@@ -476,7 +476,8 @@ export function getStatusMeta(status) {
     connected: { label: 'Terhubung', icon: 'check-circle-2', badgeClass: 'app-badge app-badge-emerald' },
     qr_ready: { label: 'Menunggu Scan QR', icon: 'qr-code', badgeClass: 'app-badge app-badge-amber' },
     connecting: { label: 'Menyambungkan', icon: 'loader', badgeClass: 'app-badge app-badge-amber', iconClass: 'app-spin' },
-    authenticated: { label: 'Sinkronisasi', icon: 'smartphone', badgeClass: 'app-badge app-badge-emerald' },
+    authenticated: { label: 'Sinkronisasi WA', icon: 'refresh-cw', badgeClass: 'app-badge app-badge-indigo', iconClass: 'app-spin' },
+    hibernated: { label: 'Hibernasi', icon: 'moon', badgeClass: 'app-badge app-badge-neutral' },
     qr_timeout: { label: 'QR Kedaluwarsa', icon: 'clock', badgeClass: 'app-badge app-badge-danger' },
     auth_failed: { label: 'Autentikasi Gagal', icon: 'shield-alert', badgeClass: 'app-badge app-badge-danger' },
     error: { label: 'Gangguan Sesi', icon: 'alert-triangle', badgeClass: 'app-badge app-badge-danger' },
@@ -527,7 +528,7 @@ function formatByteSize(bytes) {
   return `${n} B`;
 }
 
-export function renderMediaPreviewBox(previewBoxEl, items, onRemoveAt, onClearAll) {
+export function renderMediaPreviewBox(previewBoxEl, items, onRemoveAt, onClearAll, onMove) {
   if (!previewBoxEl) return;
   const list = Array.isArray(items) ? items : items ? [items] : [];
   if (list.length === 0) {
@@ -544,6 +545,11 @@ export function renderMediaPreviewBox(previewBoxEl, items, onRemoveAt, onClearAl
       const thumbHtml = isImage
         ? `<img src="${escapeHtml(uploadedObj.previewDataUrl)}" alt="Pratinjau ${escapeHtml(uploadedObj.filename || 'lampiran')}" class="w-11 h-11 rounded-md object-cover border border-[var(--border-subtle)] shrink-0" />`
         : '<span class="w-11 h-11 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-subtle)] flex items-center justify-center app-text-secondary shrink-0" aria-hidden="true"><i data-lucide="file-text" class="w-5 h-5"></i></span>';
+      const reorderBtns =
+        list.length > 1
+          ? `<button type="button" data-move-media-up="${idx}" ${idx === 0 ? 'disabled' : ''} aria-label="Naikkan urutan" class="app-btn app-btn-xs app-btn-secondary shrink-0 px-2" title="Naikkan urutan">&uarr;</button>
+             <button type="button" data-move-media-down="${idx}" ${idx === list.length - 1 ? 'disabled' : ''} aria-label="Turunkan urutan" class="app-btn app-btn-xs app-btn-secondary shrink-0 px-2" title="Turunkan urutan">&darr;</button>`
+          : '';
       return `
         <div class="py-1.5 space-y-1.5 ${idx > 0 ? 'border-t border-[var(--border-subtle)]' : ''}">
           <div class="flex items-center justify-between gap-2.5">
@@ -551,10 +557,13 @@ export function renderMediaPreviewBox(previewBoxEl, items, onRemoveAt, onClearAl
               ${thumbHtml}
               <div class="min-w-0">
                 <p class="font-semibold app-text-primary truncate">${escapeHtml(uploadedObj.filename || `lampiran-${idx + 1}`)}</p>
-                <p class="font-mono text-[11px] app-text-muted">${escapeHtml(uploadedObj.mimetype || 'file')} | ${escapeHtml(formatByteSize(uploadedObj.size))}</p>
+                <p class="font-mono text-[11px] app-text-muted">${escapeHtml(uploadedObj.mimetype || 'file')} | ${escapeHtml(formatByteSize(uploadedObj.size))}${uploadedObj.compressed ? ' (terkompres)' : ''}</p>
               </div>
             </div>
-            <button type="button" data-remove-media-idx="${idx}" aria-label="Hapus ${escapeHtml(uploadedObj.filename || 'file')}" class="app-btn app-btn-xs app-btn-secondary shrink-0"><i data-lucide="trash-2" class="w-3.5 h-3.5 text-[var(--danger-text)] shrink-0" aria-hidden="true"></i><span>Hapus</span></button>
+            <div class="flex items-center gap-1 shrink-0">
+              ${reorderBtns}
+              <button type="button" data-remove-media-idx="${idx}" aria-label="Hapus ${escapeHtml(uploadedObj.filename || 'file')}" class="app-btn app-btn-xs app-btn-secondary shrink-0"><i data-lucide="trash-2" class="w-3.5 h-3.5 text-[var(--danger-text)] shrink-0" aria-hidden="true"></i><span>Hapus</span></button>
+            </div>
           </div>
           ${
             list.length > 1
@@ -583,6 +592,18 @@ export function renderMediaPreviewBox(previewBoxEl, items, onRemoveAt, onClearAl
       if (typeof onRemoveAt === 'function') onRemoveAt(Number(btn.dataset.removeMediaIdx));
     });
   });
+  previewBoxEl.querySelectorAll('[data-move-media-up]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.moveMediaUp);
+      if (typeof onMove === 'function' && idx > 0) onMove(idx, idx - 1);
+    });
+  });
+  previewBoxEl.querySelectorAll('[data-move-media-down]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.moveMediaDown);
+      if (typeof onMove === 'function' && idx < list.length - 1) onMove(idx, idx + 1);
+    });
+  });
   previewBoxEl.querySelectorAll('[data-caption-media-idx]').forEach((input) => {
     input.addEventListener('input', () => {
       const targetItem = list[Number(input.dataset.captionMediaIdx)];
@@ -594,7 +615,48 @@ export function renderMediaPreviewBox(previewBoxEl, items, onRemoveAt, onClearAl
   });
 }
 
-export async function readFilesIntoMediaSlot(fileList, slotKey, { maxMb = 12, maxItems = 10, maxTotalMb = 30 } = {}) {
+async function compressImageDataUrlIfNeeded(file, origDataUrl, { thresholdBytes = 1.5 * 1024 * 1024, maxDim = 1600, quality = 0.82 } = {}) {
+  const mime = String(file?.type || '').toLowerCase();
+  if (!mime.startsWith('image/') || mime.includes('gif') || mime.includes('svg') || Number(file?.size || 0) <= thresholdBytes) {
+    return null;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) return resolve(null);
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(null);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const outUrl = canvas.toDataURL('image/jpeg', quality);
+        const approxBytes = Math.round((outUrl.length * 3) / 4);
+        if (approxBytes < Number(file.size || 0) * 0.92) {
+          return resolve({
+            dataUrl: outUrl,
+            mimetype: 'image/jpeg',
+            size: approxBytes,
+            filename: String(file.name || 'image').replace(/\.[^.]+$/, '') + '.jpg',
+          });
+        }
+        return resolve(null);
+      } catch {
+        return resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = origDataUrl;
+  });
+}
+
+export async function readFilesIntoMediaSlot(fileList, slotKey, { maxMb = 12, maxItems = 10, maxTotalMb = 30, autoCompress = false } = {}) {
   const files = Array.from(fileList || []);
   if (files.length === 0) return state.uploadedMedia[slotKey] || [];
   if (!Array.isArray(state.uploadedMedia[slotKey])) {
@@ -607,28 +669,51 @@ export async function readFilesIntoMediaSlot(fileList, slotKey, { maxMb = 12, ma
       showToast(`Maksimal ${maxItems} file media per pesan`, 'warn');
       break;
     }
-    if (file.size > maxMb * 1024 * 1024) {
+    const rawLimitMb = autoCompress && String(file.type || '').startsWith('image/') ? Math.max(maxMb, 20) : maxMb;
+    if (file.size > rawLimitMb * 1024 * 1024) {
       showToast(`File "${file.name}" melebihi batas ${maxMb} MB`, 'error');
       continue;
     }
-    const currentTotal = current.reduce((acc, it) => acc + Number(it.size || 0), 0);
-    if (currentTotal + file.size > maxTotalMb * 1024 * 1024) {
-      showToast(`Total ukuran lampiran melebihi batas ${maxTotalMb} MB`, 'error');
-      break;
-    }
-    const dataUrl = await new Promise((resolve, reject) => {
+    let dataUrl = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ''));
       reader.onerror = () => reject(new Error('Gagal membaca file'));
       reader.readAsDataURL(file);
     });
+    let finalMime = file.type || 'application/octet-stream';
+    let finalName = file.name;
+    let finalSize = file.size;
+    let compressed = false;
+
+    if (autoCompress) {
+      const compRes = await compressImageDataUrlIfNeeded(file, dataUrl);
+      if (compRes) {
+        dataUrl = compRes.dataUrl;
+        finalMime = compRes.mimetype;
+        finalName = compRes.filename;
+        finalSize = compRes.size;
+        compressed = true;
+      }
+    }
+
+    if (finalSize > maxMb * 1024 * 1024) {
+      showToast(`File "${finalName}" melebihi batas ${maxMb} MB setelah kompresi`, 'error');
+      continue;
+    }
+    const currentTotal = current.reduce((acc, it) => acc + Number(it.size || 0), 0);
+    if (currentTotal + finalSize > maxTotalMb * 1024 * 1024) {
+      showToast(`Total ukuran lampiran melebihi batas ${maxTotalMb} MB`, 'error');
+      break;
+    }
+
     const commaIdx = dataUrl.indexOf(',');
     current.push({
       base64: commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : dataUrl,
-      mimetype: file.type || 'application/octet-stream',
-      filename: file.name,
-      size: file.size,
-      previewDataUrl: (file.type || '').startsWith('image/') ? dataUrl : null,
+      mimetype: finalMime,
+      filename: finalName,
+      size: finalSize,
+      compressed,
+      previewDataUrl: finalMime.startsWith('image/') ? dataUrl : null,
     });
   }
   return current;
@@ -642,7 +727,8 @@ export function bindMediaUploadControl(
   slotKey,
   maxMb = 12,
   previewBoxEl = null,
-  maxItems = 10
+  maxItems = 10,
+  extraOpts = {}
 ) {
   if (!modeEl || !fileInputEl) return;
   if (!Array.isArray(state.uploadedMedia[slotKey])) {
@@ -661,8 +747,16 @@ export function bindMediaUploadControl(
         state.uploadedMedia[slotKey] = [];
         fileInputEl.value = '';
         syncPreview();
+      },
+      (fromIdx, toIdx) => {
+        const arr = state.uploadedMedia[slotKey];
+        if (!Array.isArray(arr) || fromIdx < 0 || toIdx < 0 || fromIdx >= arr.length || toIdx >= arr.length) return;
+        const [moved] = arr.splice(fromIdx, 1);
+        arr.splice(toIdx, 0, moved);
+        syncPreview();
       }
     );
+    modeEl.dispatchEvent(new CustomEvent('wa:media-slot-changed', { bubbles: true, detail: { slotKey } }));
   };
 
   modeEl.addEventListener('change', () => {
@@ -678,9 +772,12 @@ export function bindMediaUploadControl(
     }
   });
 
+  modeEl.addEventListener('wa:media-slot-refresh', syncPreview);
+
   fileInputEl.addEventListener('change', async (e) => {
     try {
-      await readFilesIntoMediaSlot(e.target.files, slotKey, { maxMb, maxItems });
+      const autoCompress = extraOpts?.compressCheckboxEl ? Boolean(extraOpts.compressCheckboxEl.checked) : true;
+      await readFilesIntoMediaSlot(e.target.files, slotKey, { maxMb, maxItems, autoCompress });
     } catch (err) {
       showToast(err.message || 'Gagal membaca file lampiran', 'error');
     } finally {
@@ -734,13 +831,16 @@ export function parseMediaUrlsInput(rawUrlText) {
     .filter(Boolean);
 }
 
-export function attachMediaToPayload(payload, mode, rawUrlText, uploadedItems, captionText) {
+export function attachMediaToPayload(payload, mode, rawUrlText, uploadedItems, captionText, urlMetaMap = null) {
   if (mode === 'url' && rawUrlText) {
     const urls = parseMediaUrlsInput(rawUrlText);
     if (urls.length > 0) {
       payload.mediaUrl = urls[0];
       payload.media_url = urls[0];
-      payload.mediaItems = urls.map((u) => ({ mediaUrl: u }));
+      payload.mediaItems = urls.map((u) => {
+        const meta = urlMetaMap instanceof Map ? urlMetaMap.get(u) : null;
+        return meta?.caption ? { mediaUrl: u, caption: meta.caption } : { mediaUrl: u };
+      });
       if (captionText) payload.caption = captionText;
     }
   } else if (mode === 'file') {

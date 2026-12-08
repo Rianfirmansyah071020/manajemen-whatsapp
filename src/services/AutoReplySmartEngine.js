@@ -637,13 +637,32 @@ function evaluateSmartClause(clause, currentParsed, contextTokens = []) {
   };
 }
 
-function evaluateSmartKeywordMatch(rawKeyword, text, contextMessages = [], sessionId = null) {
-  const currentParsed = tokenizeSmartText(text, sessionId);
-  if (currentParsed.tokens.length === 0) return { matched: false, score: 0, rankingScore: 0 };
+const smartClauseCache = new Map();
+const safeRegexCache = new Map();
+const MAX_RULE_CACHE_ENTRIES = 500;
 
-  const clauses = parseSmartClauses(rawKeyword, sessionId);
-  if (clauses.length === 0) return { matched: false, score: 0, rankingScore: 0 };
+function getCachedSmartClauses(rawKeyword, sessionId) {
+  const key = `${sessionId || ''}:${rawKeyword}`;
+  if (smartClauseCache.has(key)) return smartClauseCache.get(key);
+  const parsed = parseSmartClauses(rawKeyword, sessionId);
+  if (smartClauseCache.size >= MAX_RULE_CACHE_ENTRIES) {
+    smartClauseCache.clear();
+  }
+  smartClauseCache.set(key, parsed);
+  return parsed;
+}
 
+function getCachedSafeRegex(rawKeyword) {
+  if (safeRegexCache.has(rawKeyword)) return safeRegexCache.get(rawKeyword);
+  const chk = MessageComposer.validateSafeRegexPattern(rawKeyword);
+  if (safeRegexCache.size >= MAX_RULE_CACHE_ENTRIES) {
+    safeRegexCache.clear();
+  }
+  safeRegexCache.set(rawKeyword, chk);
+  return chk;
+}
+
+function buildContextTokenList(contextMessages = [], sessionId = null) {
   const contextTokens = [];
   for (const cm of Array.isArray(contextMessages) ? contextMessages : []) {
     const content = typeof cm === 'string' ? cm : cm?.content;
@@ -655,6 +674,17 @@ function evaluateSmartKeywordMatch(rawKeyword, text, contextMessages = [], sessi
       }
     }
   }
+  return contextTokens;
+}
+
+function evaluateSmartKeywordMatch(rawKeyword, text, contextMessages = [], sessionId = null, precomputed = null) {
+  const currentParsed = precomputed?.currentParsed || tokenizeSmartText(text, sessionId);
+  if (currentParsed.tokens.length === 0) return { matched: false, score: 0, rankingScore: 0 };
+
+  const clauses = getCachedSmartClauses(rawKeyword, sessionId);
+  if (clauses.length === 0) return { matched: false, score: 0, rankingScore: 0 };
+
+  const contextTokens = precomputed?.contextTokens || buildContextTokenList(contextMessages, sessionId);
 
   let best = null;
   for (const clause of clauses) {
@@ -679,7 +709,7 @@ function evaluateSmartKeywordMatch(rawKeyword, text, contextMessages = [], sessi
   };
 }
 
-function evaluateRuleMatch(rule, text, hasText = true, contextMessages = []) {
+function evaluateRuleMatch(rule, text, hasText = true, contextMessages = [], precomputed = null) {
   if (!hasText || !text || !rule) return { matched: false, score: 0, rankingScore: 0 };
   const rawKeyword = String(rule.keyword || '').trim();
   if (!rawKeyword) return { matched: false, score: 0, rankingScore: 0 };
@@ -695,8 +725,9 @@ function evaluateRuleMatch(rule, text, hasText = true, contextMessages = []) {
   }
 
   if (rule.match_type === 'regex') {
-    const check = MessageComposer.validateSafeRegexPattern(rawKeyword);
+    const check = getCachedSafeRegex(rawKeyword);
     if (!check.ok || !check.regex) return { matched: false, score: 0, rankingScore: 0 };
+    if (check.regex.global || check.regex.sticky) check.regex.lastIndex = 0;
     const matched = check.regex.test(text);
     return {
       matched,
@@ -707,7 +738,7 @@ function evaluateRuleMatch(rule, text, hasText = true, contextMessages = []) {
   }
 
   if (rule.match_type === 'smart') {
-    return evaluateSmartKeywordMatch(rawKeyword, text, contextMessages, rule.session_id || null);
+    return evaluateSmartKeywordMatch(rawKeyword, text, contextMessages, rule.session_id || null, precomputed);
   }
 
   // Legacy 'contains'
@@ -723,9 +754,21 @@ function evaluateRuleMatch(rule, text, hasText = true, contextMessages = []) {
 
 function selectBestMatchingRule(rules = [], text, { hasText = true, contextMessages = [] } = {}) {
   const candidates = [];
+  const precomputedBySession = new Map();
+  const hasAnySmart = rules.some((r) => r?.match_type === 'smart');
+  if (hasAnySmart && hasText && text) {
+    const sessionIds = new Set(rules.filter((r) => r?.match_type === 'smart').map((r) => r.session_id || ''));
+    for (const sid of sessionIds) {
+      precomputedBySession.set(sid, {
+        currentParsed: tokenizeSmartText(text, sid || null),
+        contextTokens: buildContextTokenList(contextMessages, sid || null),
+      });
+    }
+  }
   for (let idx = 0; idx < rules.length; idx += 1) {
     const rule = rules[idx];
-    const evalRes = evaluateRuleMatch(rule, text, hasText, contextMessages);
+    const pre = rule?.match_type === 'smart' ? precomputedBySession.get(rule.session_id || '') || null : null;
+    const evalRes = evaluateRuleMatch(rule, text, hasText, contextMessages, pre);
     if (evalRes.matched) {
       candidates.push({
         rule,

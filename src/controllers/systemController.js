@@ -12,6 +12,8 @@ const mediaStore = require('../utils/mediaStore');
 const { streamCsvExport } = require('../utils/csvStream');
 const { buildOpenApiSpec, buildPostmanCollection } = require('../utils/openapiSpec');
 const { sendServerError } = require('../utils/errorSanitizer');
+const MessageComposer = require('../services/MessageComposerService');
+const { resolveLoggerDir } = require('../utils/logger');
 
 async function getMetrics(req, res) {
   try {
@@ -20,7 +22,7 @@ async function getMetrics(req, res) {
     const queueStats = await QueueService.getStats();
     const dbMeta = db.getDbStatsMeta();
     const dailyChart = db.getDailyMessageMetrics(7);
-    const diskUsage = mediaStore.getGatewayDiskMetrics();
+    const diskUsage = await mediaStore.getGatewayDiskMetricsAsync();
     const totalDiskBytes = (dbMeta.sizeBytes || 0) + (diskUsage.totalNonDbBytes || 0);
     const toMb = (b) => Number(((b || 0) / (1024 * 1024)).toFixed(2));
     return res.json({
@@ -31,6 +33,7 @@ async function getMetrics(req, res) {
         queueMode: queueStats.mode,
         redis: getRedisStatus(),
         activeBrowsers: SessionManager.clients.size,
+        webhooks: WebhookService.getMetrics(),
         database: {
           sizeBytes: dbMeta.sizeBytes || 0,
           sizeMB: toMb(dbMeta.sizeBytes || 0),
@@ -45,6 +48,10 @@ async function getMetrics(req, res) {
           cacheMB: toMb(diskUsage.cacheBytes),
           logBytes: diskUsage.logBytes,
           logMB: toMb(diskUsage.logBytes),
+          backupBytes: diskUsage.backupBytes || 0,
+          backupMB: toMb(diskUsage.backupBytes || 0),
+          geoCacheBytes: diskUsage.geoCacheBytes || 0,
+          geoCacheMB: toMb(diskUsage.geoCacheBytes || 0),
           totalBytes: totalDiskBytes,
           totalMB: toMb(totalDiskBytes),
         },
@@ -314,6 +321,64 @@ async function updateSettings(req, res) {
       patch.registration_default_max_sessions = String(Math.floor(regQuota));
     }
 
+    if (body.admin_alert_wa_number !== undefined) {
+      const rawWa = String(body.admin_alert_wa_number || '').trim();
+      if (!rawWa) {
+        patch.admin_alert_wa_number = '';
+      } else {
+        let digits = rawWa.replace(/\D/g, '');
+        if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+        if (digits.length < 8 || digits.length > 16) {
+          return res.status(400).json({
+            success: false,
+            error: 'admin_alert_wa_number harus nomor WhatsApp valid (8-16 digit)',
+          });
+        }
+        patch.admin_alert_wa_number = digits;
+      }
+    }
+
+    if (body.admin_alert_wa_session_id !== undefined) {
+      const waSid = String(body.admin_alert_wa_session_id || '').trim();
+      if (waSid && !db.getSessionById(waSid)) {
+        return res.status(404).json({
+          success: false,
+          error: `Sesi pengirim alert WhatsApp "${waSid}" tidak ditemukan`,
+        });
+      }
+      patch.admin_alert_wa_session_id = waSid;
+    }
+
+    if (body.auto_backup_cron !== undefined) {
+      const cronExpr = String(body.auto_backup_cron || '').trim();
+      if (cronExpr) {
+        const cronCheck = MessageComposer.validateCronExpression(cronExpr);
+        if (!cronCheck.ok) {
+          return res.status(400).json({
+            success: false,
+            error: `auto_backup_cron tidak valid: ${cronCheck.error}`,
+          });
+        }
+      }
+      patch.auto_backup_cron = cronExpr;
+    }
+
+    if (body.max_browser_rss_mb !== undefined) {
+      const rssMb = Number(body.max_browser_rss_mb);
+      if (!Number.isFinite(rssMb) || rssMb < 0 || rssMb > 65536) {
+        return res.status(400).json({
+          success: false,
+          error: 'max_browser_rss_mb harus bernilai 0 hingga 65536 MB',
+        });
+      }
+      patch.max_browser_rss_mb = String(Math.floor(rssMb));
+    }
+
+    if (body.chromium_cache_prune_enabled !== undefined) {
+      patch.chromium_cache_prune_enabled =
+        db.parseStrictBoolean(body.chromium_cache_prune_enabled, true) === true ? 'true' : 'false';
+    }
+
     const updated = db.setGatewaySettings(patch);
     db.createAuditLog({
       actor: req.auth.actor || 'system',
@@ -514,6 +579,163 @@ async function restoreBackup(req, res) {
   }
 }
 
+async function downloadBackupById(req, res) {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ success: false, error: 'ID backup tidak valid' });
+    }
+    const { row, filePath } = await BackupService.getBackupDownloadInfo(id);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'system.backup_download_by_id',
+      target: row.filename,
+      detail: `Backup #${id} (${row.size_bytes} bytes)`,
+      ip_address: req.ip || null,
+    });
+    return res.download(filePath, row.filename);
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, error: err.message });
+    }
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteBackupRecord(req, res) {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ success: false, error: 'ID backup tidak valid' });
+    }
+    const existing = db.getBackupHistoryById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Riwayat backup tidak ditemukan' });
+    }
+    const deleted = await BackupService.deleteBackupRecordAndFile(id);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'system.backup_delete',
+      target: existing.filename,
+      detail: `Hapus riwayat & file backup #${id}`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: { deleted: Boolean(deleted), id } });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function vacuumDatabase(req, res) {
+  try {
+    const result = db.vacuumDatabase();
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'system.database_vacuum',
+      target: 'gateway.db',
+      detail: `Hemat ${result.freedBytes || 0} bytes`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function pruneSystemCaches(req, res) {
+  try {
+    const result = await mediaStore.pruneChromiumAndGeoCachesAsync({
+      wwebjsMaxAgeDays: req.body?.wwebjsMaxAgeDays,
+      geoMaxAgeDays: req.body?.geoMaxAgeDays,
+    });
+    mediaStore.invalidateDiskMetricsCache();
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'system.cache_prune',
+      target: 'chromium_geo_cache',
+      detail: `Hapus ${result.removedFiles || 0} file cache (${result.freedBytes || 0} bytes)`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function resetWebhookCircuits(req, res) {
+  try {
+    const result = WebhookService.resetAllCircuits();
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'system.webhooks_reset_circuits',
+      target: 'circuit_breaker',
+      detail: `Reset ${result.cleared || 0} circuit state`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function listGatewayLogFiles(req, res) {
+  try {
+    const logDir = resolveLoggerDir();
+    let entries = [];
+    try {
+      entries = await fs.promises.readdir(logDir, { withFileTypes: true });
+    } catch {
+      return res.json({ success: true, data: { logDir, files: [] } });
+    }
+    const files = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^[a-zA-Z0-9._-]+\.(?:log|txt)$/.test(entry.name)) continue;
+      const fullPath = path.join(logDir, entry.name);
+      try {
+        const st = await fs.promises.stat(fullPath);
+        files.push({
+          filename: entry.name,
+          sizeBytes: st.size,
+          modifiedAt: st.mtime.toISOString(),
+        });
+      } catch {}
+    }
+    files.sort((a, b) => (a.modifiedAt < b.modifiedAt ? 1 : -1));
+    return res.json({ success: true, data: { logDir, files } });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function downloadGatewayLogFile(req, res) {
+  try {
+    const rawName = String(req.params.filename || '').trim();
+    const safeName = path.basename(rawName);
+    if (!safeName || safeName !== rawName || !/^[a-zA-Z0-9._-]+\.(?:log|txt)$/.test(safeName)) {
+      return res.status(400).json({ success: false, error: 'Nama file log tidak valid' });
+    }
+    const logDir = path.resolve(resolveLoggerDir());
+    const targetPath = path.resolve(logDir, safeName);
+    if (!targetPath.startsWith(`${logDir}${path.sep}`)) {
+      return res.status(403).json({ success: false, error: 'Akses path log ditolak' });
+    }
+    try {
+      await fs.promises.access(targetPath, fs.constants.R_OK);
+    } catch {
+      return res.status(404).json({ success: false, error: 'File log tidak ditemukan' });
+    }
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'system.log_file_download',
+      target: safeName,
+      ip_address: req.ip || null,
+    });
+    return res.download(targetPath, safeName);
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 async function listGlobalBlocklist(req, res) {
   try {
     const result = db.listGlobalBlocklist({
@@ -607,6 +829,13 @@ module.exports = {
   listBackups,
   runBackupNow,
   restoreBackup,
+  downloadBackupById,
+  deleteBackupRecord,
+  vacuumDatabase,
+  pruneSystemCaches,
+  resetWebhookCircuits,
+  listGatewayLogFiles,
+  downloadGatewayLogFile,
   getOpenApiSpec,
   getPostmanCollection,
   listGlobalBlocklist,

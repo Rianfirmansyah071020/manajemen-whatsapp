@@ -60,6 +60,7 @@ import {
   handleInboxMetaUpdatedEvent,
   handleInboxNoteEvent,
   handleInboxPresenceEvent,
+  handleLiveMessageForHistory,
   handleLiveMessageForInbox,
   handlePollVoteEvent,
   loadHistoryTable,
@@ -100,6 +101,9 @@ const MODAL_IDS = [
   'groupsModal',
   'waStatusProfileModal',
   'inboxContactModal',
+  'inboxRichModal',
+  'mapPickerModal',
+  'vcardPickerModal',
   'duplicateContactsModal',
   'campaignRunsModal',
   'messageDetailModal',
@@ -116,7 +120,11 @@ const scheduleSessionsRefresh = debounce(() => {
 
 const scheduleHistoryRefresh = debounce(() => {
   if (state.authType && state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'main') {
-    loadHistoryTable(state.historyPagination.page);
+    const activePage =
+      state.historyViewMode === 'flat'
+        ? state.historyPagination.page
+        : state.historyGroupedPagination.page;
+    loadHistoryTable(activePage);
   }
 }, 1100);
 
@@ -138,10 +146,22 @@ function wireModuleBridges() {
   registerPolicyUiRenderer(renderRegistrationPolicyUi);
 
   registerViewLoader('dasbor', () => {
+    if (
+      state.sessions.length === 0 ||
+      state.sessions.some((s) => ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status))
+    ) {
+      loadSessions({ silent: true });
+    }
     loadDashboardAnalytics();
   });
 
   registerViewLoader('kirim', () => {
+    if (
+      state.sessions.length === 0 ||
+      state.sessions.some((s) => ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status))
+    ) {
+      loadSessions({ silent: true });
+    }
     syncBulkTargetModeUi();
     syncCampTargetModeUi();
     loadTemplateOptions();
@@ -220,6 +240,7 @@ function wireModuleBridges() {
     renderHistoryTable,
     scheduleSessionsRefresh,
     scheduleHistoryRefresh,
+    handleLiveMessageForHistory,
     handleLiveMessageForInbox,
     handlePollVoteEvent,
     handleInboxPresenceEvent,
@@ -366,6 +387,7 @@ async function init() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && state.authType && state.currentRoute === '/dashboard') {
       loadHealthMetrics();
+      loadSessions({ silent: true });
     }
   });
 

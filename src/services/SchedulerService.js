@@ -7,6 +7,7 @@ const WebhookService = require('./WebhookService');
 const BackupService = require('./BackupService');
 const { normalizePhoneDigits } = require('./SessionManager');
 const mediaStore = require('../utils/mediaStore');
+const { formatRichContentSummary } = require('../utils/richPayload');
 const { appendFileLog } = require('../utils/logger');
 
 const GRACE_WINDOW_MS = 15 * 60 * 1000;
@@ -101,15 +102,31 @@ class SchedulerService {
           targets.push(mapContactRow(c));
         }
       }
+      const existingIdSet = new Set();
+      const idsToLookup = Array.from(
+        new Set(
+          candidateDigitStrings
+            .map((s) => Number(s))
+            .filter((n) => Number.isInteger(n) && n > 0 && n <= 100000000 && !matchedIdSet.has(n))
+        )
+      );
+      if (idsToLookup.length > 0 && typeof db.getDb === 'function') {
+        const conn = db.getDb();
+        for (let i = 0; i < idsToLookup.length; i += 200) {
+          const chunk = idsToLookup.slice(i, i + 200);
+          const ph = chunk.map(() => '?').join(', ');
+          conn
+            .prepare(`SELECT id FROM session_contacts WHERE session_id = ? AND id IN (${ph})`)
+            .all(campaign.session_id, ...chunk)
+            .forEach((r) => existingIdSet.add(Number(r.id)));
+        }
+      }
       for (const trimmed of candidateDigitStrings) {
         const num = Number(trimmed);
         if (matchedIdSet.has(num)) continue;
         // Skip only if a stored contact with that exact ID exists (even if opted-out).
-        if (num > 0 && num <= 100000000) {
-          const maybeContact = db.getSessionContactById(num);
-          if (maybeContact && String(maybeContact.session_id) === String(campaign.session_id)) {
-            continue;
-          }
+        if (Number.isInteger(num) && existingIdSet.has(num)) {
+          continue;
         }
         directGroupOrPhoneTargets.push(trimmed);
       }
@@ -269,6 +286,10 @@ class SchedulerService {
       const runtime = SessionManager.getState(campaign.session_id);
       const status = runtime.status || session.status;
       if (!['connected', 'connecting', 'authenticated'].includes(status)) {
+        if (status === 'hibernated') {
+          SessionManager.wakeSessionIfHibernated(campaign.session_id).catch(() => {});
+          continue;
+        }
         if (['logged_out', 'auth_failed', 'qr_timeout'].includes(status)) {
           db.updateScheduledCampaign(campaign.id, {
             status: 'failed',
@@ -338,6 +359,7 @@ class SchedulerService {
           campaign.recurrence !== 'once'
             ? MessageComposer.computeNextRecurrence(anchorAt, campaign.recurrence, {
                 advancePast: new Date(),
+                cronExpression: campaign.cron_expression,
               })
             : null;
         db.updateScheduledCampaign(campaign.id, {
@@ -405,10 +427,22 @@ class SchedulerService {
           }
         }
       }
+      if (campaignMediaItems.length > 0 && executableTargets.length > 1) {
+        campaignMediaItems = await this._preStageRemoteMediaItems(campaignMediaItems);
+      }
       const hasMedia = campaignMediaItems.length > 0;
       const primaryMedia = campaignMediaItems[0] || null;
       const effectiveMediaUrl = primaryMedia?.url || null;
       const primaryIsLocal = Boolean(effectiveMediaUrl && String(effectiveMediaUrl).startsWith('local://'));
+      const campaignSendOpts =
+        campaign.send_options && typeof campaign.send_options === 'object' ? campaign.send_options : {};
+      const campSummary = formatRichContentSummary({
+        hasMedia,
+        location: campaignSendOpts.location,
+        poll: campaignSendOpts.poll,
+        contact: campaignSendOpts.contact,
+        event: campaignSendOpts.event,
+      });
 
       const priorDispatched = campaign.dispatched_count || 0;
       const priorFailed = campaign.failed_count || 0;
@@ -449,12 +483,14 @@ class SchedulerService {
             session_id: campaign.session_id,
             direction: 'outbound',
             target_number: target.phone_number,
-            message_type: hasMedia ? 'media' : 'text',
-            content: composed || `[Media Campaign: ${campaign.title}]`,
+            message_type: campSummary.messageType,
+            content: composed || campSummary.preview || `[Media Campaign: ${campaign.title}]`,
             media_url: effectiveMediaUrl,
             media_mime: hasMedia ? primaryMedia?.mimetype || null : null,
             media_filename: hasMedia ? primaryMedia?.filename || null : null,
             media_items: campaignMediaItems,
+            poll_options: campaignSendOpts.poll?.options || [],
+            send_options: Object.keys(campaignSendOpts).length > 0 ? campaignSendOpts : null,
             status: 'queued',
             triggered_by: campaign.created_by
               ? `campaign:${campaign.id}:${campaign.created_by}`
@@ -494,8 +530,6 @@ class SchedulerService {
         } else {
           insertedLogs = db.createMessageLogsBulk(logEntries);
         }
-        const campaignSendOpts =
-          campaign.send_options && typeof campaign.send_options === 'object' ? campaign.send_options : {};
         const enqueuePayloads = insertedLogs.map((logRow, i) => ({
           logId: logRow.id,
           campaignId: campaign.id,
@@ -640,13 +674,18 @@ class SchedulerService {
 
       const dueList = db.getDueScheduledMessages(200);
       const quotaExhaustedSessions = new Set();
+      const sessionTickCache = new Map();
       for (const item of dueList) {
         if (this.shuttingDown) break;
         if (quotaExhaustedSessions.has(item.session_id)) continue;
 
         let logEntry = null;
         try {
-          const session = db.getSessionById(item.session_id);
+          let session = sessionTickCache.get(item.session_id);
+          if (session === undefined) {
+            session = db.getSessionById(item.session_id) || null;
+            sessionTickCache.set(item.session_id, session);
+          }
           if (!session) {
             db.updateScheduledMessageStatus(item.id, 'failed', 'Sesi tidak ditemukan', { clearFirstDue: true });
             continue;
@@ -745,17 +784,28 @@ class SchedulerService {
           const primarySchedMedia = schedMediaItems[0] || null;
           const primarySchedUrl = primarySchedMedia?.url || null;
 
+          const schedSendOpts =
+            item.send_options && typeof item.send_options === 'object' ? item.send_options : {};
+          const schedSummary = formatRichContentSummary({
+            hasMedia: schedMediaItems.length > 0,
+            location: schedSendOpts.location,
+            poll: schedSendOpts.poll,
+            contact: schedSendOpts.contact,
+            event: schedSendOpts.event,
+          });
           const dailyLimit = db.getSessionEffectiveDailyLimit(session);
           const schedLogEntry = {
             session_id: item.session_id,
             direction: 'outbound',
             target_number: item.target_number,
-            message_type: schedMediaItems.length > 0 ? 'media' : 'text',
-            content: composed || (schedMediaItems.length > 0 ? '[Media Terjadwal]' : ''),
+            message_type: schedSummary.messageType,
+            content: composed || schedSummary.preview || (schedMediaItems.length > 0 ? '[Media Terjadwal]' : ''),
             media_url: primarySchedUrl,
             media_mime: primarySchedMedia?.mimetype || null,
             media_filename: primarySchedMedia?.filename || null,
             media_items: schedMediaItems,
+            poll_options: schedSendOpts.poll?.options || [],
+            send_options: Object.keys(schedSendOpts).length > 0 ? schedSendOpts : null,
             status: 'queued',
             triggered_by: item.created_by ? `schedule:${item.created_by}` : `schedule:${item.id}`,
           };
@@ -793,8 +843,6 @@ class SchedulerService {
             logEntry = db.createMessageLog(schedLogEntry);
           }
 
-          const schedSendOpts =
-            item.send_options && typeof item.send_options === 'object' ? item.send_options : {};
           await QueueService.enqueue(item.session_id, {
             logId: logEntry.id,
             to: item.target_number,
@@ -856,40 +904,104 @@ class SchedulerService {
     }
   }
 
+  async _preStageRemoteMediaItems(items = []) {
+    if (!Array.isArray(items) || items.length === 0) return items;
+    const out = [];
+    for (const item of items) {
+      const rawUrl = item?.url || item?.mediaUrl;
+      if (!rawUrl || String(rawUrl).startsWith('local://') || !/^https?:\/\//i.test(String(rawUrl))) {
+        out.push(item);
+        continue;
+      }
+      try {
+        const fetched = await WebhookService._fetchBufferWithSsrfGuard(String(rawUrl), {
+          maxBytes: 20 * 1024 * 1024,
+          timeoutMs: 15000,
+        });
+        const mime =
+          item.mimetype ||
+          fetched.mimetype ||
+          mediaStore.inferMimeFromFilename(item.filename || rawUrl, 'application/octet-stream');
+        if (mediaStore.isAllowedMediaMime(mime)) {
+          const stored = await mediaStore.storeBase64MediaAsync({
+            base64: fetched.buffer.toString('base64'),
+            mimetype: mime,
+            filename: item.filename || 'campaign-media',
+            subdir: 'outbound',
+          });
+          out.push({
+            url: stored.mediaRef,
+            mimetype: stored.mimetype,
+            filename: stored.filename,
+            ...(item.caption !== undefined ? { caption: item.caption } : {}),
+          });
+          continue;
+        }
+      } catch {
+        // Fall back gracefully to direct URL delivery per job if pre-stage fetch fails.
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
   _maybeAutoPrune() {
     const now = Date.now();
     const maxMediaDiskMb = Number(db.getGatewaySetting('max_media_disk_mb', '0')) || 0;
     const alertDiskMb = Number(db.getGatewaySetting('admin_alert_disk_mb', '0')) || 0;
     const autoPruneEnabled = db.getGatewaySetting('auto_prune_enabled', 'false') === 'true';
+    const chromiumCachePrune = db.getGatewaySetting('chromium_cache_prune_enabled', 'true') === 'true';
 
     if (!this.lastDiskCheckAt || now - this.lastDiskCheckAt >= 15 * 60 * 1000) {
       this.lastDiskCheckAt = now;
-      try {
-        if (maxMediaDiskMb > 0) {
-          const protectedRefs = db.getProtectedLocalMediaRefs();
-          const quotaRes = mediaStore.enforceMediaDiskLimit(maxMediaDiskMb, protectedRefs);
-          if (quotaRes.removed > 0) {
-            appendFileLog(
-              'info',
-              `[DiskQuota] Menghapus ${quotaRes.removed} file media lama (${Math.round(quotaRes.freedBytes / 1024)} KB)`
-            );
+      (async () => {
+        try {
+          if (maxMediaDiskMb > 0) {
+            const protectedRefs = db.getProtectedLocalMediaRefs();
+            const quotaRes = mediaStore.enforceMediaDiskLimit(maxMediaDiskMb, protectedRefs);
+            if (quotaRes.removed > 0) {
+              appendFileLog(
+                'info',
+                `[DiskQuota] Menghapus ${quotaRes.removed} file media lama (${Math.round(quotaRes.freedBytes / 1024)} KB)`
+              );
+            }
           }
-        }
-        if (alertDiskMb > 0) {
-          const disk = mediaStore.getGatewayDiskMetrics();
-          const dbMeta = db.getDbStatsMeta();
-          const totalMb = Number((((disk.totalNonDbBytes || 0) + (dbMeta.sizeBytes || 0)) / (1024 * 1024)).toFixed(2));
-          if (totalMb >= alertDiskMb) {
-            WebhookService.dispatchAdminAlert('admin.high_disk_usage', {
-              severity: 'warning',
-              session_id: 'system',
-              totalMB: totalMb,
-              thresholdMB: alertDiskMb,
-            }).catch(() => {});
+          if (alertDiskMb > 0 && typeof mediaStore.getGatewayDiskMetricsAsync === 'function') {
+            const disk = await mediaStore.getGatewayDiskMetricsAsync();
+            const dbMeta = db.getDbStatsMeta();
+            const totalMb = Number((((disk.totalNonDbBytes || 0) + (dbMeta.sizeBytes || 0)) / (1024 * 1024)).toFixed(2));
+            if (totalMb >= alertDiskMb) {
+              WebhookService.dispatchAdminAlert('admin.high_disk_usage', {
+                severity: 'warning',
+                session_id: 'system',
+                totalMB: totalMb,
+                thresholdMB: alertDiskMb,
+              }).catch(() => {});
+            }
           }
+        } catch {
+          // Ignore background disk maintenance error
         }
-      } catch {
-        // Ignore background disk maintenance error
+      })();
+    }
+
+    if (!this.lastCachePruneAt || now - this.lastCachePruneAt >= 24 * 60 * 60 * 1000) {
+      this.lastCachePruneAt = now;
+      if (chromiumCachePrune && typeof mediaStore.pruneChromiumAndGeoCachesAsync === 'function') {
+        mediaStore
+          .pruneChromiumAndGeoCachesAsync({
+            activeSessionIds: new Set(SessionManager.clients.keys()),
+            pruneChromiumCaches: true,
+          })
+          .then((res) => {
+            if (res.removedFiles > 0) {
+              appendFileLog(
+                'info',
+                `[Housekeeping] Memangkas ${res.removedFiles} file cache (${Math.round(res.freedBytes / (1024 * 1024))} MB)`
+              );
+            }
+          })
+          .catch(() => {});
       }
     }
 

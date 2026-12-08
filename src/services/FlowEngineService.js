@@ -39,6 +39,22 @@ function validateFlowSteps(steps) {
       }
     }
   }
+  for (const s of steps) {
+    const id = String(s.id || '').trim();
+    if (s.next && !seenIds.has(String(s.next).trim())) {
+      return { ok: false, error: `Target langkah next "${s.next}" pada langkah "${id}" tidak ditemukan` };
+    }
+    if (s.errorNext && !seenIds.has(String(s.errorNext).trim())) {
+      return { ok: false, error: `Target langkah errorNext "${s.errorNext}" pada langkah "${id}" tidak ditemukan` };
+    }
+    if (Array.isArray(s.branches)) {
+      for (const br of s.branches) {
+        if (br?.next && !seenIds.has(String(br.next).trim())) {
+          return { ok: false, error: `Target cabang "${br.next}" pada langkah "${id}" tidak ditemukan` };
+        }
+      }
+    }
+  }
   return { ok: true };
 }
 
@@ -70,17 +86,49 @@ function interpolateUrlTemplate(template, context) {
   });
 }
 
-function flattenObjectToVars(prefix, obj, target) {
-  if (!obj || typeof obj !== 'object') return;
+function flattenObjectToVars(prefix, obj, target, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 4) return;
   for (const [k, v] of Object.entries(obj)) {
     if (v === null || v === undefined) continue;
-    if (typeof v === 'object' && !Array.isArray(v)) {
-      flattenObjectToVars(`${prefix}_${k}`, v, target);
-    } else if (!Array.isArray(v)) {
+    if (Array.isArray(v)) {
+      const scalarPreview = v
+        .slice(0, 10)
+        .map((item) => (item && typeof item === 'object' ? JSON.stringify(item) : String(item)))
+        .join(', ');
+      target[`${prefix}_${k}`] = scalarPreview;
+      target[`${prefix}.${k}`] = scalarPreview;
+      target[`${prefix}_${k}_count`] = String(v.length);
+      v.slice(0, 5).forEach((item, idx) => {
+        if (item && typeof item === 'object') {
+          flattenObjectToVars(`${prefix}_${k}_${idx}`, item, target, depth + 1);
+        } else {
+          target[`${prefix}_${k}_${idx}`] = String(item);
+        }
+      });
+    } else if (typeof v === 'object') {
+      flattenObjectToVars(`${prefix}_${k}`, v, target, depth + 1);
+    } else {
       target[`${prefix}_${k}`] = String(v);
       target[`${prefix}.${k}`] = String(v);
     }
   }
+}
+
+function interpolateJsonTemplateValue(val, context) {
+  if (typeof val === 'string') {
+    return MessageComposer.composeMessage({ body: val, variables: context });
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => interpolateJsonTemplateValue(item, context));
+  }
+  if (val && typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = interpolateJsonTemplateValue(v, context);
+    }
+    return out;
+  }
+  return val;
 }
 
 function resolveBranchStep(step, userInput) {
@@ -141,29 +189,64 @@ class FlowEngineService {
     let body;
     if (method === 'POST') {
       headers['Content-Type'] = 'application/json';
-      body = JSON.stringify(
-        httpSpec.bodyTemplate
-          ? JSON.parse(
-              MessageComposer.composeMessage({
-                body: typeof httpSpec.bodyTemplate === 'string' ? httpSpec.bodyTemplate : JSON.stringify(httpSpec.bodyTemplate),
-                variables: context,
-              })
-            )
-          : context
-      );
+      try {
+        if (httpSpec.bodyTemplate && typeof httpSpec.bodyTemplate === 'object') {
+          body = JSON.stringify(interpolateJsonTemplateValue(httpSpec.bodyTemplate, context));
+        } else if (typeof httpSpec.bodyTemplate === 'string' && httpSpec.bodyTemplate.trim()) {
+          const parsedBase = JSON.parse(httpSpec.bodyTemplate);
+          body = JSON.stringify(interpolateJsonTemplateValue(parsedBase, context));
+        } else {
+          body = JSON.stringify(context);
+        }
+      } catch (err) {
+        return { ok: false, reason: `Template body JSON tidak valid: ${err.message}` };
+      }
     }
 
+    const maxBytes = 2 * 1024 * 1024;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
     try {
-      const res = await this.fetchImpl(resolvedUrl, {
-        method,
-        headers,
-        body,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      const usePinnedHttp =
+        this.fetchImpl === globalThis.fetch && typeof WebhookService._performHttpRequest === 'function';
+      const res = usePinnedHttp
+        ? await WebhookService._performHttpRequest(
+            resolvedUrl,
+            {
+              method,
+              redirect: 'manual',
+              headers,
+              body,
+              signal: controller.signal,
+              maxBytes,
+              truncateOnLimit: false,
+            },
+            urlCheck.resolvedRecord || null
+          )
+        : await this.fetchImpl(resolvedUrl, {
+            method,
+            redirect: 'manual',
+            headers,
+            body,
+            signal: controller.signal,
+          });
+      if (res.status >= 300 && res.status < 400) {
+        return { ok: false, reason: `Redirect HTTP ${res.status} ditolak demi keamanan SSRF` };
+      }
       if (!res.ok) {
         return { ok: false, reason: `HTTP ${res.status}` };
       }
-      const data = await res.json().catch(() => null);
+      const rawText = typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
+      if (Buffer.byteLength(rawText || '', 'utf8') > maxBytes) {
+        return { ok: false, reason: 'Ukuran respons API melebihi batas 2 MB' };
+      }
+      let data = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
       if (data === null) {
         return { ok: false, reason: 'Respon JSON API tidak valid' };
       }
@@ -175,15 +258,18 @@ class FlowEngineService {
       }
       return { ok: true, context: nextContext };
     } catch (err) {
-      return { ok: false, reason: err.message || 'HTTP lookup gagal' };
+      return { ok: false, reason: err.name === 'AbortError' ? `Timeout setelah ${timeoutMs}ms` : err.message || 'HTTP lookup gagal' };
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  async _advanceFromStep({ sessionId, peerKey, flow, startStepId, context, session, contact, notifyName }) {
+  async _advanceFromStep({ sessionId, peerKey, flow, startStepId, context, session, contact, notifyName, dryRun = false }) {
     const stepsMap = this._buildStepsMap(flow);
     let stepId = startStepId;
     let currentCtx = { ...context };
     const outgoingMessages = [];
+    const trace = [];
     let handoffResult = null;
     let waitingStepId = null;
 
@@ -194,6 +280,7 @@ class FlowEngineService {
         break;
       }
       const type = String(step.type || 'message').toLowerCase();
+      trace.push({ stepId: String(step.id), type, label: step.label || step.id });
       const renderVars = {
         nama: contact?.name || notifyName || '',
         nomor: peerKey,
@@ -225,7 +312,9 @@ class FlowEngineService {
       if (type === 'handoff') {
         const defaultMins = Number(db.getGatewaySetting('human_handoff_minutes', '60')) || 60;
         const mins = Math.max(1, Number(step.handoffMinutes || defaultMins));
-        const until = db.setConversationHumanHandoff(sessionId, peerKey, { minutes: mins });
+        const until = dryRun
+          ? new Date(Date.now() + mins * 60_000).toISOString().slice(0, 19).replace('T', ' ')
+          : db.setConversationHumanHandoff(sessionId, peerKey, { minutes: mins });
         if (step.prompt) {
           outgoingMessages.push(
             MessageComposer.composeMessage({
@@ -258,26 +347,124 @@ class FlowEngineService {
       stepId = step.next ? String(step.next) : null;
     }
 
-    if (waitingStepId) {
-      db.upsertChatbotState({
-        session_id: sessionId,
-        peer: peerKey,
-        flow_id: flow.id,
-        current_step_id: waitingStepId,
-        context: currentCtx,
-        timeout_minutes: flow.timeout_minutes,
-      });
-    } else {
-      db.clearChatbotState(sessionId, peerKey);
+    if (!dryRun) {
+      if (waitingStepId) {
+        db.upsertChatbotState({
+          session_id: sessionId,
+          peer: peerKey,
+          flow_id: flow.id,
+          current_step_id: waitingStepId,
+          context: currentCtx,
+          timeout_minutes: flow.timeout_minutes,
+        });
+      } else {
+        db.clearChatbotState(sessionId, peerKey);
+      }
     }
 
     return {
       handled: outgoingMessages.length > 0 || Boolean(handoffResult) || Boolean(waitingStepId),
-      flowId: flow.id,
-      flowName: flow.name,
+      flowId: flow.id || null,
+      flowName: flow.name || 'Simulasi Flow',
       replies: outgoingMessages.filter(Boolean),
       waitingStepId,
       handoff: handoffResult,
+      ...(dryRun ? { context: currentCtx, trace } : {}),
+    };
+  }
+
+  async simulateFlow({
+    flow,
+    session = null,
+    message = '',
+    currentStepId = null,
+    context = {},
+    notifyName = 'Simulasi User',
+  } = {}) {
+    if (!flow || !Array.isArray(flow.steps) || flow.steps.length === 0) {
+      return { handled: false, replies: [], waitingStepId: null, context: { ...(context || {}) }, trace: [] };
+    }
+    const text = String(message || '').trim();
+    const peerKey = '6281234567890';
+    const sessionId = session?.session_id || flow.session_id || 'simulasi';
+
+    if (currentStepId) {
+      if (ESCAPE_WORDS.has(text.toUpperCase())) {
+        return {
+          handled: true,
+          flowId: flow.id || null,
+          flowName: flow.name || 'Simulasi Flow',
+          replies: ['Sesi menu interaktif dibatalkan. Silakan kirim pesan kapan saja untuk memulai lagi.'],
+          waitingStepId: null,
+          cancelled: true,
+          context: { ...(context || {}) },
+          trace: [{ stepId: String(currentStepId), type: 'cancelled', label: 'BATAL' }],
+        };
+      }
+      const stepsMap = this._buildStepsMap(flow);
+      const currentStep = stepsMap.get(String(currentStepId));
+      if (!currentStep) {
+        return { handled: false, replies: [], waitingStepId: null, context: { ...(context || {}) }, trace: [] };
+      }
+      const type = String(currentStep.type || 'question').toLowerCase();
+      const nextCtx = { ...(context || {}), input: text };
+      if (currentStep.variable) {
+        nextCtx[String(currentStep.variable)] = text;
+      }
+      let nextStepId = null;
+      if (type === 'menu') {
+        const matchedNext = resolveBranchStep(currentStep, text);
+        if (
+          !matchedNext ||
+          (matchedNext === currentStep.next &&
+            Array.isArray(currentStep.branches) &&
+            currentStep.branches.length > 0 &&
+            !currentStep.next)
+        ) {
+          const invalidMsg =
+            currentStep.invalidPrompt || 'Pilihan tidak dikenali. Balas angka/pilihan yang tersedia atau ketik BATAL.';
+          return {
+            handled: true,
+            flowId: flow.id || null,
+            flowName: flow.name || 'Simulasi Flow',
+            replies: [invalidMsg],
+            waitingStepId: String(currentStep.id),
+            context: nextCtx,
+            trace: [{ stepId: String(currentStep.id), type: 'invalid_choice', label: currentStep.label || currentStep.id }],
+          };
+        }
+        nextStepId = matchedNext;
+      } else {
+        nextStepId = resolveBranchStep(currentStep, text);
+      }
+
+      return this._advanceFromStep({
+        sessionId,
+        peerKey,
+        flow,
+        startStepId: nextStepId,
+        context: nextCtx,
+        session,
+        notifyName,
+        dryRun: true,
+      });
+    }
+
+    const triggerMatched = doesFlowTriggerMatch(flow, text);
+    const firstStep = flow.steps[0];
+    const simResult = await this._advanceFromStep({
+      sessionId,
+      peerKey,
+      flow,
+      startStepId: firstStep.id,
+      context: { ...(context || {}), input: text },
+      session,
+      notifyName,
+      dryRun: true,
+    });
+    return {
+      ...simResult,
+      triggerMatched,
     };
   }
 

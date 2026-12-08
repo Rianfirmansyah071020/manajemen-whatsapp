@@ -29,6 +29,8 @@ export function registerSessionCallbacks(cbMap) {
   callbacks = { ...cbMap };
 }
 
+let lastHealthSessionSyncAt = 0;
+
 export async function loadHealthMetrics() {
   try {
     const health = await apiFetch('/api/health');
@@ -39,6 +41,22 @@ export async function loadHealthMetrics() {
     if (modeEl) modeEl.textContent = health.queueMode === 'bullmq' ? 'BullMQ (Redis Aktif)' : 'In-Memory Fallback';
     if (rssEl) rssEl.textContent = `${health.memoryUsageMB?.rss ?? 0} MB`;
     if (upEl) upEl.textContent = formatUptime(health.uptimeSeconds);
+
+    const serverConnected = Number(health?.summary?.connectedSessions ?? NaN);
+    const localConnected = state.sessions.filter((s) => (s.runtime_status || s.status) === 'connected').length;
+    const hasTransitional = state.sessions.some((s) =>
+      ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status)
+    );
+    if (
+      state.authType &&
+      (state.sessions.length === 0 ||
+        hasTransitional ||
+        (Number.isFinite(serverConnected) && serverConnected !== localConnected)) &&
+      Date.now() - lastHealthSessionSyncAt > 4000
+    ) {
+      lastHealthSessionSyncAt = Date.now();
+      loadSessions({ silent: true });
+    }
   } catch {}
 }
 
@@ -82,6 +100,7 @@ export function populateSessionDropdown(selectEl, list, emptyLabel) {
   const prev = selectEl.value;
   if (list.length === 0) {
     selectEl.innerHTML = `<option value="">${escapeHtml(emptyLabel)}</option>`;
+    window.LiveSelect?.syncSelect(selectEl);
     return;
   }
   selectEl.innerHTML = list
@@ -91,6 +110,7 @@ export function populateSessionDropdown(selectEl, list, emptyLabel) {
     )
     .join('');
   if (list.some((s) => s.session_id === prev)) selectEl.value = prev;
+  window.LiveSelect?.syncSelect(selectEl);
 }
 
 export function updateInboxSessionSelectUnread() {
@@ -118,12 +138,18 @@ export function updateInboxSessionSelectUnread() {
 
 export function renderSessionSelects() {
   const connected = state.sessions.filter((s) => (s.runtime_status || s.status) === 'connected');
-  populateSessionDropdown(byId('quickSessionSelect'), connected, 'Belum ada akun terhubung');
-  populateSessionDropdown(byId('singleSessionSelect'), connected, 'Belum ada akun terhubung');
-  populateSessionDropdown(byId('bulkSessionSelect'), connected, 'Belum ada akun terhubung');
+  const syncingCount = state.sessions.filter((s) =>
+    ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status)
+  ).length;
+  const emptyConnectedLabel =
+    syncingCount > 0 ? `${syncingCount} akun sedang sinkronisasi...` : 'Belum ada akun terhubung';
+
+  populateSessionDropdown(byId('quickSessionSelect'), connected, emptyConnectedLabel);
+  populateSessionDropdown(byId('singleSessionSelect'), connected, emptyConnectedLabel);
+  populateSessionDropdown(byId('bulkSessionSelect'), connected, emptyConnectedLabel);
   populateSessionDropdown(byId('campSessionSelect'), state.sessions, 'Belum ada sesi');
   populateSessionDropdown(byId('schedSessionSelect'), state.sessions, 'Belum ada sesi');
-  populateSessionDropdown(byId('checkWaSessionSelect'), connected, 'Belum ada akun terhubung');
+  populateSessionDropdown(byId('checkWaSessionSelect'), connected, emptyConnectedLabel);
   populateSessionDropdown(byId('contactsSessionSelect'), state.sessions, 'Belum ada sesi');
   populateSessionDropdown(byId('arSessionSelect'), state.sessions, 'Belum ada sesi');
   populateSessionDropdown(byId('flowSessionSelect'), state.sessions, 'Belum ada sesi');
@@ -203,6 +229,7 @@ export function renderSessionSelects() {
     }
   }
   callbacks.renderTokenChipBars?.();
+  window.dispatchEvent(new CustomEvent('wa:sessions-updated'));
 }
 
 export function getFilteredSessions() {
@@ -552,6 +579,11 @@ export function renderSessions() {
       .map((s) => {
         const status = s.runtime_status || s.status;
         const meta = getStatusMeta(status);
+        const pct = Number(s.loadingPercent || 0);
+        const statusLabel =
+          (status === 'authenticated' || status === 'connecting') && pct > 0 && pct < 100
+            ? `${meta.label} (${pct}%)`
+            : meta.label;
         const canScanQr = ['qr_ready', 'connecting', 'qr_timeout', 'disconnected', 'logged_out', 'auth_failed', 'error'].includes(status);
         const isConnected = status === 'connected';
         const isOwnerOrAdmin = admin || s.my_permission === 'owner';
@@ -572,7 +604,7 @@ export function renderSessions() {
             <td class="whitespace-nowrap">
               <span class="${meta.badgeClass}">
                 <i data-lucide="${meta.icon}" class="w-3.5 h-3.5 shrink-0${meta.iconClass ? ` ${meta.iconClass}` : ''}" aria-hidden="true"></i>
-                <span>${escapeHtml(meta.label)}</span>
+                <span>${escapeHtml(statusLabel)}</span>
               </span>
             </td>
             <td class="font-mono whitespace-nowrap tabular-nums">
@@ -627,6 +659,11 @@ export function renderSessions() {
     .map((s) => {
       const status = s.runtime_status || s.status;
       const meta = getStatusMeta(status);
+      const pct = Number(s.loadingPercent || 0);
+      const statusLabel =
+        (status === 'authenticated' || status === 'connecting') && pct > 0 && pct < 100
+          ? `${meta.label} (${pct}%)`
+          : meta.label;
       const canScanQr = [
         'qr_ready',
         'connecting',
@@ -708,7 +745,7 @@ export function renderSessions() {
 
                 <span class="${meta.badgeClass} max-w-full shrink-0">
                   <i data-lucide="${meta.icon}" class="w-3.5 h-3.5 shrink-0${meta.iconClass ? ` ${meta.iconClass}` : ''}" aria-hidden="true"></i>
-                  <span>${escapeHtml(meta.label)}</span>
+                  <span>${escapeHtml(statusLabel)}</span>
                 </span>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">

@@ -4,10 +4,13 @@ const { normalizePhoneDigits } = require('../services/SessionManager');
 const QueueService = require('../services/QueueService');
 const WebhookService = require('../services/WebhookService');
 const MessageComposer = require('../services/MessageComposerService');
+const SessionRouterService = require('../services/SessionRouterService');
+const { getDriverCapabilities } = require('../services/drivers/WaTransportAdapter');
 const { isAdminOrMaster, canAccessTemplate, hasMinSessionPermission } = require('../middlewares/authMiddleware');
 const mediaStore = require('../utils/mediaStore');
 const { streamCsvExport } = require('../utils/csvStream');
 const { sendServerError } = require('../utils/errorSanitizer');
+const { formatRichContentSummary, validateRichPayloads } = require('../utils/richPayload');
 
 function extractPersonalDigitsForOptOut(rawTarget) {
   const clean = String(rawTarget || '').trim();
@@ -125,6 +128,172 @@ function validateSessionReadyForQueue(session, allowDisconnected = false) {
   return { ok: true, status: effectiveStatus };
 }
 
+function extractMediaFlagOptions(body = {}) {
+  const strictSendSeen = body.sendSeen !== undefined ? db.parseStrictBoolean(body.sendSeen, false) : undefined;
+  return {
+    ...(body.quotedMessageId ? { quotedMessageId: String(body.quotedMessageId).trim() } : {}),
+    ...(Array.isArray(body.mentions) && body.mentions.length > 0 ? { mentions: body.mentions } : {}),
+    ...(Array.isArray(body.groupMentions) && body.groupMentions.length > 0 ? { groupMentions: body.groupMentions } : {}),
+    ...(typeof strictSendSeen === 'boolean' ? { sendSeen: strictSendSeen } : {}),
+    ...(db.parseStrictBoolean(body.sendAudioAsVoice, false) === true ? { sendAudioAsVoice: true } : {}),
+    ...(db.parseStrictBoolean(body.sendMediaAsDocument, false) === true ? { sendMediaAsDocument: true } : {}),
+    ...(db.parseStrictBoolean(body.sendMediaAsSticker, false) === true ? { sendMediaAsSticker: true } : {}),
+    ...(db.parseStrictBoolean(body.sendMediaAsHd, false) === true ? { sendMediaAsHd: true } : {}),
+    ...(db.parseStrictBoolean(body.isViewOnce, false) === true ? { isViewOnce: true } : {}),
+    ...(db.parseStrictBoolean(body.sendVideoAsGif, false) === true ? { sendVideoAsGif: true } : {}),
+  };
+}
+
+function buildStoredSendOptions({ rich = {}, mediaFlags = {} } = {}) {
+  const out = {
+    ...(rich.location ? { location: rich.location } : {}),
+    ...(rich.poll ? { poll: rich.poll } : {}),
+    ...(rich.contact ? { contact: rich.contact } : {}),
+    ...(rich.event ? { event: rich.event } : {}),
+    ...(rich.template ? { template: rich.template } : {}),
+    ...(rich.interactive ? { interactive: rich.interactive } : {}),
+    ...mediaFlags,
+  };
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function validateDriverRequirements(session, { isGroup = false, rich = {} } = {}) {
+  const caps = getDriverCapabilities(session?.driver_type || 'wwebjs');
+  if ((rich.template || rich.interactive) && !caps.supportsTemplatesHsm && !caps.supportsInteractive) {
+    return {
+      ok: false,
+      code: 400,
+      error: `Akun "${session.session_id}" menggunakan driver ${session.driver_type || 'wwebjs'} yang tidak mendukung payload template HSM / interactive Cloud API`,
+    };
+  }
+  if (rich.poll && !caps.supportsPoll) {
+    return { ok: false, code: 400, error: `Driver akun "${session.session_id}" tidak mendukung Polling` };
+  }
+  if (rich.event && !caps.supportsScheduledEvent) {
+    return { ok: false, code: 400, error: `Driver akun "${session.session_id}" tidak mendukung Acara Terjadwal` };
+  }
+  if (isGroup && !caps.supportsGroups) {
+    return { ok: false, code: 400, error: `Driver akun "${session.session_id}" tidak mendukung pengiriman ke grup` };
+  }
+  return { ok: true };
+}
+
+function resolveTargetSessionForSend(
+  req,
+  {
+    minPermission = 'agent',
+    allowDisconnected = false,
+    requestedCount = 1,
+    peer = '',
+    requirements = {},
+  } = {}
+) {
+  const explicitId = String(req.body?.session_id || req.query?.session_id || '').trim();
+  const hasPoolOrCategory = Boolean(req.body?.session_pool || req.body?.session_category);
+
+  if (!explicitId && hasPoolOrCategory) {
+    const routed = SessionRouterService.selectCandidateSessions({
+      auth: req.auth,
+      sessionPool: req.body?.session_pool,
+      sessionCategory: req.body?.session_category,
+      strategy: req.body?.routing_strategy,
+      peer,
+      minPermission,
+      requestedCount,
+      allowDisconnected,
+      requirements,
+    });
+    if (!routed.ok) {
+      return routed;
+    }
+    return { ok: true, session: routed.session, routed: true, routingStrategy: routed.strategy };
+  }
+
+  const sessionId = explicitId || (req.auth?.role === 'session' ? req.auth.sessionId : '');
+  if (!sessionId) {
+    return { ok: false, code: 400, error: 'session_id wajib diisi (atau tentukan session_pool/session_category)' };
+  }
+  const session = db.getSessionById(sessionId);
+  const ready = validateSessionReadyForQueue(session, allowDisconnected);
+  if (!ready.ok) return ready;
+  const capCheck = validateDriverRequirements(session, {
+    isGroup: Boolean(requirements.isGroup),
+    rich: requirements.rich || {},
+  });
+  if (!capCheck.ok) return capCheck;
+  return { ok: true, session, routed: false, routingStrategy: null };
+}
+
+function shouldEnableHumanHandoff(req) {
+  return (
+    db.parseStrictBoolean(req.body?.human_handoff, false) === true ||
+    db.parseStrictBoolean(req.body?.pause_bot, false) === true ||
+    Number(req.body?.pause_bot_minutes || 0) > 0 ||
+    db.getGatewaySetting('human_handoff_on_manual_reply', 'false') === 'true'
+  );
+}
+
+function resolveHumanHandoffMinutes(req) {
+  return Number(req.body?.pause_bot_minutes || 0) > 0
+    ? Number(req.body.pause_bot_minutes)
+    : Number(db.getGatewaySetting('human_handoff_minutes', '60')) || 60;
+}
+
+function extractRetryMediaAndOptions(oldLog) {
+  const mediaItems =
+    Array.isArray(oldLog.media_items) && oldLog.media_items.length > 0
+      ? oldLog.media_items
+      : oldLog.media_url
+        ? [{ url: oldLog.media_url, mimetype: oldLog.media_mime || null, filename: oldLog.media_filename || null }]
+        : [];
+  const isMedia = oldLog.message_type === 'media' && mediaItems.length > 0;
+  const savedOpts = oldLog.send_options && typeof oldLog.send_options === 'object' ? oldLog.send_options : {};
+  const preservedPoll = savedOpts.poll || null;
+  const preservedLocation = savedOpts.location || null;
+  const preservedContact = savedOpts.contact || null;
+  const preservedEvent = savedOpts.event || null;
+  const preservedTemplate = savedOpts.template || null;
+  const preservedInteractive = savedOpts.interactive || null;
+  const preservedType = isMedia
+    ? 'media'
+    : oldLog.message_type && oldLog.message_type !== 'text'
+      ? oldLog.message_type
+      : preservedTemplate
+        ? 'template'
+        : preservedInteractive
+          ? 'interactive'
+          : preservedPoll
+            ? 'poll'
+            : preservedLocation
+              ? 'location'
+              : preservedContact
+                ? 'vcard'
+                : preservedEvent
+                  ? 'event'
+                  : 'text';
+  const mediaFlags = extractMediaFlagOptions(savedOpts);
+  const pollOptions = Array.isArray(oldLog.poll_options) && oldLog.poll_options.length > 0
+    ? oldLog.poll_options
+    : preservedPoll?.options || [];
+  return {
+    mediaItems,
+    isMedia,
+    primaryMedia: mediaItems[0] || null,
+    savedOpts,
+    preservedRich: {
+      ...(preservedLocation ? { location: preservedLocation } : {}),
+      ...(preservedPoll ? { poll: preservedPoll } : {}),
+      ...(preservedContact ? { contact: preservedContact } : {}),
+      ...(preservedEvent ? { event: preservedEvent } : {}),
+      ...(preservedTemplate ? { template: preservedTemplate } : {}),
+      ...(preservedInteractive ? { interactive: preservedInteractive } : {}),
+    },
+    mediaFlags,
+    preservedType,
+    pollOptions,
+  };
+}
+
 function buildQueueMediaFields(items = [], fallbackCaption = '') {
   if (!Array.isArray(items) || items.length === 0) return {};
   const first = items[0];
@@ -148,17 +317,6 @@ async function sendMessage(req, res) {
   let newlyCreatedRefs = [];
   let createdLogId = null;
   try {
-    const sessionId = resolveSessionId(req);
-    if (!sessionId) {
-      return res.status(400).json({ success: false, error: 'session_id wajib diisi' });
-    }
-
-    const session = db.getSessionById(sessionId);
-    const check = validateSessionReadyForQueue(session, Boolean(req.body?.forceQueue));
-    if (!check.ok) {
-      return res.status(check.code).json({ success: false, error: check.error });
-    }
-
     const {
       to,
       message,
@@ -170,23 +328,46 @@ async function sendMessage(req, res) {
       compose,
       simulateTyping,
       quotedMessageId,
-      mentions,
-      sendSeen,
-      sendAudioAsVoice,
-      sendMediaAsDocument,
-      sendMediaAsSticker,
-      sendMediaAsHd,
-      isViewOnce,
-      sendVideoAsGif,
-      groupMentions,
       respectQuietHours,
       bypassQuietHours,
       location,
       poll,
       contact,
       event,
+      template,
+      interactive,
       idempotency_key,
     } = req.body || {};
+
+    const recipient = String(to || '').trim();
+    if (!recipient) {
+      return res.status(400).json({ success: false, error: 'Nomor tujuan (to) wajib diisi' });
+    }
+
+    const richCheck = validateRichPayloads({ location, poll, contact, event, template, interactive });
+    if (!richCheck.ok) {
+      return res.status(400).json({ success: false, error: richCheck.error });
+    }
+
+    const sessionRes = resolveTargetSessionForSend(req, {
+      minPermission: 'agent',
+      allowDisconnected: db.parseStrictBoolean(req.body?.forceQueue, false) === true,
+      requestedCount: 1,
+      peer: recipient,
+      requirements: {
+        isGroup: recipient.endsWith('@g.us'),
+        hasPoll: Boolean(richCheck.poll),
+        hasEvent: Boolean(richCheck.event),
+        hasTemplate: Boolean(richCheck.template),
+        hasInteractive: Boolean(richCheck.interactive),
+        rich: richCheck,
+      },
+    });
+    if (!sessionRes.ok) {
+      return res.status(sessionRes.code).json({ success: false, error: sessionRes.error });
+    }
+    const session = sessionRes.session;
+    const sessionId = session.session_id;
 
     const cleanIdempotencyKey = String(idempotency_key || req.get('Idempotency-Key') || '').trim();
     if (cleanIdempotencyKey) {
@@ -213,7 +394,6 @@ async function sendMessage(req, res) {
       return res.status(400).json({ success: false, error: delayParsed.error });
     }
 
-    const recipient = String(to || '').trim();
     let contentText = String(message ?? text ?? '').trim();
     const templateRow = template_id ? db.getTemplateById(Number(template_id)) : null;
     if (template_id && !templateRow) {
@@ -223,31 +403,18 @@ async function sendMessage(req, res) {
       return res.status(403).json({ success: false, error: 'Anda tidak memiliki akses ke template ini' });
     }
 
-    if (!recipient) {
-      return res.status(400).json({ success: false, error: 'Nomor tujuan (to) wajib diisi' });
-    }
-
-    const hasValidLocation =
-      location &&
-      typeof location === 'object' &&
-      Number.isFinite(Number(location.latitude)) &&
-      Number.isFinite(Number(location.longitude));
-    const hasValidPoll =
-      poll &&
-      typeof poll === 'object' &&
-      String(poll.title || '').trim() &&
-      Array.isArray(poll.options) &&
-      poll.options.length >= 2;
-    const hasValidContact =
-      contact &&
-      typeof contact === 'object' &&
-      (String(contact.vcard || '').trim() || (String(contact.name || '').trim() && String(contact.phone || '').trim()));
-    const hasValidEvent =
-      event &&
-      typeof event === 'object' &&
-      String(event.name || '').trim() &&
-      event.startTime &&
-      !Number.isNaN(new Date(event.startTime).getTime());
+    const validLocation = richCheck.location;
+    const validPoll = richCheck.poll;
+    const validContact = richCheck.contact;
+    const validEvent = richCheck.event;
+    const validTemplate = richCheck.template;
+    const validInteractive = richCheck.interactive;
+    const hasValidLocation = Boolean(validLocation);
+    const hasValidPoll = Boolean(validPoll);
+    const hasValidContact = Boolean(validContact);
+    const hasValidEvent = Boolean(validEvent);
+    const hasValidTemplate = Boolean(validTemplate);
+    const hasValidInteractive = Boolean(validInteractive);
 
     const mediaResolution = await mediaStore.resolveOutboundMediaItems(req.body, {
       validateUrlFn: (u) => WebhookService.validateResolvedUrl(u),
@@ -265,7 +432,17 @@ async function sendMessage(req, res) {
     const primaryMedia = mediaResolution.primary;
     const hasMedia = mediaItems.length > 0;
 
-    if (!contentText && !hasMedia && !templateRow && !hasValidLocation && !hasValidPoll && !hasValidContact && !hasValidEvent) {
+    if (
+      !contentText &&
+      !hasMedia &&
+      !templateRow &&
+      !hasValidLocation &&
+      !hasValidPoll &&
+      !hasValidContact &&
+      !hasValidEvent &&
+      !hasValidTemplate &&
+      !hasValidInteractive
+    ) {
       mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
       return res.status(400).json({
         success: false,
@@ -290,7 +467,8 @@ async function sendMessage(req, res) {
       });
     }
 
-    if (templateRow || compose === true) {
+    const wantsCompose = db.parseStrictBoolean(compose, false) === true;
+    if (templateRow || wantsCompose) {
       const groupRow =
         recipient.endsWith('@g.us') && typeof db.getSessionGroupByIdOrJid === 'function'
           ? db.getSessionGroupByIdOrJid(sessionId, recipient)
@@ -316,36 +494,39 @@ async function sendMessage(req, res) {
     }
 
     const effectiveCaption =
-      hasMedia && (compose === true || templateRow)
+      hasMedia && (wantsCompose || templateRow)
         ? caption || contentText
         : caption;
 
-    const messageType = hasMedia
-      ? 'media'
-      : hasValidLocation
-        ? 'location'
-        : hasValidPoll
-          ? 'poll'
-          : hasValidContact
-            ? 'vcard'
-            : hasValidEvent
-              ? 'event'
-              : 'text';
+    const richSummary = formatRichContentSummary({
+      hasMedia,
+      location: validLocation,
+      poll: validPoll,
+      contact: validContact,
+      event: validEvent,
+      template: validTemplate,
+      interactive: validInteractive,
+    });
+    const messageType = richSummary.messageType;
     const mediaLabel =
       mediaItems.length > 1
         ? `[${mediaItems.length} Media: ${primaryMedia?.filename || primaryMedia?.url || 'lampiran'}]`
         : `[Media: ${primaryMedia?.filename || primaryMedia?.url}]`;
     const logPreview = hasMedia
       ? effectiveCaption || contentText || mediaLabel
-      : hasValidLocation
-        ? `[Lokasi: ${location.name || `${location.latitude},${location.longitude}`}]`
-        : hasValidPoll
-          ? `[Polling: ${poll.title}]`
-          : hasValidContact
-            ? `[Kontak: ${contact.name || contact.phone || 'vCard'}]`
-            : hasValidEvent
-              ? `[Acara: ${String(event.name).trim()}]`
-              : contentText;
+      : richSummary.preview || contentText;
+    const mediaFlags = extractMediaFlagOptions(req.body || {});
+    const sendOptionsToStore = buildStoredSendOptions({
+      rich: {
+        location: validLocation,
+        poll: validPoll,
+        contact: validContact,
+        event: validEvent,
+        template: validTemplate,
+        interactive: validInteractive,
+      },
+      mediaFlags,
+    });
 
     const quotaReserve = reserveQuotaOrError(session, [
       {
@@ -362,7 +543,8 @@ async function sendMessage(req, res) {
         triggered_by: req.auth.actor || null,
         idempotency_key: cleanIdempotencyKey || null,
         quoted_message_id: quotedMessageId ? String(quotedMessageId).trim() : null,
-        poll_options: hasValidPoll ? poll.options : [],
+        poll_options: validPoll ? validPoll.options : [],
+        send_options: sendOptionsToStore,
       },
     ]);
     if (!quotaReserve.ok) {
@@ -378,37 +560,21 @@ async function sendMessage(req, res) {
       to: recipient,
       message: contentText,
       ...buildQueueMediaFields(mediaItems, effectiveCaption),
-      ...(hasValidLocation ? { location } : {}),
-      ...(hasValidPoll ? { poll } : {}),
-      ...(hasValidContact ? { contact } : {}),
-      ...(hasValidEvent ? { event } : {}),
-      ...(quotedMessageId ? { quotedMessageId } : {}),
-      ...(Array.isArray(mentions) ? { mentions } : {}),
-      ...(Array.isArray(groupMentions) ? { groupMentions } : {}),
-      ...(typeof sendSeen === 'boolean' ? { sendSeen } : {}),
-      ...(sendAudioAsVoice === true ? { sendAudioAsVoice: true } : {}),
-      ...(sendMediaAsDocument === true ? { sendMediaAsDocument: true } : {}),
-      ...(sendMediaAsSticker === true ? { sendMediaAsSticker: true } : {}),
-      ...(sendMediaAsHd === true ? { sendMediaAsHd: true } : {}),
-      ...(isViewOnce === true ? { isViewOnce: true } : {}),
-      ...(sendVideoAsGif === true ? { sendVideoAsGif: true } : {}),
-      simulateTyping,
+      ...(validLocation ? { location: validLocation } : {}),
+      ...(validPoll ? { poll: validPoll } : {}),
+      ...(validContact ? { contact: validContact } : {}),
+      ...(validEvent ? { event: validEvent } : {}),
+      ...(validTemplate ? { template: validTemplate } : {}),
+      ...(validInteractive ? { interactive: validInteractive } : {}),
+      ...mediaFlags,
+      simulateTyping: simulateTyping === undefined ? undefined : db.parseStrictBoolean(simulateTyping, false),
       delayMs: delayParsed.value,
       respectQuietHours: db.parseStrictBoolean(respectQuietHours, false),
       bypassQuietHours: db.parseStrictBoolean(bypassQuietHours, false),
     });
 
-    const wantsHandoff =
-      req.body?.human_handoff === true ||
-      req.body?.pause_bot === true ||
-      Number(req.body?.pause_bot_minutes || 0) > 0 ||
-      db.getGatewaySetting('human_handoff_on_manual_reply', 'false') === 'true';
-    if (wantsHandoff && !recipient.endsWith('@g.us') && typeof db.setConversationHumanHandoff === 'function') {
-      const handoffMins =
-        Number(req.body?.pause_bot_minutes || 0) > 0
-          ? Number(req.body.pause_bot_minutes)
-          : Number(db.getGatewaySetting('human_handoff_minutes', '60')) || 60;
-      db.setConversationHumanHandoff(sessionId, recipient, { minutes: handoffMins });
+    if (shouldEnableHumanHandoff(req) && !recipient.endsWith('@g.us') && typeof db.setConversationHumanHandoff === 'function') {
+      db.setConversationHumanHandoff(sessionId, recipient, { minutes: resolveHumanHandoffMinutes(req) });
     }
 
     return res.status(202).json({
@@ -418,6 +584,8 @@ async function sendMessage(req, res) {
         jobId: jobInfo.jobId,
         queueMode: jobInfo.mode,
         session_id: sessionId,
+        routed: sessionRes.routed,
+        routingStrategy: sessionRes.routingStrategy,
         to: recipient,
         mediaCount: mediaItems.length,
         status: 'queued',
@@ -439,17 +607,6 @@ async function sendBulkMessages(req, res) {
   let newlyCreatedRefs = [];
   let insertedLogIds = [];
   try {
-    const sessionId = resolveSessionId(req);
-    if (!sessionId) {
-      return res.status(400).json({ success: false, error: 'session_id wajib diisi' });
-    }
-
-    const session = db.getSessionById(sessionId);
-    const check = validateSessionReadyForQueue(session, Boolean(req.body?.forceQueue));
-    if (!check.ok) {
-      return res.status(check.code).json({ success: false, error: check.error });
-    }
-
     const {
       recipients,
       tag_id,
@@ -463,16 +620,58 @@ async function sendBulkMessages(req, res) {
       simulateTyping,
       respectQuietHours,
       bypassQuietHours,
-      sendAudioAsVoice,
-      sendMediaAsDocument,
-      sendMediaAsSticker,
-      sendMediaAsHd,
-      isViewOnce,
-      sendVideoAsGif,
+      ignoreOptOut,
+      idempotency_key,
       location,
       poll,
+      contact,
       event,
+      template,
+      interactive,
     } = req.body || {};
+
+    const bulkRichCheck = validateRichPayloads({ location, poll, contact, event, template, interactive });
+    if (!bulkRichCheck.ok) {
+      return res.status(400).json({ success: false, error: bulkRichCheck.error });
+    }
+
+    const sessionRes = resolveTargetSessionForSend(req, {
+      minPermission: 'operator',
+      allowDisconnected: db.parseStrictBoolean(req.body?.forceQueue, false) === true,
+      requestedCount: Array.isArray(recipients) ? Math.max(1, recipients.length) : 1,
+      requirements: {
+        isGroup:
+          Array.isArray(recipients) &&
+          recipients.some((r) => String(typeof r === 'string' ? r : r?.to || '').trim().endsWith('@g.us')),
+        hasPoll: Boolean(bulkRichCheck.poll),
+        hasEvent: Boolean(bulkRichCheck.event),
+        hasTemplate: Boolean(bulkRichCheck.template),
+        hasInteractive: Boolean(bulkRichCheck.interactive),
+        rich: bulkRichCheck,
+      },
+    });
+    if (!sessionRes.ok) {
+      return res.status(sessionRes.code).json({ success: false, error: sessionRes.error });
+    }
+    const session = sessionRes.session;
+    const sessionId = session.session_id;
+
+    const cleanBulkIdempotency = String(idempotency_key || req.get('Idempotency-Key') || '').trim();
+    if (cleanBulkIdempotency) {
+      const existingFirst = db.findMessageLogByIdempotencyKey(sessionId, `${cleanBulkIdempotency}:0`);
+      if (existingFirst) {
+        return res.status(200).json({
+          success: true,
+          deduplicated: true,
+          data: {
+            session_id: sessionId,
+            queueMode: QueueService.getMode(),
+            queuedCount: 0,
+            deduplicatedFromLogId: existingFirst.id,
+          },
+        });
+      }
+    }
 
     const delayParsed = parseOptionalDelayMs(delayMs);
     if (!delayParsed.ok) {
@@ -567,24 +766,20 @@ async function sendBulkMessages(req, res) {
     const primaryMedia = mediaResolution.primary;
     const hasMedia = mediaItems.length > 0;
 
-    const bulkValidLocation =
-      location &&
-      typeof location === 'object' &&
-      Number.isFinite(Number(location.latitude)) &&
-      Number.isFinite(Number(location.longitude));
-    const bulkValidPoll =
-      poll &&
-      typeof poll === 'object' &&
-      String(poll.title || '').trim() &&
-      Array.isArray(poll.options) &&
-      poll.options.length >= 2;
-    const bulkValidEvent =
-      event &&
-      typeof event === 'object' &&
-      String(event.name || '').trim() &&
-      event.startTime &&
-      !Number.isNaN(new Date(event.startTime).getTime());
-    const hasRichObject = Boolean(bulkValidLocation || bulkValidPoll || bulkValidEvent);
+    const bulkValidLocation = bulkRichCheck.location;
+    const bulkValidPoll = bulkRichCheck.poll;
+    const bulkValidContact = bulkRichCheck.contact;
+    const bulkValidEvent = bulkRichCheck.event;
+    const bulkValidTemplate = bulkRichCheck.template;
+    const bulkValidInteractive = bulkRichCheck.interactive;
+    const hasRichObject = Boolean(
+      bulkValidLocation ||
+        bulkValidPoll ||
+        bulkValidContact ||
+        bulkValidEvent ||
+        bulkValidTemplate ||
+        bulkValidInteractive
+    );
 
     const candidatePhones = [];
     for (const item of resolvedList) {
@@ -592,9 +787,10 @@ async function sendBulkMessages(req, res) {
       const digits = extractPersonalDigitsForOptOut(rawTarget);
       if (digits) candidatePhones.push(digits);
     }
+    const skipOptOutFilter = db.parseStrictBoolean(ignoreOptOut, false) === true;
     const contactsByPhone = db.getSessionContactsMapByPhones(sessionId, candidatePhones);
     const blockedPhonesSet =
-      typeof db.getBlockedPhonesSet === 'function'
+      !skipOptOutFilter && typeof db.getBlockedPhonesSet === 'function'
         ? db.getBlockedPhonesSet(sessionId, candidatePhones)
         : new Set();
     const groupsByJid = new Map(db.listSessionGroups(sessionId).map((g) => [g.id, g]));
@@ -610,7 +806,7 @@ async function sendBulkMessages(req, res) {
 
       const normalizedDigits = extractPersonalDigitsForOptOut(rawTarget);
       const storedContact = normalizedDigits ? contactsByPhone.get(normalizedDigits) : null;
-      if (storedContact?.is_opted_out || (normalizedDigits && blockedPhonesSet.has(normalizedDigits))) {
+      if (!skipOptOutFilter && (storedContact?.is_opted_out || (normalizedDigits && blockedPhonesSet.has(normalizedDigits)))) {
         skippedOptOut += 1;
         continue;
       }
@@ -682,25 +878,30 @@ async function sendBulkMessages(req, res) {
       mediaItems.length > 1
         ? `[${mediaItems.length} Media: ${primaryMedia?.filename || primaryMedia?.url || 'lampiran'}]`
         : `[Media: ${primaryMedia?.filename || primaryMedia?.url}]`;
-    const bulkRichPreview = hasMedia
-      ? null
-      : bulkValidLocation
-        ? `[Lokasi: ${location.name || `${location.latitude},${location.longitude}`}]`
-        : bulkValidPoll
-          ? `[Polling: ${poll.title}]`
-          : bulkValidEvent
-            ? `[Acara: ${String(event.name).trim()}]`
-            : null;
-    const bulkMsgType = hasMedia
-      ? 'media'
-      : bulkValidLocation
-        ? 'location'
-        : bulkValidPoll
-          ? 'poll'
-          : bulkValidEvent
-            ? 'event'
-            : 'text';
-    const logEntries = pendingItems.map((it) => ({
+    const bulkSummary = formatRichContentSummary({
+      hasMedia,
+      location: bulkValidLocation,
+      poll: bulkValidPoll,
+      contact: bulkValidContact,
+      event: bulkValidEvent,
+      template: bulkValidTemplate,
+      interactive: bulkValidInteractive,
+    });
+    const bulkRichPreview = hasMedia ? null : bulkSummary.preview || null;
+    const bulkMsgType = bulkSummary.messageType;
+    const bulkMediaFlags = extractMediaFlagOptions(req.body || {});
+    const bulkSendOptions = buildStoredSendOptions({
+      rich: {
+        location: bulkValidLocation,
+        poll: bulkValidPoll,
+        contact: bulkValidContact,
+        event: bulkValidEvent,
+        template: bulkValidTemplate,
+        interactive: bulkValidInteractive,
+      },
+      mediaFlags: bulkMediaFlags,
+    });
+    const logEntries = pendingItems.map((it, idx) => ({
       session_id: sessionId,
       direction: 'outbound',
       target_number: it.rawTarget,
@@ -710,7 +911,10 @@ async function sendBulkMessages(req, res) {
       media_mime: hasMedia ? primaryMedia?.mimetype || null : null,
       media_filename: hasMedia ? primaryMedia?.filename || null : null,
       media_items: mediaItems,
-      ...(bulkValidPoll ? { poll_options: poll.options } : {}),
+      ...(bulkValidPoll ? { poll_options: bulkValidPoll.options } : {}),
+      ...(bulkSendOptions ? { send_options: bulkSendOptions } : {}),
+      ...(bulkMediaFlags.quotedMessageId ? { quoted_message_id: bulkMediaFlags.quotedMessageId } : {}),
+      ...(cleanBulkIdempotency ? { idempotency_key: `${cleanBulkIdempotency}:${idx}` } : {}),
       status: 'queued',
       triggered_by: req.auth.actor || null,
     }));
@@ -723,27 +927,34 @@ async function sendBulkMessages(req, res) {
 
     const insertedLogs = quotaReserve.inserted;
     insertedLogIds = insertedLogs.map((row) => row.id);
+    const bulkSimTyping = simulateTyping === undefined ? undefined : db.parseStrictBoolean(simulateTyping, false);
     const jobPayloads = insertedLogs.map((logRow, i) => ({
       logId: logRow.id,
       to: pendingItems[i].rawTarget,
       message: pendingItems[i].bodyText,
       ...buildQueueMediaFields(mediaItems, pendingItems[i].effectiveCaption),
-      ...(bulkValidLocation ? { location } : {}),
-      ...(bulkValidPoll ? { poll } : {}),
-      ...(bulkValidEvent ? { event } : {}),
-      ...(sendAudioAsVoice === true ? { sendAudioAsVoice: true } : {}),
-      ...(sendMediaAsDocument === true ? { sendMediaAsDocument: true } : {}),
-      ...(sendMediaAsSticker === true ? { sendMediaAsSticker: true } : {}),
-      ...(sendMediaAsHd === true ? { sendMediaAsHd: true } : {}),
-      ...(isViewOnce === true ? { isViewOnce: true } : {}),
-      ...(sendVideoAsGif === true ? { sendVideoAsGif: true } : {}),
-      simulateTyping,
+      ...(bulkValidLocation ? { location: bulkValidLocation } : {}),
+      ...(bulkValidPoll ? { poll: bulkValidPoll } : {}),
+      ...(bulkValidContact ? { contact: bulkValidContact } : {}),
+      ...(bulkValidEvent ? { event: bulkValidEvent } : {}),
+      ...(bulkValidTemplate ? { template: bulkValidTemplate } : {}),
+      ...(bulkValidInteractive ? { interactive: bulkValidInteractive } : {}),
+      ...bulkMediaFlags,
+      simulateTyping: bulkSimTyping,
       respectQuietHours: db.parseStrictBoolean(respectQuietHours, false) === true,
       bypassQuietHours: db.parseStrictBoolean(bypassQuietHours, false) === true,
       delayMs: delayParsed.value,
     }));
 
     const jobInfos = await QueueService.enqueueBulk(sessionId, jobPayloads);
+    if (shouldEnableHumanHandoff(req) && typeof db.setConversationHumanHandoff === 'function') {
+      const handoffMins = resolveHumanHandoffMinutes(req);
+      for (const it of pendingItems) {
+        if (!String(it.rawTarget || '').endsWith('@g.us')) {
+          db.setConversationHumanHandoff(sessionId, it.rawTarget, { minutes: handoffMins });
+        }
+      }
+    }
     const queuedJobs = insertedLogs.map((logRow, i) => ({
       logId: logRow.id,
       jobId: jobInfos[i]?.jobId || null,
@@ -754,6 +965,8 @@ async function sendBulkMessages(req, res) {
       success: true,
       data: {
         session_id: sessionId,
+        routed: sessionRes.routed,
+        routingStrategy: sessionRes.routingStrategy,
         queueMode: QueueService.getMode(),
         queuedCount: queuedJobs.length,
         skippedOptOut,
@@ -780,30 +993,43 @@ function csvEscape(val) {
   return `"${str.replace(/"/g, '""')}"`;
 }
 
+function resolveMessageLogReadScope(req) {
+  let sessionId = req.query.session_id ? String(req.query.session_id).trim() : undefined;
+  let sessionIds;
+
+  if (req.auth.type === 'apikey' && req.auth.sessionId) {
+    sessionId = req.auth.sessionId;
+  } else if (sessionId) {
+    const deny = assertLogSessionAccess(req.auth, sessionId);
+    if (deny) return { deny };
+  } else if (req.auth.userId && !isAdminOrMaster(req.auth)) {
+    sessionIds = db.getUserSessionIds(req.auth.userId);
+  }
+
+  return { sessionId, sessionIds };
+}
+
+function parseAuditLogFilters(query = {}) {
+  return {
+    status: query.status ? String(query.status).trim() : undefined,
+    direction: query.direction ? String(query.direction).trim() : undefined,
+    q: query.q ? String(query.q).trim() : undefined,
+    dateFrom: query.dateFrom ? String(query.dateFrom).trim() : undefined,
+    dateTo: query.dateTo ? String(query.dateTo).trim() : undefined,
+  };
+}
+
 async function getMessageLogs(req, res) {
   try {
-    let sessionId = req.query.session_id ? String(req.query.session_id).trim() : undefined;
-    let sessionIds;
-
-    if (req.auth.type === 'apikey' && req.auth.sessionId) {
-      sessionId = req.auth.sessionId;
-    } else if (sessionId) {
-      const deny = assertLogSessionAccess(req.auth, sessionId);
-      if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
-    } else if (req.auth.userId && !isAdminOrMaster(req.auth)) {
-      sessionIds = db.getUserSessionIds(req.auth.userId);
-    }
+    const scope = resolveMessageLogReadScope(req);
+    if (scope.deny) return res.status(scope.deny.status).json({ success: false, error: scope.deny.error });
 
     const requestedLimit = req.query.limit ? Number(req.query.limit) : 25;
     const clampedLimit = Math.min(Math.max(Math.floor(requestedLimit) || 25, 1), 200);
     const result = db.queryMessageLogs({
-      session_id: sessionId,
-      session_ids: sessionIds,
-      status: req.query.status ? String(req.query.status).trim() : undefined,
-      direction: req.query.direction ? String(req.query.direction).trim() : undefined,
-      q: req.query.q ? String(req.query.q).trim() : undefined,
-      dateFrom: req.query.dateFrom ? String(req.query.dateFrom).trim() : undefined,
-      dateTo: req.query.dateTo ? String(req.query.dateTo).trim() : undefined,
+      session_id: scope.sessionId,
+      session_ids: scope.sessionIds,
+      ...parseAuditLogFilters(req.query),
       page: req.query.page ? Number(req.query.page) : 1,
       limit: clampedLimit,
     });
@@ -816,6 +1042,85 @@ async function getMessageLogs(req, res) {
         page: result.page,
         limit: result.limit,
         totalPages: result.totalPages,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function getGroupedMessageLogs(req, res) {
+  try {
+    const scope = resolveMessageLogReadScope(req);
+    if (scope.deny) return res.status(scope.deny.status).json({ success: false, error: scope.deny.error });
+
+    const requestedLimit = req.query.limit ? Number(req.query.limit) : 25;
+    const clampedLimit = Math.min(Math.max(Math.floor(requestedLimit) || 25, 1), 200);
+    const groupScope = String(req.query.groupScope || '').trim().toLowerCase() === 'peer' ? 'peer' : 'session_peer';
+    const result = db.queryGroupedMessageLogs({
+      session_id: scope.sessionId,
+      session_ids: scope.sessionIds,
+      ...parseAuditLogFilters(req.query),
+      groupScope,
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: clampedLimit,
+    });
+
+    return res.json({
+      success: true,
+      data: result.rows,
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+      },
+      meta: {
+        groupScope: result.groupScope,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function getGroupedPeerThread(req, res) {
+  try {
+    const scope = resolveMessageLogReadScope(req);
+    if (scope.deny) return res.status(scope.deny.status).json({ success: false, error: scope.deny.error });
+
+    const peer = String(req.query.peer || '').trim();
+    const groupScope = String(req.query.groupScope || '').trim().toLowerCase() === 'peer' ? 'peer' : 'session_peer';
+    if (!peer) {
+      return res.status(400).json({ success: false, error: 'Parameter peer/nomor HP wajib diisi' });
+    }
+    if (groupScope === 'session_peer' && !scope.sessionId) {
+      return res.status(400).json({ success: false, error: 'session_id wajib diisi untuk mode per nomor & akun WA' });
+    }
+
+    const applyFilters = !(req.query.applyFilters === 'false' || req.query.applyFilters === '0');
+    const requestedLimit = req.query.limit ? Number(req.query.limit) : 60;
+    const clampedLimit = Math.min(Math.max(Math.floor(requestedLimit) || 60, 1), 200);
+    const result = db.queryGroupedPeerThread({
+      session_id: scope.sessionId,
+      session_ids: scope.sessionIds,
+      peerKey: peer,
+      groupScope,
+      ...parseAuditLogFilters(req.query),
+      applyFilters,
+      limit: clampedLimit,
+      beforeId: req.query.beforeId ? Number(req.query.beforeId) : null,
+    });
+
+    return res.json({
+      success: true,
+      data: result.rows,
+      peerInfo: result.peerInfo,
+      summary: result.summary,
+      pagination: {
+        limit: result.limit,
+        hasMore: result.hasMore,
+        oldestId: result.oldestId,
       },
     });
   } catch (err) {
@@ -929,15 +1234,9 @@ async function retryMessage(req, res) {
       });
     }
 
-    const mediaItems =
-      Array.isArray(oldLog.media_items) && oldLog.media_items.length > 0
-        ? oldLog.media_items
-        : oldLog.media_url
-          ? [{ url: oldLog.media_url, mimetype: oldLog.media_mime || null, filename: oldLog.media_filename || null }]
-          : [];
-    const isMedia = oldLog.message_type === 'media' && mediaItems.length > 0;
-    if (isMedia) {
-      for (const item of mediaItems) {
+    const retryMeta = extractRetryMediaAndOptions(oldLog);
+    if (retryMeta.isMedia) {
+      for (const item of retryMeta.mediaItems) {
         if (item.url && String(item.url).startsWith('local://') && !mediaStore.resolveLocalMediaPath(item.url)) {
           return res.status(410).json({
             success: false,
@@ -946,20 +1245,23 @@ async function retryMessage(req, res) {
         }
       }
     }
-    const primaryMedia = mediaItems[0] || null;
-    const mediaJobPatch = isMedia ? buildQueueMediaFields(mediaItems, oldLog.content || '') : {};
+    const mediaJobPatch = retryMeta.isMedia ? buildQueueMediaFields(retryMeta.mediaItems, oldLog.content || '') : {};
+    const restoredSendOptions = buildStoredSendOptions({ rich: retryMeta.preservedRich, mediaFlags: retryMeta.mediaFlags });
 
     const quotaReserve = reserveQuotaOrError(session, [
       {
         session_id: oldLog.session_id,
         direction: 'outbound',
         target_number: oldLog.target_number,
-        message_type: isMedia ? 'media' : 'text',
+        message_type: retryMeta.preservedType,
         content: oldLog.content || '',
-        media_url: isMedia ? primaryMedia?.url || oldLog.media_url : null,
-        media_mime: isMedia ? primaryMedia?.mimetype || oldLog.media_mime : null,
-        media_filename: isMedia ? primaryMedia?.filename || oldLog.media_filename : null,
-        media_items: isMedia ? mediaItems : [],
+        media_url: retryMeta.isMedia ? retryMeta.primaryMedia?.url || oldLog.media_url : null,
+        media_mime: retryMeta.isMedia ? retryMeta.primaryMedia?.mimetype || oldLog.media_mime : null,
+        media_filename: retryMeta.isMedia ? retryMeta.primaryMedia?.filename || oldLog.media_filename : null,
+        media_items: retryMeta.isMedia ? retryMeta.mediaItems : [],
+        poll_options: retryMeta.pollOptions,
+        quoted_message_id: oldLog.quoted_message_id || retryMeta.mediaFlags.quotedMessageId || null,
+        send_options: restoredSendOptions,
         status: 'queued',
         triggered_by: `${req.auth.actor || 'system'}:retry`,
       },
@@ -976,6 +1278,8 @@ async function retryMessage(req, res) {
       to: oldLog.target_number,
       message: oldLog.content || '',
       respectQuietHours: db.parseStrictBoolean(req.body?.respectQuietHours, false),
+      ...retryMeta.preservedRich,
+      ...retryMeta.mediaFlags,
       ...mediaJobPatch,
     });
 
@@ -1006,6 +1310,130 @@ async function retryMessage(req, res) {
   }
 }
 
+async function executeBatchRetryLogs(req, candidateLogs, { triggerSuffix = 'retry_bulk', auditAction = 'message.retry_bulk' } = {}) {
+  const bySession = new Map();
+  const skipped = [];
+  const skipOptOut = db.parseStrictBoolean(req.body?.ignoreOptOut, false) === true;
+  const forceQueue = Boolean(req.body?.forceQueue);
+  const respectQuietHours = db.parseStrictBoolean(req.body?.respectQuietHours, false);
+
+  for (const item of candidateLogs) {
+    if (!item || !item.oldLog) {
+      skipped.push({ id: item?.id, reason: 'Log tidak ditemukan' });
+      continue;
+    }
+    const oldLog = item.oldLog;
+    const deny = assertLogSessionAccess(req.auth, oldLog.session_id, { minPermission: 'agent' });
+    if (deny) {
+      skipped.push({ id: oldLog.id, reason: deny.error });
+      continue;
+    }
+    if (oldLog.direction !== 'outbound' || oldLog.status !== 'failed') {
+      skipped.push({ id: oldLog.id, reason: 'Bukan pesan keluar berstatus failed' });
+      continue;
+    }
+    if (!bySession.has(oldLog.session_id)) bySession.set(oldLog.session_id, []);
+    bySession.get(oldLog.session_id).push(oldLog);
+  }
+
+  const queued = [];
+  for (const [sessionId, rows] of bySession.entries()) {
+    const session = db.getSessionById(sessionId);
+    const check = validateSessionReadyForQueue(session, forceQueue);
+    if (!check.ok) {
+      rows.forEach((r) => skipped.push({ id: r.id, reason: check.error }));
+      continue;
+    }
+
+    const validRows = [];
+    for (const oldLog of rows) {
+      const retryDigits = extractPersonalDigitsForOptOut(oldLog.target_number);
+      if (
+        !skipOptOut &&
+        retryDigits &&
+        typeof db.isNumberOptedOutOrBlocked === 'function' &&
+        db.isNumberOptedOutOrBlocked(sessionId, retryDigits)
+      ) {
+        skipped.push({ id: oldLog.id, reason: 'Kontak tujuan sedang dalam status Opt-Out / Blocklist' });
+        continue;
+      }
+      const retryMeta = extractRetryMediaAndOptions(oldLog);
+      const missingLocal =
+        retryMeta.isMedia &&
+        retryMeta.mediaItems.some((m) => m.url && String(m.url).startsWith('local://') && !mediaStore.resolveLocalMediaPath(m.url));
+      if (missingLocal) {
+        skipped.push({ id: oldLog.id, reason: 'File media lokal sudah kedaluwarsa' });
+        continue;
+      }
+      validRows.push({ oldLog, retryMeta });
+    }
+    if (validRows.length === 0) continue;
+
+    const entries = validRows.map(({ oldLog, retryMeta }) => ({
+      session_id: sessionId,
+      direction: 'outbound',
+      target_number: oldLog.target_number,
+      message_type: retryMeta.preservedType,
+      content: oldLog.content || '',
+      media_url: retryMeta.isMedia ? retryMeta.primaryMedia?.url || oldLog.media_url : null,
+      media_mime: retryMeta.isMedia ? retryMeta.primaryMedia?.mimetype || oldLog.media_mime : null,
+      media_filename: retryMeta.isMedia ? retryMeta.primaryMedia?.filename || oldLog.media_filename : null,
+      media_items: retryMeta.isMedia ? retryMeta.mediaItems : [],
+      poll_options: retryMeta.pollOptions,
+      quoted_message_id: oldLog.quoted_message_id || retryMeta.mediaFlags.quotedMessageId || null,
+      send_options: buildStoredSendOptions({ rich: retryMeta.preservedRich, mediaFlags: retryMeta.mediaFlags }),
+      status: 'queued',
+      triggered_by: `${req.auth.actor || 'system'}:${triggerSuffix}`,
+    }));
+
+    const quotaReserve = reserveQuotaOrError(session, entries);
+    if (!quotaReserve.ok) {
+      validRows.forEach(({ oldLog }) => skipped.push({ id: oldLog.id, reason: quotaReserve.error }));
+      continue;
+    }
+
+    const inserted = quotaReserve.inserted;
+    const payloads = inserted.map((newLog, i) => {
+      const { oldLog, retryMeta } = validRows[i];
+      return {
+        logId: newLog.id,
+        to: oldLog.target_number,
+        message: oldLog.content || '',
+        respectQuietHours,
+        ...retryMeta.preservedRich,
+        ...retryMeta.mediaFlags,
+        ...(retryMeta.isMedia ? buildQueueMediaFields(retryMeta.mediaItems, oldLog.content || '') : {}),
+      };
+    });
+    try {
+      const infos = await QueueService.enqueueBulk(sessionId, payloads);
+      inserted.forEach((newLog, i) => {
+        queued.push({
+          oldLogId: validRows[i].oldLog.id,
+          logId: newLog.id,
+          jobId: infos[i]?.jobId || null,
+          session_id: sessionId,
+        });
+      });
+    } catch (qErr) {
+      db.markLogListFailed(inserted.map((r) => r.id), qErr.message);
+      validRows.forEach(({ oldLog }) => skipped.push({ id: oldLog.id, reason: qErr.message }));
+    }
+  }
+
+  if (queued.length > 0) {
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: auditAction,
+      target: `${queued.length} pesan`,
+      detail: `Queued ${queued.length}, skipped ${skipped.length}`,
+      ip_address: req.ip || null,
+    });
+  }
+
+  return { queued, skipped };
+}
+
 async function retryBulkMessages(req, res) {
   try {
     const rawIds = Array.isArray(req.body?.logIds) ? req.body.logIds : [];
@@ -1017,119 +1445,77 @@ async function retryBulkMessages(req, res) {
       return res.status(400).json({ success: false, error: 'Pilih minimal 1 pesan gagal (logIds) untuk dikirim ulang' });
     }
 
-    const bySession = new Map();
-    const skipped = [];
-    for (const id of uniqueIds) {
-      const oldLog = db.getMessageLogById(id);
-      if (!oldLog) {
-        skipped.push({ id, reason: 'Log tidak ditemukan' });
-        continue;
-      }
-      const deny = assertLogSessionAccess(req.auth, oldLog.session_id, { minPermission: 'agent' });
-      if (deny) {
-        skipped.push({ id, reason: deny.error });
-        continue;
-      }
-      if (oldLog.direction !== 'outbound' || oldLog.status !== 'failed') {
-        skipped.push({ id, reason: 'Bukan pesan keluar berstatus failed' });
-        continue;
-      }
-      if (!bySession.has(oldLog.session_id)) bySession.set(oldLog.session_id, []);
-      bySession.get(oldLog.session_id).push(oldLog);
-    }
-
-    const queued = [];
-    for (const [sessionId, rows] of bySession.entries()) {
-      const session = db.getSessionById(sessionId);
-      const check = validateSessionReadyForQueue(session, Boolean(req.body?.forceQueue));
-      if (!check.ok) {
-        rows.forEach((r) => skipped.push({ id: r.id, reason: check.error }));
-        continue;
-      }
-
-      const validRows = [];
-      for (const oldLog of rows) {
-        const mediaItems =
-          Array.isArray(oldLog.media_items) && oldLog.media_items.length > 0
-            ? oldLog.media_items
-            : oldLog.media_url
-              ? [{ url: oldLog.media_url, mimetype: oldLog.media_mime || null, filename: oldLog.media_filename || null }]
-              : [];
-        const isMedia = oldLog.message_type === 'media' && mediaItems.length > 0;
-        const missingLocal =
-          isMedia &&
-          mediaItems.some((m) => m.url && String(m.url).startsWith('local://') && !mediaStore.resolveLocalMediaPath(m.url));
-        if (missingLocal) {
-          skipped.push({ id: oldLog.id, reason: 'File media lokal sudah kedaluwarsa' });
-          continue;
-        }
-        validRows.push({ oldLog, mediaItems, isMedia });
-      }
-      if (validRows.length === 0) continue;
-
-      const entries = validRows.map(({ oldLog, mediaItems, isMedia }) => {
-        const primary = mediaItems[0] || null;
-        return {
-          session_id: sessionId,
-          direction: 'outbound',
-          target_number: oldLog.target_number,
-          message_type: isMedia ? 'media' : 'text',
-          content: oldLog.content || '',
-          media_url: isMedia ? primary?.url || oldLog.media_url : null,
-          media_mime: isMedia ? primary?.mimetype || oldLog.media_mime : null,
-          media_filename: isMedia ? primary?.filename || oldLog.media_filename : null,
-          media_items: isMedia ? mediaItems : [],
-          status: 'queued',
-          triggered_by: `${req.auth.actor || 'system'}:retry_bulk`,
-        };
-      });
-
-      const quotaReserve = reserveQuotaOrError(session, entries);
-      if (!quotaReserve.ok) {
-        validRows.forEach(({ oldLog }) => skipped.push({ id: oldLog.id, reason: quotaReserve.error }));
-        continue;
-      }
-
-      const inserted = quotaReserve.inserted;
-      const payloads = inserted.map((newLog, i) => {
-        const { oldLog, mediaItems, isMedia } = validRows[i];
-        return {
-          logId: newLog.id,
-          to: oldLog.target_number,
-          message: oldLog.content || '',
-          respectQuietHours: db.parseStrictBoolean(req.body?.respectQuietHours, false),
-          ...(isMedia ? buildQueueMediaFields(mediaItems, oldLog.content || '') : {}),
-        };
-      });
-      try {
-        const infos = await QueueService.enqueueBulk(sessionId, payloads);
-        inserted.forEach((newLog, i) => {
-          queued.push({
-            oldLogId: validRows[i].oldLog.id,
-            logId: newLog.id,
-            jobId: infos[i]?.jobId || null,
-            session_id: sessionId,
-          });
-        });
-      } catch (qErr) {
-        db.markLogListFailed(inserted.map((r) => r.id), qErr.message);
-        validRows.forEach(({ oldLog }) => skipped.push({ id: oldLog.id, reason: qErr.message }));
-      }
-    }
-
-    if (queued.length > 0) {
-      db.createAuditLog({
-        actor: req.auth.actor || 'system',
-        action: 'message.retry_bulk',
-        target: `${queued.length} pesan`,
-        detail: `Queued ${queued.length}, skipped ${skipped.length}`,
-        ip_address: req.ip || null,
-      });
-    }
+    const candidates = uniqueIds.map((id) => ({ id, oldLog: db.getMessageLogById(id) }));
+    const { queued, skipped } = await executeBatchRetryLogs(req, candidates, {
+      triggerSuffix: 'retry_bulk',
+      auditAction: 'message.retry_bulk',
+    });
 
     return res.status(queued.length > 0 ? 202 : 400).json({
       success: queued.length > 0,
       data: { queuedCount: queued.length, skippedCount: skipped.length, queued, skipped },
+      error: queued.length === 0 ? skipped[0]?.reason || 'Tidak ada pesan gagal yang dapat dikirim ulang' : undefined,
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function retryFilteredMessages(req, res) {
+  try {
+    let sessionId = req.body?.session_id ? String(req.body.session_id).trim() : undefined;
+    let sessionIds;
+    if (req.auth.type === 'apikey' && req.auth.sessionId) {
+      sessionId = req.auth.sessionId;
+    } else if (sessionId) {
+      const deny = assertLogSessionAccess(req.auth, sessionId, { minPermission: 'agent' });
+      if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
+    } else if (req.auth.userId && !isAdminOrMaster(req.auth)) {
+      sessionIds = db.getUserSessionIds(req.auth.userId);
+    }
+
+    const maxLimit = Math.min(Math.max(Math.floor(Number(req.body?.limit) || 200), 1), 500);
+    const matchingRows = [];
+    for (let page = 1; matchingRows.length < maxLimit; page += 1) {
+      const pageSize = Math.min(200, maxLimit - matchingRows.length);
+      const resPage = db.queryMessageLogs({
+        session_id: sessionId,
+        session_ids: sessionIds,
+        status: 'failed',
+        direction: 'outbound',
+        q: req.body?.q ? String(req.body.q).trim() : undefined,
+        dateFrom: req.body?.dateFrom ? String(req.body.dateFrom).trim() : undefined,
+        dateTo: req.body?.dateTo ? String(req.body.dateTo).trim() : undefined,
+        page,
+        limit: pageSize,
+      });
+      if (!resPage.rows || resPage.rows.length === 0) break;
+      matchingRows.push(...resPage.rows);
+      if (page >= resPage.totalPages) break;
+    }
+
+    if (matchingRows.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Tidak ditemukan pesan keluar berstatus failed yang cocok dengan filter',
+      });
+    }
+
+    const candidates = matchingRows.map((oldLog) => ({ id: oldLog.id, oldLog }));
+    const { queued, skipped } = await executeBatchRetryLogs(req, candidates, {
+      triggerSuffix: 'retry_filtered',
+      auditAction: 'message.retry_filtered',
+    });
+
+    return res.status(queued.length > 0 ? 202 : 400).json({
+      success: queued.length > 0,
+      data: {
+        matchedCount: matchingRows.length,
+        queuedCount: queued.length,
+        skippedCount: skipped.length,
+        queued,
+        skipped,
+      },
       error: queued.length === 0 ? skipped[0]?.reason || 'Tidak ada pesan gagal yang dapat dikirim ulang' : undefined,
     });
   } catch (err) {
@@ -1328,6 +1714,8 @@ async function getConversationThread(req, res) {
     const result = db.queryConversationMessages(sessionId, peer, {
       limit: req.query.limit ? Number(req.query.limit) : 60,
       beforeId: req.query.beforeId ? Number(req.query.beforeId) : null,
+      q: req.query.q ? String(req.query.q).trim() : '',
+      starredOnly: req.query.starredOnly,
     });
     const meta = db.getConversationMeta(sessionId, peer);
     return res.json({
@@ -1826,6 +2214,13 @@ async function starMessage(req, res) {
       waMessageId: targetLog.wa_message_id || waMessageId,
       starred,
     });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: starred ? 'message.star' : 'message.unstar',
+      target: `${sessionId}:${targetLog.id}`,
+      detail: `Peer ${targetLog.peer_key || targetLog.target_number}`,
+      ip_address: req.ip || null,
+    });
     return res.json({ success: true, data: result });
   } catch (err) {
     return sendServerError(res, err);
@@ -1849,6 +2244,13 @@ async function archiveConversation(req, res) {
     const waResult = await SessionManager.setChatArchive(sessionId, peer, isArchived);
     const meta = db.upsertConversationMeta(sessionId, peer, { is_archived: isArchived });
     SessionManager._emit('inbox:meta_updated', meta);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: isArchived ? 'inbox.archive' : 'inbox.unarchive',
+      target: `${sessionId}:${meta?.peer_key || peer}`,
+      detail: `WA synced: ${Boolean(waResult?.waSynced)}`,
+      ip_address: req.ip || null,
+    });
     return res.json({ success: true, data: { meta, waSynced: waResult.waSynced } });
   } catch (err) {
     return sendServerError(res, err);
@@ -1871,6 +2273,13 @@ async function muteConversation(req, res) {
     const waResult = await SessionManager.setChatMute(sessionId, peer, isMuted, durationSeconds);
     const meta = db.upsertConversationMeta(sessionId, peer, { is_muted: isMuted });
     SessionManager._emit('inbox:meta_updated', meta);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: isMuted ? 'inbox.mute' : 'inbox.unmute',
+      target: `${sessionId}:${meta?.peer_key || peer}`,
+      detail: `Durasi ${durationSeconds}s, WA synced: ${Boolean(waResult?.waSynced)}`,
+      ip_address: req.ip || null,
+    });
     return res.json({ success: true, data: { meta, waSynced: waResult.waSynced } });
   } catch (err) {
     return sendServerError(res, err);
@@ -1937,13 +2346,179 @@ async function getAnalytics(req, res) {
   }
 }
 
+async function exportAnalyticsCsvJson(req, res) {
+  try {
+    let sessionId = req.query.session_id ? String(req.query.session_id).trim() : null;
+    let sessionIds = null;
+    if (req.auth.type === 'apikey' && req.auth.sessionId) {
+      sessionId = req.auth.sessionId;
+    } else if (sessionId) {
+      const deny = assertLogSessionAccess(req.auth, sessionId);
+      if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
+    } else if (req.auth.userId && !isAdminOrMaster(req.auth)) {
+      sessionIds = db.getUserSessionIds(req.auth.userId);
+    }
+
+    const days = req.query.days ? Number(req.query.days) : 7;
+    const data = db.getMessageAnalytics({ sessionId, sessionIds, days });
+    const format = String(req.query.format || 'csv').trim().toLowerCase();
+    const fileTag = sessionId ? sessionId.replace(/[^a-zA-Z0-9_-]/g, '_') : 'all';
+
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'analytics.export',
+      target: `${fileTag}:${data.days}d`,
+      detail: `Format ${format}`,
+      ip_address: req.ip || null,
+    });
+
+    if (format === 'json') {
+      res.setHeader('Content-Disposition', `attachment; filename="analytics-${fileTag}-${data.days}d.json"`);
+      return res.json({ success: true, exportedAt: new Date().toISOString(), data });
+    }
+
+    const headers = ['bagian', 'kunci', 'nilai_1', 'nilai_2', 'nilai_3', 'nilai_4', 'catatan'];
+    const stampHeader = `\uFEFF${headers.map(csvEscape).join(',')}\r\n`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="analytics-${fileTag}-${data.days}d.csv"`);
+
+    function* analyticsRows() {
+      const f = data.funnel || {};
+      yield ['funnel', 'ringkasan', f.totalOutbound || 0, f.delivered || 0, f.readOrPlayed || 0, f.failed || 0, `inbound=${f.totalInbound || 0}, auto_reply=${f.autoRepliesTriggered || 0}`];
+      const sla = data.operatorSla || {};
+      yield ['sla', 'operator_summary', sla.avgFirstResponseSec ?? '-', sla.answeredCount || 0, sla.unansweredCount || 0, sla.overdueOpenCount || 0, 'avgFirstResponseSec,answered,unanswered,overdue15m'];
+      for (const op of sla.operators || []) {
+        yield ['sla_operator', op.username, op.assignedTotal, op.openCount, op.resolvedCount, op.overdueCount, `manualSent=${op.manualSentCount}`];
+      }
+      for (const d of data.dailyChart || []) {
+        yield ['harian', d.day, d.sent, d.inbound, d.failed, d.total, 'WIB'];
+      }
+      for (const q of data.sessionQuotas || []) {
+        yield ['kuota_sesi', q.session_id, q.sentToday, q.effectiveDailyLimit, q.sentThisHour, q.hourlyLimit, q.status];
+      }
+    }
+
+    await streamCsvExport(res, {
+      iterator: analyticsRows(),
+      headerLine: stampHeader,
+      formatBatch: (batch) => batch.map((cols) => cols.map(csvEscape).join(',')),
+    });
+    return undefined;
+  } catch (err) {
+    if (!res.headersSent) {
+      return sendServerError(res, err);
+    }
+    return res.end();
+  }
+}
+
+function classifyProbedMimeKind(rawMime = '') {
+  const mime = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (!mime) return 'unknown';
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('audio/')) return 'audio';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.includes('text/html') || mime.includes('application/xhtml')) return 'webpage';
+  return 'document';
+}
+
+async function probeMediaUrl(req, res) {
+  try {
+    const rawUrl = String(req.body?.url || '').trim();
+    if (!rawUrl) {
+      return res.status(400).json({ success: false, error: 'Parameter url wajib diisi' });
+    }
+    const ssrf = await WebhookService.validateResolvedUrl(rawUrl);
+    if (!ssrf.ok) {
+      return res.status(400).json({ success: false, error: ssrf.error || 'URL media tidak valid atau ditolak SSRF guard' });
+    }
+
+    let currentUrl = rawUrl;
+    let finalRes = null;
+    for (let hop = 0; hop < 3; hop += 1) {
+      let resp = await fetch(currentUrl, {
+        method: 'HEAD',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => null);
+
+      if (resp && (resp.status === 405 || resp.status === 501)) {
+        resp = await fetch(currentUrl, {
+          method: 'GET',
+          headers: { Range: 'bytes=0-0' },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(5000),
+        }).catch(() => null);
+        try {
+          await resp?.body?.cancel?.();
+        } catch {}
+      }
+
+      if (!resp) {
+        return res.json({
+          success: true,
+          data: {
+            url: rawUrl,
+            finalUrl: currentUrl,
+            reachable: false,
+            status: 0,
+            contentType: '',
+            contentLength: null,
+            mediaKind: 'unknown',
+          },
+        });
+      }
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const locHeader = resp.headers.get('location');
+        if (!locHeader) {
+          finalRes = resp;
+          break;
+        }
+        const nextUrl = new URL(locHeader, currentUrl).toString();
+        const hopCheck = await WebhookService.validateResolvedUrl(nextUrl);
+        if (!hopCheck.ok) {
+          return res.status(400).json({ success: false, error: hopCheck.error || 'Redirect URL ditolak SSRF guard' });
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      finalRes = resp;
+      break;
+    }
+
+    const ctype = String(finalRes?.headers?.get?.('content-type') || '').split(';')[0].trim().toLowerCase();
+    const clenRaw = finalRes?.headers?.get?.('content-length');
+    const contentLength = clenRaw !== null && clenRaw !== undefined && Number.isFinite(Number(clenRaw)) ? Number(clenRaw) : null;
+    return res.json({
+      success: true,
+      data: {
+        url: rawUrl,
+        finalUrl: currentUrl,
+        reachable: Boolean(finalRes?.ok || finalRes?.status === 206),
+        status: finalRes?.status || 0,
+        contentType: ctype,
+        contentLength,
+        mediaKind: classifyProbedMimeKind(ctype),
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 module.exports = {
   sendMessage,
   sendBulkMessages,
+  probeMediaUrl,
   getMessageLogs,
+  getGroupedMessageLogs,
+  getGroupedPeerThread,
   exportMessageLogsCsv,
   retryMessage,
   retryBulkMessages,
+  retryFilteredMessages,
   pauseQueue,
   resumeQueue,
   drainQueue,
@@ -1971,4 +2546,5 @@ module.exports = {
   muteConversation,
   toggleConversationHandoff,
   getAnalytics,
+  exportAnalyticsCsvJson,
 };

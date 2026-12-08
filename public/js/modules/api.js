@@ -54,7 +54,7 @@ export async function apiFetch(url, options = {}) {
     const csrfToken = readCookieValue('wa_gw_csrf');
     if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
   }
-  if (options.body && !headers['Content-Type']) {
+  if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
 

@@ -204,6 +204,24 @@ function isDefaultAdminPasswordHash(storedHash) {
   return Boolean(matches);
 }
 
+async function isDefaultAdminPasswordHashAsync(storedHash) {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  if (defaultPasswordCache.has(storedHash)) {
+    return defaultPasswordCache.get(storedHash);
+  }
+  const initialEnvPwd = String(process.env.INITIAL_ADMIN_PASSWORD || '').trim();
+  let matches = await verifyPasswordAsync('admin12345', storedHash);
+  if (!matches && initialEnvPwd && initialEnvPwd !== 'admin12345') {
+    matches = await verifyPasswordAsync(initialEnvPwd, storedHash);
+  }
+  if (defaultPasswordCache.size >= 100) {
+    const oldest = defaultPasswordCache.keys().next().value;
+    defaultPasswordCache.delete(oldest);
+  }
+  defaultPasswordCache.set(storedHash, Boolean(matches));
+  return Boolean(matches);
+}
+
 function getDefaultTokenTtlSeconds() {
   const parsed = Number(process.env.AUTH_TOKEN_TTL_SECONDS);
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : TOKEN_TTL_SECONDS;
@@ -504,6 +522,53 @@ class LoginRateLimiter {
   clear(key) {
     this.attempts.delete(key);
   }
+
+  async checkAsync(key) {
+    if (!isRedisAvailable()) return this.check(key);
+    const client = getSharedCommandClient();
+    if (!client) return this.check(key);
+    const redisKey = `wa_login_fail:${String(key)}`;
+    try {
+      const [cntRaw, pttl] = await Promise.all([client.get(redisKey), client.pttl(redisKey)]);
+      const count = Number(cntRaw || 0);
+      if (count >= MAX_LOGIN_FAILURES) {
+        const msLeft = pttl > 0 ? pttl : LOGIN_WINDOW_MS;
+        return {
+          allowed: false,
+          retryAfterSeconds: Math.max(1, Math.ceil(msLeft / 1000)),
+        };
+      }
+      return { allowed: true };
+    } catch {
+      return this.check(key);
+    }
+  }
+
+  async recordFailureAsync(key) {
+    if (!isRedisAvailable()) return this.recordFailure(key);
+    const client = getSharedCommandClient();
+    if (!client) return this.recordFailure(key);
+    const redisKey = `wa_login_fail:${String(key)}`;
+    try {
+      const count = await client.incr(redisKey);
+      if (count === 1) {
+        await client.pexpire(redisKey, LOGIN_WINDOW_MS);
+      }
+      return count;
+    } catch {
+      return this.recordFailure(key);
+    }
+  }
+
+  async clearAsync(key) {
+    this.attempts.delete(key);
+    if (!isRedisAvailable()) return;
+    const client = getSharedCommandClient();
+    if (!client) return;
+    try {
+      await client.del(`wa_login_fail:${String(key)}`);
+    } catch {}
+  }
 }
 
 class SlidingRateLimiter {
@@ -641,6 +706,7 @@ module.exports = {
   hashApiKey,
   generateApiKeySecret,
   isDefaultAdminPasswordHash,
+  isDefaultAdminPasswordHashAsync,
   signToken,
   signApiKeyToken,
   verifyToken,

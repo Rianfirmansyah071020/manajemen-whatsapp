@@ -180,8 +180,31 @@ async function rotateEncryptionKey({
   }
 }
 
+function parseCliArgs(argv = []) {
+  const parsed = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = String(argv[i] || '');
+    if (arg === '--dry-run') parsed.dryRun = true;
+    else if (arg === '--help' || arg === '-h') parsed.help = true;
+    else if (arg.startsWith('--db=')) parsed.dbPath = arg.slice(5);
+    else if (arg === '--db' && argv[i + 1]) parsed.dbPath = argv[++i];
+    else if (arg.startsWith('--old-key=')) parsed.oldSecret = arg.slice(10);
+    else if (arg === '--old-key' && argv[i + 1]) parsed.oldSecret = argv[++i];
+    else if (arg.startsWith('--new-key=')) parsed.newSecret = arg.slice(10);
+    else if (arg === '--new-key' && argv[i + 1]) parsed.newSecret = argv[++i];
+  }
+  return parsed;
+}
+
 if (require.main === module) {
-  rotateEncryptionKey()
+  const cli = parseCliArgs(process.argv.slice(2));
+  if (cli.help) {
+    console.log(
+      'Usage: node scripts/rotate-encryption-key.js [--db <path>] [--old-key <secret>] [--new-key <secret>] [--dry-run]'
+    );
+    process.exit(0);
+  }
+  rotateEncryptionKey(cli)
     .then((res) => {
       console.log('[KeyRotation] Selesai:', JSON.stringify(res));
     })
@@ -191,4 +214,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { rotateEncryptionKey };
+module.exports = { rotateEncryptionKey, parseCliArgs };

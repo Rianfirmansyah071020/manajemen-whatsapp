@@ -26,13 +26,18 @@ router.post('/revoke', canSendMessages, sendAgentAccess, sendRateLimiter, messag
 router.post('/edit', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.editMessage);
 router.post('/forward', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.forwardMessage);
 router.post('/check-numbers', canReadMessages, authorizeSessionParam('session_id'), sendRateLimiter, messageController.checkNumbersRegistered);
+router.post('/probe-media-url', canReadMessages, sendRateLimiter, messageController.probeMediaUrl);
 router.get('/logs', canReadMessages, authorizeSessionParam('session_id'), messageController.getMessageLogs);
+router.get('/logs/grouped', canReadMessages, authorizeSessionParam('session_id'), messageController.getGroupedMessageLogs);
+router.get('/logs/peer-thread', canReadMessages, authorizeSessionParam('session_id'), messageController.getGroupedPeerThread);
 router.get('/logs/export', canReadMessages, authorizeSessionParam('session_id'), exportRateLimiter, messageController.exportMessageLogsCsv);
 router.get('/analytics', canReadMessages, authorizeSessionParam('session_id'), messageController.getAnalytics);
+router.get('/analytics/export', canReadMessages, authorizeSessionParam('session_id'), exportRateLimiter, messageController.exportAnalyticsCsvJson);
 router.get('/media/:logId', canReadMessages, messageController.getMessageMedia);
 router.post('/retry/:logId', canSendMessages, retryRateLimiter, messageController.retryMessage);
 router.post('/logs/:logId/cancel', canSendMessages, retryRateLimiter, messageController.cancelQueuedLog);
 router.post('/retry-bulk', canSendMessages, retryRateLimiter, messageController.retryBulkMessages);
+router.post('/retry-filtered', canSendMessages, retryRateLimiter, messageController.retryFilteredMessages);
 router.get('/conversations', canReadMessages, authorizeSessionParam('session_id'), messageController.getConversations);
 router.get('/inbox/agents', canReadMessages, authorizeSessionParam('session_id'), messageController.getInboxAgents);
 router.get('/conversations/:peer/meta', canReadMessages, authorizeSessionParam('session_id'), messageController.getConversationMeta);

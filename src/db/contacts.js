@@ -299,6 +299,30 @@ function getSessionContactById(id) {
 }
 
 
+function getSessionContactsByIds(sessionId, ids = []) {
+  if (!sessionId || !Array.isArray(ids) || ids.length === 0) return [];
+  const db = getDb();
+  const cleanIds = Array.from(
+    new Set(ids.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0))
+  );
+  if (cleanIds.length === 0) return [];
+  const out = [];
+  const chunkSize = 400;
+  for (let i = 0; i < cleanIds.length; i += chunkSize) {
+    const chunk = cleanIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = db
+      .prepare(`SELECT * FROM session_contacts WHERE session_id = ? AND id IN (${placeholders})`)
+      .all(sessionId, ...chunk);
+    const tagMap = getTagsMapForContactIds(rows.map((r) => r.id));
+    for (const r of rows) {
+      out.push(hydrateContact(r, tagMap.get(r.id) || []));
+    }
+  }
+  return out;
+}
+
+
 function getSessionContactByPhone(sessionId, phoneNumber) {
   const db = getDb();
   const row = db
@@ -1047,6 +1071,7 @@ module.exports = {
   upsertSessionContact,
   bulkUpsertSessionContacts,
   getSessionContactById,
+  getSessionContactsByIds,
   getSessionContactByPhone,
   listSessionContacts,
   updateSessionContact,

@@ -9,6 +9,7 @@ const { isAdminOrMaster, canAccessTemplate, hasMinSessionPermission } = require(
 const mediaStore = require('../utils/mediaStore');
 const { streamCsvExport } = require('../utils/csvStream');
 const { sendServerError } = require('../utils/errorSanitizer');
+const { formatRichContentSummary, validateRichPayloads } = require('../utils/richPayload');
 
 const HHMM_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const VAR_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,50}$/;
@@ -23,41 +24,16 @@ function extractRichSendOptions(rawBody = {}) {
   if (src.sendMediaAsHd === true || src.sendMediaAsHd === 'true') out.sendMediaAsHd = true;
   if (src.isViewOnce === true || src.isViewOnce === 'true') out.isViewOnce = true;
   if (src.sendVideoAsGif === true || src.sendVideoAsGif === 'true') out.sendVideoAsGif = true;
-  if (
-    src.location &&
-    typeof src.location === 'object' &&
-    Number.isFinite(Number(src.location.latitude)) &&
-    Number.isFinite(Number(src.location.longitude))
-  ) {
-    out.location = {
-      latitude: Number(src.location.latitude),
-      longitude: Number(src.location.longitude),
-      ...(src.location.name ? { name: String(src.location.name).trim() } : {}),
-      ...(src.location.address ? { address: String(src.location.address).trim() } : {}),
-    };
+  const validated = validateRichPayloads(src);
+  if (!validated.ok) {
+    return { _validationError: validated.error };
   }
-  if (
-    src.poll &&
-    typeof src.poll === 'object' &&
-    String(src.poll.title || '').trim() &&
-    Array.isArray(src.poll.options) &&
-    src.poll.options.length >= 2
-  ) {
-    out.poll = {
-      title: String(src.poll.title).trim(),
-      options: src.poll.options.slice(0, 12).map((o) => String(o).trim()).filter(Boolean),
-      allowMultipleAnswers: Boolean(src.poll.allowMultipleAnswers),
-    };
-  }
-  if (
-    src.event &&
-    typeof src.event === 'object' &&
-    String(src.event.name || '').trim() &&
-    src.event.startTime &&
-    !Number.isNaN(new Date(src.event.startTime).getTime())
-  ) {
-    out.event = src.event;
-  }
+  if (validated.location) out.location = validated.location;
+  if (validated.poll) out.poll = validated.poll;
+  if (validated.contact) out.contact = validated.contact;
+  if (validated.event) out.event = validated.event;
+  if (validated.template) out.template = validated.template;
+  if (validated.interactive) out.interactive = validated.interactive;
   return out;
 }
 
@@ -613,6 +589,25 @@ async function listAutoReplies(req, res) {
   }
 }
 
+async function getAutoReply(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID auto-reply tidak valid' });
+    }
+    const row = db.getAutoReplyById(id);
+    if (!row) {
+      return res.status(404).json({ success: false, error: 'Aturan auto-reply tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, row.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    return res.json({ success: true, data: row });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 async function createAutoReply(req, res) {
   let newlyCreatedRefs = [];
   try {
@@ -1021,6 +1016,71 @@ async function listSchedules(req, res) {
   }
 }
 
+async function getSchedule(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID jadwal tidak valid' });
+    }
+    const row = db.getScheduledMessageById(id);
+    if (!row) {
+      return res.status(404).json({ success: false, error: 'Jadwal tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, row.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    return res.json({ success: true, data: row });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function cloneSchedule(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'ID jadwal tidak valid' });
+    }
+    const source = db.getScheduledMessageById(id);
+    if (!source) {
+      return res.status(404).json({ success: false, error: 'Jadwal tidak ditemukan' });
+    }
+    if (!hasSessionAccess(req.auth, source.session_id, { minPermission: 'operator' })) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    let scheduledAt;
+    if (req.body?.scheduled_at !== undefined && req.body?.scheduled_at !== null && req.body?.scheduled_at !== '') {
+      scheduledAt = normalizeScheduleDate(req.body.scheduled_at);
+      if (!scheduledAt) {
+        return res.status(400).json({ success: false, error: 'Format tanggal scheduled_at tidak valid' });
+      }
+    } else {
+      scheduledAt = new Date(Date.now() + 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+    }
+    const created = db.createScheduledMessage({
+      session_id: source.session_id,
+      target_number: source.target_number,
+      message_type: source.message_type || 'text',
+      content: source.content || '',
+      media_url: source.media_url || null,
+      media_items: source.media_items || [],
+      send_options: source.send_options || {},
+      scheduled_at: scheduledAt,
+      created_by: req.auth.actor || null,
+    });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'schedule.clone',
+      target: source.session_id,
+      detail: `Duplikat jadwal #${id} -> #${created.id} (${source.target_number})`,
+      ip_address: req.ip || null,
+    });
+    return res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 async function createSchedule(req, res) {
   let newlyCreatedRefs = [];
   try {
@@ -1053,7 +1113,18 @@ async function createSchedule(req, res) {
     const mediaItems = mediaResolution.items;
     const primaryMedia = mediaResolution.primary;
     const sendOptions = extractRichSendOptions(req.body);
-    const hasRichObject = Boolean(sendOptions.location || sendOptions.poll || sendOptions.event);
+    if (sendOptions._validationError) {
+      mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+      return res.status(400).json({ success: false, error: sendOptions._validationError });
+    }
+    const richSummary = formatRichContentSummary({
+      hasMedia: mediaItems.length > 0,
+      location: sendOptions.location || null,
+      poll: sendOptions.poll || null,
+      contact: sendOptions.contact || null,
+      event: sendOptions.event || null,
+    });
+    const hasRichObject = Boolean(sendOptions.location || sendOptions.poll || sendOptions.contact || sendOptions.event);
 
     if (!content && mediaItems.length === 0 && !hasRichObject) {
       mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
@@ -1066,8 +1137,8 @@ async function createSchedule(req, res) {
     const created = db.createScheduledMessage({
       session_id,
       target_number,
-      message_type: mediaItems.length > 0 ? 'media' : sendOptions.poll ? 'poll' : sendOptions.location ? 'location' : sendOptions.event ? 'event' : 'text',
-      content: content || (sendOptions.poll ? `[Polling: ${sendOptions.poll.title}]` : sendOptions.event ? `[Acara: ${sendOptions.event.name}]` : ''),
+      message_type: richSummary.messageType,
+      content: content || richSummary.preview,
       media_url: primaryMedia?.url || null,
       media_items: mediaItems,
       send_options: sendOptions,
@@ -1161,21 +1232,7 @@ async function updateSchedule(req, res) {
       }
     }
 
-    const effectiveContent = patch.content !== undefined ? patch.content : String(existing.content || '').trim();
-    const effectiveMediaCount =
-      patch.media_items !== undefined
-        ? patch.media_items.length
-        : Array.isArray(existing.media_items) && existing.media_items.length > 0
-          ? existing.media_items.length
-          : existing.media_url
-            ? 1
-            : 0;
-    if (!effectiveContent && effectiveMediaCount === 0) {
-      mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
-      return res.status(400).json({ success: false, error: 'Isi pesan atau lampiran media wajib ada' });
-    }
-
-    if (
+    const hasSendOptsPatch =
       req.body?.send_options !== undefined ||
       req.body?.sendMediaAsDocument !== undefined ||
       req.body?.sendMediaAsSticker !== undefined ||
@@ -1185,9 +1242,48 @@ async function updateSchedule(req, res) {
       req.body?.sendVideoAsGif !== undefined ||
       req.body?.location !== undefined ||
       req.body?.poll !== undefined ||
-      req.body?.event !== undefined
-    ) {
-      patch.send_options = extractRichSendOptions(req.body);
+      req.body?.contact !== undefined ||
+      req.body?.event !== undefined;
+    const nextSchedSendOpts = hasSendOptsPatch
+      ? extractRichSendOptions(req.body)
+      : existing.send_options || {};
+    if (nextSchedSendOpts._validationError) {
+      mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+      return res.status(400).json({ success: false, error: nextSchedSendOpts._validationError });
+    }
+    const schedHasRich = Boolean(
+      nextSchedSendOpts?.location ||
+        nextSchedSendOpts?.poll ||
+        nextSchedSendOpts?.contact ||
+        nextSchedSendOpts?.event
+    );
+    const effectiveContent = patch.content !== undefined ? patch.content : String(existing.content || '').trim();
+    const effectiveMediaCount =
+      patch.media_items !== undefined
+        ? patch.media_items.length
+        : Array.isArray(existing.media_items) && existing.media_items.length > 0
+          ? existing.media_items.length
+          : existing.media_url
+            ? 1
+            : 0;
+    if (!effectiveContent && effectiveMediaCount === 0 && !schedHasRich) {
+      mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+      return res.status(400).json({ success: false, error: 'Isi pesan atau lampiran media wajib ada' });
+    }
+
+    if (hasSendOptsPatch) {
+      patch.send_options = nextSchedSendOpts;
+      const schedSummary = formatRichContentSummary({
+        hasMedia: effectiveMediaCount > 0,
+        location: nextSchedSendOpts.location || null,
+        poll: nextSchedSendOpts.poll || null,
+        contact: nextSchedSendOpts.contact || null,
+        event: nextSchedSendOpts.event || null,
+      });
+      patch.message_type = schedSummary.messageType;
+      if (!effectiveContent && schedSummary.preview) {
+        patch.content = schedSummary.preview;
+      }
     }
 
     const oldRefs = collectRowLocalRefs(existing);
@@ -1459,7 +1555,18 @@ async function createCampaign(req, res) {
     const mediaItems = mediaResolution.items;
     const primaryMedia = mediaResolution.primary;
     const sendOptions = extractRichSendOptions(req.body);
-    const hasRichObject = Boolean(sendOptions.location || sendOptions.poll || sendOptions.event);
+    if (sendOptions._validationError) {
+      mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+      return res.status(400).json({ success: false, error: sendOptions._validationError });
+    }
+    const richSummary = formatRichContentSummary({
+      hasMedia: mediaItems.length > 0,
+      location: sendOptions.location || null,
+      poll: sendOptions.poll || null,
+      contact: sendOptions.contact || null,
+      event: sendOptions.event || null,
+    });
+    const hasRichObject = Boolean(sendOptions.location || sendOptions.poll || sendOptions.contact || sendOptions.event);
 
     if (!message_body && mediaItems.length === 0 && !hasRichObject) {
       mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
@@ -1477,7 +1584,7 @@ async function createCampaign(req, res) {
       session_id,
       title,
       template_id,
-      message_body: message_body || (sendOptions.poll ? `[Polling: ${sendOptions.poll.title}]` : sendOptions.event ? `[Acara: ${sendOptions.event.name}]` : ''),
+      message_body: message_body || richSummary.preview,
       variants,
       media_url: finalMediaUrl,
       media_base64: null,
@@ -1611,7 +1718,7 @@ async function createFlow(req, res) {
     if (trigger_type === 'regex') {
       const rxChk = MessageComposer.validateSafeRegexPattern(trigger_keyword);
       if (!rxChk.ok) {
-        return res.status(400).json({ success: false, error: rxChk.reason });
+        return res.status(400).json({ success: false, error: rxChk.error || 'Pola regex tidak valid' });
       }
     }
     const stepsCheck = validateFlowStepsInput(steps);
@@ -1642,6 +1749,107 @@ async function createFlow(req, res) {
   }
 }
 
+async function getFlow(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'ID flow tidak valid' });
+    const row = db.getChatbotFlowById(id);
+    if (!row) return res.status(404).json({ success: false, error: 'Flow tidak ditemukan' });
+    if (!hasSessionAccess(req.auth, row.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    return res.json({ success: true, data: row });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function testChatbotFlow(req, res) {
+  try {
+    const FlowEngineService = require('../services/FlowEngineService');
+    const body = req.body || {};
+    let flow = null;
+    if (body.flow_id) {
+      const id = parsePositiveIdParam(body.flow_id);
+      if (!id) return res.status(400).json({ success: false, error: 'flow_id tidak valid' });
+      flow = db.getChatbotFlowById(id);
+      if (!flow) return res.status(404).json({ success: false, error: 'Flow tidak ditemukan' });
+      if (!hasSessionAccess(req.auth, flow.session_id)) {
+        return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+      }
+    } else {
+      const stepsCheck = validateFlowStepsInput(body.steps);
+      if (!stepsCheck.ok) {
+        return res.status(400).json({ success: false, error: stepsCheck.error });
+      }
+      flow = {
+        id: null,
+        session_id: body.session_id ? String(body.session_id).trim() : null,
+        name: String(body.name || 'Draft Simulasi').trim(),
+        trigger_type: body.trigger_type || 'keyword',
+        trigger_keyword: String(body.trigger_keyword || '').trim(),
+        steps: body.steps,
+        timeout_minutes: Number(body.timeout_minutes) || 30,
+      };
+      if (flow.session_id && !hasSessionAccess(req.auth, flow.session_id)) {
+        return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+      }
+    }
+    const session = flow.session_id ? db.getSessionById(flow.session_id) : null;
+    const simResult = await FlowEngineService.simulateFlow({
+      flow,
+      session,
+      message: String(body.message || '').trim(),
+      currentStepId: body.current_step_id || null,
+      context: body.context && typeof body.context === 'object' ? body.context : {},
+      notifyName: body.sample_name || 'Simulasi User',
+    });
+    return res.json({ success: true, data: simResult });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function listFlowStates(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'ID flow tidak valid' });
+    const flow = db.getChatbotFlowById(id);
+    if (!flow) return res.status(404).json({ success: false, error: 'Flow tidak ditemukan' });
+    if (!hasSessionAccess(req.auth, flow.session_id)) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    const states = db.listChatbotStates({ flowId: id, sessionId: flow.session_id });
+    return res.json({ success: true, data: states });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function clearFlowState(req, res) {
+  try {
+    const id = parsePositiveIdParam(req.params.id);
+    if (!id) return res.status(400).json({ success: false, error: 'ID flow tidak valid' });
+    const flow = db.getChatbotFlowById(id);
+    if (!flow) return res.status(404).json({ success: false, error: 'Flow tidak ditemukan' });
+    if (!hasSessionAccess(req.auth, flow.session_id, { minPermission: 'operator' })) {
+      return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
+    }
+    const peer = req.query.peer || req.body?.peer || null;
+    const cleared = db.clearChatbotStatesByFlow(id, { peer });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'flow.states_clear',
+      target: flow.session_id,
+      detail: `Reset ${cleared} state aktif flow #${id}${peer ? ` (peer: ${peer})` : ''}`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: { cleared } });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 async function updateFlow(req, res) {
   try {
     const id = parsePositiveIdParam(req.params.id);
@@ -1659,7 +1867,7 @@ async function updateFlow(req, res) {
     }
     if (nextType === 'regex') {
       const rxChk = MessageComposer.validateSafeRegexPattern(nextKw);
-      if (!rxChk.ok) return res.status(400).json({ success: false, error: rxChk.reason });
+      if (!rxChk.ok) return res.status(400).json({ success: false, error: rxChk.error || 'Pola regex tidak valid' });
     }
     if (req.body?.steps !== undefined) {
       const stepsCheck = validateFlowStepsInput(req.body.steps);
@@ -1667,6 +1875,13 @@ async function updateFlow(req, res) {
     }
 
     const updated = db.updateChatbotFlow(id, req.body || {});
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'flow.update',
+      target: existing.session_id,
+      detail: `Edit flow #${id} (${updated?.name || existing.name})`,
+      ip_address: req.ip || null,
+    });
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -1683,6 +1898,13 @@ async function deleteFlow(req, res) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     db.deleteChatbotFlow(id);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'flow.delete',
+      target: existing.session_id,
+      detail: `Hapus flow #${id} (${existing.name})`,
+      ip_address: req.ip || null,
+    });
     return res.json({ success: true, data: { deleted: true } });
   } catch (err) {
     return sendServerError(res, err);
@@ -1753,6 +1975,13 @@ async function createSmartSynonym(req, res) {
       synonyms: synArr,
       is_active: db.parseStrictBoolean(is_active, true) === true,
     });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'smart_synonym.create',
+      target: cleanSid || 'global',
+      detail: `${created.canonical_key} (${synArr.length} sinonim)`,
+      ip_address: req.ip || null,
+    });
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
     return sendServerError(res, err);
@@ -1773,6 +2002,13 @@ async function updateSmartSynonym(req, res) {
       return res.status(403).json({ success: false, error: 'Sinonim global hanya dapat diubah Admin' });
     }
     const updated = db.updateSmartSynonym(id, req.body || {});
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'smart_synonym.update',
+      target: existing.session_id || 'global',
+      detail: `Edit sinonim #${id} (${updated?.canonical_key || existing.canonical_key})`,
+      ip_address: req.ip || null,
+    });
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -1793,6 +2029,13 @@ async function deleteSmartSynonym(req, res) {
       return res.status(403).json({ success: false, error: 'Sinonim global hanya dapat dihapus Admin' });
     }
     db.deleteSmartSynonym(id);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'smart_synonym.delete',
+      target: existing.session_id || 'global',
+      detail: `Hapus sinonim #${id} (${existing.canonical_key})`,
+      ip_address: req.ip || null,
+    });
     return res.json({ success: true, data: { deleted: true } });
   } catch (err) {
     return sendServerError(res, err);
@@ -1810,20 +2053,42 @@ async function exportCampaignRunsCsv(req, res) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
     const statusFilter = req.query.status ? String(req.query.status).trim() : '';
-    const runsRes = db.queryScheduledCampaignRuns(id, {
+    const firstPage = db.queryScheduledCampaignRuns(id, {
       page: 1,
-      limit: 5000,
+      limit: 300,
       status: statusFilter,
     });
+    const totalRows = Number(firstPage.total || (firstPage.rows || []).length || 0);
     const stamp = new Date().toISOString().slice(0, 10);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="campaign-${id}-runs-${stamp}.csv"`
-    );
+    res.setHeader('Content-Disposition', `attachment; filename="campaign-${id}-runs-${stamp}.csv"`);
+    res.setHeader('X-Export-Total', String(totalRows));
+
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'campaign.runs_export',
+      target: `${campaign.session_id}:${id}`,
+      detail: `Export ${totalRows} log campaign runs`,
+      ip_address: req.ip || null,
+    });
+
+    function* iterAllRuns() {
+      for (const r of firstPage.rows || []) yield r;
+      const totalPages = Math.max(1, Number(firstPage.totalPages || 1));
+      for (let p = 2; p <= totalPages; p += 1) {
+        const nextPage = db.queryScheduledCampaignRuns(id, {
+          page: p,
+          limit: 300,
+          status: statusFilter,
+        });
+        if (!nextPage.rows || nextPage.rows.length === 0) break;
+        for (const r of nextPage.rows) yield r;
+      }
+    }
+
     const headers = ['id', 'batch_id', 'target_number', 'contact_name', 'status', 'error_message', 'run_at'];
     await streamCsvExport(res, {
-      iterator: runsRes.rows.values(),
+      iterator: iterAllRuns(),
       headerLine: `\uFEFF${headers.map(campaignCsvSafe).join(',')}\r\n`,
       formatBatch: (batch) =>
         batch.map((r) =>
@@ -2084,7 +2349,7 @@ async function updateCampaign(req, res) {
       }
     }
 
-    const nextSendOpts =
+    const hasCampSendOptsPatch =
       req.body?.send_options !== undefined ||
       req.body?.sendMediaAsDocument !== undefined ||
       req.body?.sendMediaAsSticker !== undefined ||
@@ -2094,10 +2359,18 @@ async function updateCampaign(req, res) {
       req.body?.sendVideoAsGif !== undefined ||
       req.body?.location !== undefined ||
       req.body?.poll !== undefined ||
-      req.body?.event !== undefined
-        ? extractRichSendOptions(req.body)
-        : existing.send_options || {};
-    const effectiveHasRich = Boolean(nextSendOpts?.location || nextSendOpts?.poll || nextSendOpts?.event);
+      req.body?.contact !== undefined ||
+      req.body?.event !== undefined;
+    const nextSendOpts = hasCampSendOptsPatch
+      ? extractRichSendOptions(req.body)
+      : existing.send_options || {};
+    if (nextSendOpts._validationError) {
+      mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
+      return res.status(400).json({ success: false, error: nextSendOpts._validationError });
+    }
+    const effectiveHasRich = Boolean(
+      nextSendOpts?.location || nextSendOpts?.poll || nextSendOpts?.contact || nextSendOpts?.event
+    );
     const effectiveBody =
       patch.message_body !== undefined ? patch.message_body : String(existing.message_body || '').trim();
     const effectiveHasMedia =
@@ -2181,19 +2454,18 @@ async function updateCampaign(req, res) {
       }
     }
 
-    if (
-      req.body?.send_options !== undefined ||
-      req.body?.sendMediaAsDocument !== undefined ||
-      req.body?.sendMediaAsSticker !== undefined ||
-      req.body?.sendAudioAsVoice !== undefined ||
-      req.body?.sendMediaAsHd !== undefined ||
-      req.body?.isViewOnce !== undefined ||
-      req.body?.sendVideoAsGif !== undefined ||
-      req.body?.location !== undefined ||
-      req.body?.poll !== undefined ||
-      req.body?.event !== undefined
-    ) {
-      patch.send_options = extractRichSendOptions(req.body);
+    if (hasCampSendOptsPatch) {
+      patch.send_options = nextSendOpts;
+      const campSummary = formatRichContentSummary({
+        hasMedia: effectiveHasMedia,
+        location: nextSendOpts.location || null,
+        poll: nextSendOpts.poll || null,
+        contact: nextSendOpts.contact || null,
+        event: nextSendOpts.event || null,
+      });
+      if (!effectiveBody && campSummary.preview) {
+        patch.message_body = campSummary.preview;
+      }
     }
 
     const oldRefs = collectRowLocalRefs(existing);
@@ -2286,13 +2558,16 @@ module.exports = {
   deleteMessageToken,
   restoreDefaultMessageTokens,
   listAutoReplies,
+  getAutoReply,
   createAutoReply,
   updateAutoReply,
   deleteAutoReply,
   testAutoReplyMatch,
   listSchedules,
+  getSchedule,
   createSchedule,
   updateSchedule,
+  cloneSchedule,
   cancelSchedule,
   deleteSchedule,
   listCampaigns,
@@ -2303,9 +2578,13 @@ module.exports = {
   getCampaignRuns,
   exportCampaignRunsCsv,
   listFlows,
+  getFlow,
   createFlow,
   updateFlow,
   deleteFlow,
+  testChatbotFlow,
+  listFlowStates,
+  clearFlowState,
   listSmartSynonyms,
   createSmartSynonym,
   updateSmartSynonym,

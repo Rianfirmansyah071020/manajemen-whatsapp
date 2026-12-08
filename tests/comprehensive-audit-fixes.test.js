@@ -87,7 +87,7 @@ test('Audit Fixes Integration: DB bugs, Security/RBAC, QueueService.totals.pause
     // 1. Security Headers: Permissions-Policy & /metrics RBAC
     const pageRes = await fetch(`${baseUrl}/`);
     assert.equal(pageRes.status, 200);
-    assert.equal(pageRes.headers.get('permissions-policy'), 'camera=(), microphone=(self), geolocation=()');
+    assert.equal(pageRes.headers.get('permissions-policy'), 'camera=(), microphone=(self), geolocation=(self)');
 
     const unauthMetrics = await fetch(`${baseUrl}/metrics`);
     assert.equal(unauthMetrics.status, 401);

@@ -61,13 +61,18 @@ router.delete('/message-tokens/:id', canWriteAutomation, automationController.de
 router.get('/auto-replies', canReadAutomation, automationController.listAutoReplies);
 router.post('/auto-replies', canWriteAutomation, automationController.createAutoReply);
 router.post('/auto-replies/test', canReadAutomation, automationController.testAutoReplyMatch);
+router.get('/auto-replies/:id', canReadAutomation, automationController.getAutoReply);
 router.patch('/auto-replies/:id', canWriteAutomation, automationController.updateAutoReply);
 router.delete('/auto-replies/:id', canWriteAutomation, automationController.deleteAutoReply);
 
 router.get('/flows', canReadAutomation, automationController.listFlows);
 router.post('/flows', canWriteAutomation, automationController.createFlow);
+router.post('/flows/test', canReadAutomation, automationController.testChatbotFlow);
+router.get('/flows/:id', canReadAutomation, automationController.getFlow);
 router.put('/flows/:id', canWriteAutomation, automationController.updateFlow);
 router.delete('/flows/:id', canWriteAutomation, automationController.deleteFlow);
+router.get('/flows/:id/states', canReadAutomation, automationController.listFlowStates);
+router.delete('/flows/:id/states', canWriteAutomation, automationController.clearFlowState);
 
 router.get('/smart-synonyms', canReadAutomation, automationController.listSmartSynonyms);
 router.post('/smart-synonyms', canWriteAutomation, automationController.createSmartSynonym);
@@ -76,7 +81,9 @@ router.delete('/smart-synonyms/:id', canWriteAutomation, automationController.de
 
 router.get('/schedules', canReadAutomation, automationController.listSchedules);
 router.post('/schedules', canWriteAutomation, mutationLimiter, automationController.createSchedule);
+router.get('/schedules/:id', canReadAutomation, automationController.getSchedule);
 router.put('/schedules/:id', canWriteAutomation, mutationLimiter, automationController.updateSchedule);
+router.post('/schedules/:id/clone', canWriteAutomation, mutationLimiter, automationController.cloneSchedule);
 router.post('/schedules/:id/cancel', canWriteAutomation, automationController.cancelSchedule);
 router.delete('/schedules/:id', canWriteAutomation, automationController.deleteSchedule);
 

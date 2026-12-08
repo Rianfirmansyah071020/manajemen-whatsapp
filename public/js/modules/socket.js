@@ -28,9 +28,17 @@ export function connectSocket() {
     reconnectionDelay: 2000,
   });
 
+  let hasConnectedOnce = false;
   socket.on('connect', () => {
     updateSocketBadge(true, 'Socket Aktif');
     handlers.loadInboxUnreadSummary?.();
+    const hasTransitional = state.sessions.some((s) =>
+      ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status)
+    );
+    if (hasConnectedOnce || hasTransitional || state.sessions.length === 0) {
+      handlers.loadSessions?.({ silent: true });
+    }
+    hasConnectedOnce = true;
   });
   socket.on('disconnect', () =>
     updateSocketBadge(false, state.authType ? 'Socket Terputus' : 'Belum Masuk')
@@ -72,7 +80,19 @@ export function connectSocket() {
   });
 
   socket.on('session:loading', (payload) => {
-    if (state.activeQrSessionId === payload.session_id) {
+    if (payload?.session_id) {
+      const idx = state.sessions.findIndex((s) => s.session_id === payload.session_id);
+      if (idx !== -1) {
+        state.sessions[idx] = {
+          ...state.sessions[idx],
+          loadingPercent: Number(payload.percent) || 0,
+        };
+        if (state.activeView === 'dasbor') {
+          handlers.renderSessions?.();
+        }
+      }
+    }
+    if (state.activeQrSessionId === payload?.session_id) {
       handlers.updateQrLoadingText?.(payload.percent, payload.message);
     }
   });
@@ -99,6 +119,26 @@ export function connectSocket() {
   });
 
   socket.on('session:ready', (payload) => {
+    if (payload?.session_id) {
+      const idx = state.sessions.findIndex((s) => s.session_id === payload.session_id);
+      if (idx !== -1) {
+        state.sessions[idx] = {
+          ...state.sessions[idx],
+          status: 'connected',
+          runtime_status: 'connected',
+          loadingPercent: 100,
+          lastError: null,
+          ...(payload.phone_number ? { phone_number: payload.phone_number } : {}),
+          ...(payload.pushname ? { device_pushname: payload.pushname } : {}),
+          ...(payload.platform ? { device_platform: payload.platform } : {}),
+        };
+        handlers.renderSessions?.();
+        handlers.renderSessionSelects?.();
+        handlers.renderOverviewMetrics?.();
+      } else {
+        handlers.loadSessions?.({ silent: true });
+      }
+    }
     showToast(`Akun ${payload.session_id} terhubung (${payload.phone_number || 'OK'})`, 'success');
     if (state.activeQrSessionId === payload.session_id) closeModal('qrModal');
   });
@@ -164,6 +204,7 @@ export function connectSocket() {
     if (!logRow) return;
     handlers.prependDbLog?.(logRow);
     handlers.scheduleHistoryRefresh?.();
+    handlers.handleLiveMessageForHistory?.(logRow, true);
     handlers.handleLiveMessageForInbox?.(logRow, true);
   });
 
@@ -176,12 +217,16 @@ export function connectSocket() {
     const hIdx = state.historyRows.findIndex((r) => r.id === logRow.id);
     if (hIdx !== -1) {
       state.historyRows[hIdx] = { ...state.historyRows[hIdx], ...logRow };
-      if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'main') {
+      if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'main' && state.historyViewMode === 'flat') {
         handlers.renderHistoryTable?.();
       }
     } else {
       handlers.scheduleHistoryRefresh?.();
     }
+    if (state.historyViewMode !== 'flat') {
+      handlers.scheduleHistoryRefresh?.();
+    }
+    handlers.handleLiveMessageForHistory?.(logRow, false);
     handlers.handleLiveMessageForInbox?.(logRow, false);
   });
 

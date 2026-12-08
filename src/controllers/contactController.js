@@ -3,6 +3,7 @@ const SessionManager = require('../services/SessionManager');
 const { normalizePhoneDigits } = require('../services/SessionManager');
 const { streamCsvExport } = require('../utils/csvStream');
 const { sendServerError } = require('../utils/errorSanitizer');
+const { parseXlsxBuffer } = require('../utils/xlsxParser');
 
 function requireSessionOr404(sessionId, res) {
   const existing = db.getSessionById(sessionId);
@@ -182,42 +183,104 @@ function parseFlexibleCsvText(csvText, { includeDiagnostics = false } = {}) {
   return parsedRows;
 }
 
-function prepareContactImportData(body = {}) {
-  if (Array.isArray(body?.rows)) {
-    const items = [];
-    const invalidRows = [];
-    const seen = new Set();
-    let duplicateCount = 0;
-    body.rows.forEach((r, idx) => {
-      const rawPhone = r?.phone_number || r?.nomor || r?.to || r?.phone || '';
-      const digits = normalizePhoneDigits(rawPhone);
-      if (digits.length < 8 || digits.length > 16) {
-        invalidRows.push({
-          line: idx + 1,
-          raw: String(rawPhone).slice(0, 60),
-          reason: 'Nomor telepon harus 8-16 digit',
-        });
-        return;
-      }
-      if (seen.has(digits)) duplicateCount += 1;
-      seen.add(digits);
-      const customFields = { ...(r.custom_fields || {}) };
-      for (const [k, v] of Object.entries(r)) {
-        if (['phone_number', 'nomor', 'to', 'phone', 'name', 'nama', 'notes', 'catatan', 'custom_fields'].includes(k)) {
-          continue;
-        }
-        if (v !== undefined && v !== null && String(v).trim() !== '') {
-          customFields[k.toLowerCase()] = String(v).trim();
-        }
-      }
-      items.push({
-        phone_number: digits,
-        name: String(r.name || r.nama || '').trim(),
-        notes: r.notes || r.catatan || null,
-        custom_fields: customFields,
+function mapImportObjectRows(rawRecords = [], columnMap = null, { sheetName = null, detectedHeaders = null } = {}) {
+  const items = [];
+  const invalidRows = [];
+  const seen = new Set();
+  let duplicateCount = 0;
+  const phoneCol = columnMap?.phoneCol ? String(columnMap.phoneCol).trim() : '';
+  const nameCol = columnMap?.nameCol ? String(columnMap.nameCol).trim() : '';
+  const notesCol = columnMap?.notesCol ? String(columnMap.notesCol).trim() : '';
+  const mappedCustomCols = Array.isArray(columnMap?.customCols)
+    ? new Set(columnMap.customCols.map((c) => String(c).trim()).filter(Boolean))
+    : null;
+
+  rawRecords.forEach((r, idx) => {
+    const rec = r && typeof r === 'object' ? r : {};
+    const rawPhone = phoneCol
+      ? rec[phoneCol] ?? ''
+      : rec.phone_number ?? rec.nomor ?? rec.to ?? rec.phone ?? '';
+    const digits = normalizePhoneDigits(rawPhone);
+    if (digits.length < 8 || digits.length > 16) {
+      invalidRows.push({
+        line: idx + 1,
+        raw: String(rawPhone).slice(0, 60),
+        reason: 'Nomor telepon harus 8-16 digit',
       });
+      return;
+    }
+    if (seen.has(digits)) duplicateCount += 1;
+    seen.add(digits);
+    const rawName = nameCol ? rec[nameCol] ?? '' : rec.name ?? rec.nama ?? '';
+    const rawNotes = notesCol ? rec[notesCol] ?? null : rec.notes ?? rec.catatan ?? null;
+    const customFields = { ...(rec.custom_fields || {}) };
+    const skipCols = new Set([
+      'phone_number',
+      'nomor',
+      'to',
+      'phone',
+      'name',
+      'nama',
+      'notes',
+      'catatan',
+      'custom_fields',
+      ...(phoneCol ? [phoneCol] : []),
+      ...(nameCol ? [nameCol] : []),
+      ...(notesCol ? [notesCol] : []),
+    ]);
+    for (const [k, v] of Object.entries(rec)) {
+      if (skipCols.has(k)) continue;
+      if (mappedCustomCols && !mappedCustomCols.has(k)) continue;
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        customFields[k.toLowerCase()] = String(v).trim();
+      }
+    }
+    items.push({
+      phone_number: digits,
+      name: String(rawName || '').trim(),
+      notes: rawNotes !== undefined && rawNotes !== null && String(rawNotes).trim() ? String(rawNotes).trim() : null,
+      custom_fields: customFields,
     });
-    return { items, totalRows: body.rows.length, duplicateCount, invalidRows };
+  });
+
+  return {
+    items,
+    totalRows: rawRecords.length,
+    duplicateCount,
+    invalidRows,
+    sheetName,
+    detectedHeaders,
+  };
+}
+
+function buildInvalidRowsCsv(invalidRows = []) {
+  if (!Array.isArray(invalidRows) || invalidRows.length === 0) return '';
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = ['baris,nilai_mentah,alasan'];
+  for (const r of invalidRows) {
+    lines.push([r.line, r.raw, r.reason].map(esc).join(','));
+  }
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+function prepareContactImportData(body = {}) {
+  const columnMap = body?.columnMap && typeof body.columnMap === 'object' ? body.columnMap : null;
+  if (body?.xlsxBase64) {
+    const cleanB64 = String(body.xlsxBase64).replace(/^data:[^;]+;base64,/, '').trim();
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (buf.length > 15 * 1024 * 1024) {
+      const err = new Error('Ukuran file XLSX melebihi batas 15 MB');
+      err.statusCode = 400;
+      throw err;
+    }
+    const parsed = parseXlsxBuffer(buf);
+    return mapImportObjectRows(parsed.records || [], columnMap, {
+      sheetName: parsed.sheetName || null,
+      detectedHeaders: parsed.headers || [],
+    });
+  }
+  if (Array.isArray(body?.rows)) {
+    return mapImportObjectRows(body.rows, columnMap);
   }
   if (body?.csvText) {
     return parseFlexibleCsvText(body.csvText, { includeDiagnostics: true });
@@ -436,7 +499,8 @@ async function dryRunImportContacts(req, res) {
   try {
     const { sessionId } = req.params;
     if (!requireSessionOr404(sessionId, res)) return undefined;
-    const { items, totalRows, duplicateCount, invalidRows } = prepareContactImportData(req.body || {});
+    const { items, totalRows, duplicateCount, invalidRows, sheetName, detectedHeaders } =
+      prepareContactImportData(req.body || {});
     return res.json({
       success: true,
       data: {
@@ -444,11 +508,18 @@ async function dryRunImportContacts(req, res) {
         validCount: items.length,
         duplicateCount,
         invalidCount: invalidRows.length,
-        invalidRows: invalidRows.slice(0, 50),
+        invalidRows: invalidRows.slice(0, 100),
+        hasMoreInvalid: invalidRows.length > 100,
+        invalidRowsCsv: buildInvalidRowsCsv(invalidRows),
         previewRows: items.slice(0, 10),
+        ...(sheetName ? { sheetName } : {}),
+        ...(Array.isArray(detectedHeaders) ? { detectedHeaders } : {}),
       },
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, error: err.message });
+    }
     return sendServerError(res, err);
   }
 }
@@ -457,7 +528,7 @@ async function importContacts(req, res) {
   try {
     const { sessionId } = req.params;
     if (!requireSessionOr404(sessionId, res)) return undefined;
-    const { items } = prepareContactImportData(req.body || {});
+    const { items, duplicateCount, invalidRows } = prepareContactImportData(req.body || {});
 
     if (items.length === 0) {
       return res.status(400).json({
@@ -470,7 +541,7 @@ async function importContacts(req, res) {
     if (items.length > maxImport) {
       return res.status(400).json({
         success: false,
-        error: `Maksimal ${maxImport} kontak dalam sekali impor (diterima ${items.length}). Pecah file CSV menjadi beberapa batch.`,
+        error: `Maksimal ${maxImport} kontak dalam sekali impor (diterima ${items.length}). Pecah file menjadi beberapa batch.`,
       });
     }
 
@@ -493,7 +564,7 @@ async function importContacts(req, res) {
 
     const result = db.bulkUpsertSessionContacts(sessionId, items, {
       tagId: resolvedTagId,
-      source: 'csv',
+      source: req.body?.xlsxBase64 ? 'xlsx' : 'csv',
     });
 
     db.createAuditLog({
@@ -508,10 +579,17 @@ async function importContacts(req, res) {
       success: true,
       data: {
         importedCount: result.upserted,
+        duplicateCount: duplicateCount || 0,
+        skippedInvalidCount: invalidRows.length,
+        invalidRows: invalidRows.slice(0, 100),
+        invalidRowsCsv: buildInvalidRowsCsv(invalidRows),
         tagId: resolvedTagId,
       },
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, error: err.message });
+    }
     return sendServerError(res, err);
   }
 }
@@ -731,8 +809,11 @@ async function bulkActionContacts(req, res) {
       db.getGatewaySetting('global_optout_enabled', 'false') === 'true' &&
       typeof db.addGlobalBlocklist === 'function'
     ) {
-      for (const cid of contactIds) {
-        const c = db.getSessionContactById(cid);
+      const batchContacts =
+        typeof db.getSessionContactsByIds === 'function'
+          ? db.getSessionContactsByIds(sessionId, contactIds)
+          : contactIds.map((cid) => db.getSessionContactById(cid)).filter(Boolean);
+      for (const c of batchContacts) {
         if (c && c.session_id === sessionId && c.is_opted_out) {
           db.addGlobalBlocklist({
             phone_number: c.phone_number,

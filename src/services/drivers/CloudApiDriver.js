@@ -69,50 +69,70 @@ class CloudApiDriver extends WaTransportAdapter {
   }
 
   async _buildMediaObject(baseUrl, phoneNumberId, accessToken, spec, caption) {
-    const mimetype = spec.mimetype || 'application/octet-stream';
-    const mediaType = inferCloudMediaKind(mimetype);
-    const bodyObj = {};
+    const rawUrl = spec.mediaUrl || (spec.url && !String(spec.url).startsWith('local://') ? spec.url : null);
+    const localRef = spec.mediaRef || (spec.url && String(spec.url).startsWith('local://') ? spec.url : null) || spec.mediaPath;
+    const rawBase64 = spec.mediaBase64 || spec.base64;
 
-    if (spec.mediaUrl && /^https?:\/\//i.test(String(spec.mediaUrl))) {
-      bodyObj.link = String(spec.mediaUrl).trim();
-    } else if (spec.mediaPath) {
-      const resolvedPath = mediaStore.resolveMediaPath(spec.mediaPath);
+    let buffer = null;
+    let resolvedFilename = spec.filename || 'file';
+    let mimetype = spec.mimetype || '';
+
+    if (rawUrl && /^https?:\/\//i.test(String(rawUrl).trim())) {
+      const cleanUrl = String(rawUrl).trim();
+      const mediaType = inferCloudMediaKind(mimetype || mediaStore.inferMimeFromFilename(cleanUrl));
+      const bodyObj = { link: cleanUrl };
+      if (caption && mediaType !== 'audio') bodyObj.caption = String(caption);
+      if (mediaType === 'document' && spec.filename) bodyObj.filename = String(spec.filename);
+      return { mediaType, bodyObj };
+    }
+
+    if (localRef) {
+      const resolvedPath =
+        mediaStore.resolveLocalMediaPath(localRef) ||
+        (spec.mediaPath && fs.existsSync(path.resolve(spec.mediaPath)) ? path.resolve(spec.mediaPath) : null);
       if (!resolvedPath || !fs.existsSync(resolvedPath)) {
         const err = new Error('File media Cloud API tidak ditemukan di disk');
         err.nonRetryable = true;
         throw err;
       }
-      const buffer = await fs.promises.readFile(resolvedPath);
-      bodyObj.id = await this._uploadMediaBuffer(
-        baseUrl,
-        phoneNumberId,
-        accessToken,
-        buffer,
-        mimetype,
-        spec.filename || 'file'
-      );
-    } else if (spec.mediaBase64) {
-      const cleanB64 = String(spec.mediaBase64).replace(/^data:[^;]+;base64,/, '');
-      const buffer = Buffer.from(cleanB64, 'base64');
-      bodyObj.id = await this._uploadMediaBuffer(
-        baseUrl,
-        phoneNumberId,
-        accessToken,
-        buffer,
-        mimetype,
-        spec.filename || 'file'
-      );
+      buffer = await fs.promises.readFile(resolvedPath);
+      if (!spec.filename) resolvedFilename = path.basename(resolvedPath);
+      if (!mimetype) {
+        mimetype = mediaStore.inferMimeFromFilename(resolvedFilename || resolvedPath, 'application/octet-stream');
+      }
+    } else if (rawBase64) {
+      const rawStr = String(rawBase64).trim();
+      if (!mimetype) {
+        const uriMatch = rawStr.match(/^data:([^;,]+);base64,/i);
+        if (uriMatch?.[1]) mimetype = uriMatch[1];
+      }
+      const cleanB64 = rawStr.replace(/^data:[^;]+;base64,/i, '');
+      buffer = Buffer.from(cleanB64, 'base64');
+      if (!mimetype) {
+        mimetype = mediaStore.inferMimeFromFilename(resolvedFilename, 'application/octet-stream');
+      }
     } else {
       const err = new Error('Lampiran media Cloud API kosong');
       err.nonRetryable = true;
       throw err;
     }
 
+    const effectiveMime = mimetype || 'application/octet-stream';
+    const mediaType = inferCloudMediaKind(effectiveMime);
+    const bodyObj = {};
+    bodyObj.id = await this._uploadMediaBuffer(
+      baseUrl,
+      phoneNumberId,
+      accessToken,
+      buffer,
+      effectiveMime,
+      resolvedFilename
+    );
     if (caption && mediaType !== 'audio') {
       bodyObj.caption = String(caption);
     }
-    if (mediaType === 'document' && spec.filename) {
-      bodyObj.filename = String(spec.filename);
+    if (mediaType === 'document' && resolvedFilename) {
+      bodyObj.filename = String(resolvedFilename);
     }
     return { mediaType, bodyObj };
   }
@@ -213,17 +233,25 @@ class CloudApiDriver extends WaTransportAdapter {
       if (msgId) sentIds.push(msgId);
     } else if (payload.contact && payload.contact.name && payload.contact.phone) {
       const cPhone = normalizeDigits(payload.contact.phone);
+      const contactObj = {
+        name: { formatted_name: String(payload.contact.name), first_name: String(payload.contact.name) },
+        phones: [{ phone: `+${cPhone}`, wa_id: cPhone, type: 'CELL' }],
+      };
+      if (payload.contact.org || payload.contact.title) {
+        contactObj.org = {
+          ...(payload.contact.org ? { company: String(payload.contact.org) } : {}),
+          ...(payload.contact.title ? { title: String(payload.contact.title) } : {}),
+        };
+      }
+      if (payload.contact.email) {
+        contactObj.emails = [{ email: String(payload.contact.email), type: 'WORK' }];
+      }
       const msgId = await this._postMessage(baseUrl, phoneNumberId, accessToken, {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         to: digits,
         type: 'contacts',
-        contacts: [
-          {
-            name: { formatted_name: String(payload.contact.name), first_name: String(payload.contact.name) },
-            phones: [{ phone: `+${cPhone}`, wa_id: cPhone, type: 'CELL' }],
-          },
-        ],
+        contacts: [contactObj],
         ...(contextObj ? { context: contextObj } : {}),
       });
       if (msgId) sentIds.push(msgId);
@@ -234,6 +262,16 @@ class CloudApiDriver extends WaTransportAdapter {
         to: digits,
         type: 'template',
         template: payload.template,
+        ...(contextObj ? { context: contextObj } : {}),
+      });
+      if (msgId) sentIds.push(msgId);
+    } else if (payload.interactive && typeof payload.interactive === 'object') {
+      const msgId = await this._postMessage(baseUrl, phoneNumberId, accessToken, {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: digits,
+        type: 'interactive',
+        interactive: payload.interactive,
         ...(contextObj ? { context: contextObj } : {}),
       });
       if (msgId) sentIds.push(msgId);
@@ -321,6 +359,7 @@ class CloudApiDriver extends WaTransportAdapter {
             bodyText = `[${msgType}]`;
           }
 
+          const mediaBlock = m[msgType] && typeof m[msgType] === 'object' ? m[msgType] : null;
           messages.push({
             waMessageId: String(m.id),
             from: fromDigits ? `${fromDigits}@c.us` : String(m.from),
@@ -328,6 +367,10 @@ class CloudApiDriver extends WaTransportAdapter {
             senderName: contactNameByWa.get(fromDigits) || fromDigits,
             messageType: msgType,
             body: String(bodyText || ''),
+            mediaId: mediaBlock?.id ? String(mediaBlock.id) : null,
+            mediaMime: mediaBlock?.mime_type ? String(mediaBlock.mime_type) : null,
+            mediaFilename: mediaBlock?.filename ? String(mediaBlock.filename) : null,
+            hasMedia: Boolean(mediaBlock?.id),
             timestamp: Number(m.timestamp || Math.floor(Date.now() / 1000)),
             quotedMessageId: m.context?.id || null,
             raw: m,
@@ -337,6 +380,126 @@ class CloudApiDriver extends WaTransportAdapter {
     }
 
     return { messages, statuses };
+  }
+
+  async verifyCredentials(sessionRecord) {
+    const cfg = sessionRecord?.driver_config || {};
+    const phoneNumberId = String(cfg.cloudPhoneNumberId || '').trim();
+    const accessToken = String(cfg.cloudAccessToken || '').trim();
+    if (!phoneNumberId || !accessToken) {
+      throw new Error('Kredensial Cloud API (cloudPhoneNumberId / cloudAccessToken) belum diisi');
+    }
+    const baseUrl = this.getGraphBaseUrl(cfg);
+    const res = await this.fetchImpl(
+      `${baseUrl}/${encodeURIComponent(phoneNumberId)}?fields=verified_name,display_phone_number,quality_rating`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(10000),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Meta Graph API verification failed (${res.status})`);
+    }
+    return data;
+  }
+
+  async listMessageTemplates(sessionRecord, { limit = 50 } = {}) {
+    const cfg = sessionRecord?.driver_config || {};
+    const wabaId = String(cfg.cloudWabaId || '').trim();
+    const accessToken = String(cfg.cloudAccessToken || '').trim();
+    if (!wabaId || !accessToken) {
+      throw new Error('WABA ID (cloudWabaId) dan Access Token wajib diisi untuk mengambil daftar template HSM');
+    }
+    const baseUrl = this.getGraphBaseUrl(cfg);
+    const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+    const res = await this.fetchImpl(
+      `${baseUrl}/${encodeURIComponent(wabaId)}/message_templates?limit=${safeLimit}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(12000),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Gagal memuat template WABA (${res.status})`);
+    }
+    return Array.isArray(data?.data) ? data.data : [];
+  }
+
+  async downloadMedia(sessionRecord, mediaId, { maxBytes = 12 * 1024 * 1024 } = {}) {
+    const cfg = sessionRecord?.driver_config || {};
+    const accessToken = String(cfg.cloudAccessToken || '').trim();
+    if (!mediaId || !accessToken) {
+      throw new Error('mediaId atau accessToken Cloud API kosong');
+    }
+    const baseUrl = this.getGraphBaseUrl(cfg);
+    const metaRes = await this.fetchImpl(`${baseUrl}/${encodeURIComponent(String(mediaId))}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    const meta = await metaRes.json().catch(() => ({}));
+    if (!metaRes.ok || !meta?.url) {
+      throw new Error(meta?.error?.message || `Gagal membaca metadata media Cloud API (${metaRes.status})`);
+    }
+    const fileRes = await this.fetchImpl(meta.url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!fileRes.ok) {
+      throw new Error(`Gagal mengunduh media Cloud API (${fileRes.status})`);
+    }
+    const ab = await fileRes.arrayBuffer();
+    const buffer = Buffer.from(ab);
+    if (buffer.length > maxBytes) {
+      throw new Error(`Ukuran media Cloud API melebihi batas (${Math.round(maxBytes / (1024 * 1024))} MB)`);
+    }
+    return {
+      buffer,
+      mimetype: meta.mime_type || fileRes.headers?.get?.('content-type') || 'application/octet-stream',
+      sha256: meta.sha256 || null,
+    };
+  }
+
+  async sendReaction(sessionRecord, { to, waMessageId, emoji = '' } = {}) {
+    const cfg = sessionRecord?.driver_config || {};
+    const phoneNumberId = String(cfg.cloudPhoneNumberId || '').trim();
+    const accessToken = String(cfg.cloudAccessToken || '').trim();
+    const digits = normalizeDigits(String(to || '').split('@')[0]);
+    if (!phoneNumberId || !accessToken || !digits || !waMessageId) {
+      throw new Error('Data reaksi pesan Cloud API tidak lengkap');
+    }
+    const baseUrl = this.getGraphBaseUrl(cfg);
+    await this._postMessage(baseUrl, phoneNumberId, accessToken, {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: digits,
+      type: 'reaction',
+      reaction: { message_id: String(waMessageId), emoji: String(emoji || '') },
+    });
+    return { waMessageId, emoji: String(emoji || '') };
+  }
+
+  async markMessageRead(sessionRecord, waMessageId) {
+    const cfg = sessionRecord?.driver_config || {};
+    const phoneNumberId = String(cfg.cloudPhoneNumberId || '').trim();
+    const accessToken = String(cfg.cloudAccessToken || '').trim();
+    if (!phoneNumberId || !accessToken || !waMessageId) return false;
+    const baseUrl = this.getGraphBaseUrl(cfg);
+    const res = await this.fetchImpl(`${baseUrl}/${phoneNumberId}/messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        status: 'read',
+        message_id: String(waMessageId),
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    return Boolean(res?.ok);
   }
 }
 

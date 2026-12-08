@@ -1063,6 +1063,8 @@ async function getSessionWebhookLogs(req, res) {
     const result = db.queryWebhookLogs({
       session_id: sessionId,
       success: req.query.success,
+      status: req.query.status ? String(req.query.status).trim() : '',
+      endpoint_id: req.query.endpoint_id ? Number(req.query.endpoint_id) : undefined,
       event: req.query.event ? String(req.query.event).trim() : '',
       page: req.query.page ? Number(req.query.page) : 1,
       limit: req.query.limit ? Number(req.query.limit) : 25,
@@ -1082,6 +1084,71 @@ async function getSessionWebhookLogs(req, res) {
   }
 }
 
+async function replayStoredWebhookLog(session, logRow) {
+  const endpoint =
+    logRow.endpoint_id && typeof db.getWebhookEndpointById === 'function'
+      ? db.getWebhookEndpointById(logRow.endpoint_id, session.session_id)
+      : null;
+  const targetUrl = endpoint?.url || logRow.target_url || session.webhook_url;
+  const urlCheck = targetUrl
+    ? await WebhookService.validateResolvedUrl(targetUrl)
+    : { ok: false, reason: 'Webhook URL belum diatur' };
+  if (!urlCheck.ok) {
+    return { ok: false, code: 400, error: `Webhook URL tidak valid: ${urlCheck.reason}` };
+  }
+
+  let parsedPayload = {};
+  let rawJsonText = logRow.full_payload_json || logRow.payload_json || '';
+  if (rawJsonText) {
+    try {
+      const parsed = JSON.parse(rawJsonText);
+      parsedPayload = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+    } catch {
+      rawJsonText = '';
+    }
+  }
+
+  const secret =
+    endpoint?.secret || session.webhook_secret || process.env.WEBHOOK_SECRET || session.api_key || '';
+  const result = await WebhookService.dispatch(
+    { ...session, webhook_url: targetUrl, webhook_secret: secret },
+    logRow.event || 'webhook.retry',
+    parsedPayload,
+    {
+      overrideUrl: targetUrl,
+      singleEndpointOnly: true,
+      skipExtraEndpoints: true,
+      ...(rawJsonText ? { prebuiltRawBody: rawJsonText } : {}),
+      retries: 0,
+      bypassCircuitBreaker: true,
+      bypassQueueLimit: true,
+      enableDurableRetry: false,
+      endpointId: logRow.endpoint_id || null,
+      existingLogId: logRow.id,
+      deliveryId: logRow.delivery_id || undefined,
+      startingAttempt: Number(logRow.attempt || 0),
+      maxAttempts: Math.max(Number(logRow.max_attempts || 4), Number(logRow.attempt || 0) + 1),
+    }
+  );
+
+  const deliveredOk = Boolean(result && (result.delivered || result.success));
+  const nextAttempt = Number(logRow.attempt || 0) + 1;
+  if (typeof db.updateWebhookLogDelivery === 'function') {
+    db.updateWebhookLogDelivery(logRow.id, {
+      success: deliveredOk,
+      status: deliveredOk ? 'delivered' : 'dead_letter',
+      status_reason: deliveredOk ? 'manual_replay' : result?.reason || 'replay_failed',
+      http_status: result?.status || result?.http_status || null,
+      response_snippet: result?.responseSnippet || null,
+      attempt: nextAttempt,
+      error_message: deliveredOk ? null : result?.error || result?.reason || 'Replay gagal',
+      next_retry_at: null,
+    });
+  }
+
+  return { ok: true, data: result };
+}
+
 async function retrySessionWebhookLog(req, res) {
   try {
     const { sessionId, logId } = req.params;
@@ -1093,31 +1160,133 @@ async function retrySessionWebhookLog(req, res) {
     if (!logRow || logRow.session_id !== sessionId) {
       return res.status(404).json({ success: false, error: 'Log webhook tidak ditemukan pada sesi ini' });
     }
-    const targetUrl = logRow.target_url || existing.webhook_url;
-    const urlCheck = targetUrl
-      ? await WebhookService.validateResolvedUrl(targetUrl)
-      : { ok: false, reason: 'Webhook URL belum diatur' };
-    if (!urlCheck.ok) {
-      return res.status(400).json({
-        success: false,
-        error: `Webhook URL tidak valid: ${urlCheck.reason}`,
-      });
+    const replay = await replayStoredWebhookLog(existing, logRow);
+    if (!replay.ok) {
+      return res.status(replay.code || 400).json({ success: false, error: replay.error });
     }
-    let parsedPayload = {};
-    try {
-      const rawJsonText = logRow.full_payload_json || logRow.payload_json;
-      const parsed = rawJsonText ? JSON.parse(rawJsonText) : {};
-      parsedPayload = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
-    } catch {}
-    const result = await WebhookService.dispatch(
-      { ...existing, webhook_url: targetUrl },
-      logRow.event || 'webhook.retry',
-      parsedPayload,
-      { maxRetries: 1, bypassCircuitBreaker: true, bypassQueueLimit: true }
-    );
-    return res.json({ success: true, data: result });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'webhook.log_retry',
+      target: `${sessionId}:${logRow.id}`,
+      detail: `Event ${logRow.event} -> delivered=${Boolean(replay.data?.delivered)} (HTTP ${replay.data?.status || '-'})`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: replay.data });
   } catch (err) {
     return sendServerError(res, err);
+  }
+}
+
+async function retryBulkSessionWebhookLogs(req, res) {
+  try {
+    const { sessionId } = req.params;
+    const existing = db.getSessionById(sessionId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    const rawIds = Array.isArray(req.body?.logIds) ? req.body.logIds : [];
+    const uniqueIds = Array.from(
+      new Set(rawIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))
+    ).slice(0, 100);
+
+    let targets = [];
+    if (uniqueIds.length > 0) {
+      targets = uniqueIds
+        .map((id) => db.getWebhookLogById(id))
+        .filter((row) => row && row.session_id === sessionId);
+    } else {
+      const targetStatus = req.body?.status ? String(req.body.status).trim() : 'dead_letter';
+      const queryRes = db.queryWebhookLogs({
+        session_id: sessionId,
+        status: targetStatus,
+        success: targetStatus === 'dead_letter' ? false : req.body?.success,
+        page: 1,
+        limit: 50,
+      });
+      targets = (queryRes.rows || [])
+        .map((r) => db.getWebhookLogById(r.id))
+        .filter(Boolean);
+    }
+
+    if (targets.length === 0) {
+      return res.status(400).json({ success: false, error: 'Tidak ada log webhook yang cocok untuk di-replay' });
+    }
+
+    let deliveredCount = 0;
+    let failedCount = 0;
+    const results = [];
+    for (const row of targets) {
+      const replay = await replayStoredWebhookLog(existing, row);
+      if (replay.ok && replay.data?.delivered) {
+        deliveredCount += 1;
+      } else {
+        failedCount += 1;
+      }
+      results.push({
+        logId: row.id,
+        delivered: Boolean(replay.ok && replay.data?.delivered),
+        status: replay.data?.status || null,
+        error: replay.error || replay.data?.error || null,
+      });
+    }
+
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'webhook.logs_retry_bulk',
+      target: sessionId,
+      detail: `Replay ${targets.length} webhook logs: ${deliveredCount} delivered, ${failedCount} failed`,
+      ip_address: req.ip || null,
+    });
+
+    return res.json({
+      success: true,
+      data: { total: targets.length, deliveredCount, failedCount, results },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function verifyCloudSession(req, res) {
+  try {
+    const { sessionId } = req.params;
+    const existing = db.getSessionById(sessionId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    if ((existing.driver_type || 'wwebjs') !== 'cloud_api') {
+      return res.status(400).json({ success: false, error: 'Endpoint ini khusus sesi dengan driver Cloud API' });
+    }
+    const profile = await SessionManager.cloudApiDriver.verifyCredentials(existing);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'session.cloud_verify',
+      target: sessionId,
+      detail: `Verified ${profile?.display_phone_number || existing.driver_config?.cloudPhoneNumberId || ''}`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: profile });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+}
+
+async function listCloudWabaTemplates(req, res) {
+  try {
+    const { sessionId } = req.params;
+    const existing = db.getSessionById(sessionId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+    if ((existing.driver_type || 'wwebjs') !== 'cloud_api') {
+      return res.status(400).json({ success: false, error: 'Endpoint ini khusus sesi dengan driver Cloud API' });
+    }
+    const templates = await SessionManager.cloudApiDriver.listMessageTemplates(existing, {
+      limit: req.query.limit ? Number(req.query.limit) : 50,
+    });
+    return res.json({ success: true, data: templates });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
   }
 }
 
@@ -1326,6 +1495,13 @@ async function createSessionWebhookEndpoint(req, res) {
       timeout_ms: req.body?.timeout_ms ?? 5000,
     });
     const { secret: _sec, ...safe } = created;
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'webhook_endpoint.create',
+      target: sessionId,
+      detail: `${safe.name} -> ${safe.url}`,
+      ip_address: req.ip || null,
+    });
     return res.status(201).json({ success: true, data: safe });
   } catch (err) {
     return sendServerError(res, err);
@@ -1359,6 +1535,13 @@ async function updateSessionWebhookEndpoint(req, res) {
       return res.status(404).json({ success: false, error: 'Endpoint webhook tidak ditemukan' });
     }
     const { secret: _sec, ...safe } = updated;
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'webhook_endpoint.update',
+      target: `${sessionId}:${endpointId}`,
+      detail: `${safe.name} (${safe.url}) active=${safe.is_active}`,
+      ip_address: req.ip || null,
+    });
     return res.json({ success: true, data: safe });
   } catch (err) {
     return sendServerError(res, err);
@@ -1372,6 +1555,12 @@ async function deleteSessionWebhookEndpoint(req, res) {
     if (!deleted) {
       return res.status(404).json({ success: false, error: 'Endpoint webhook tidak ditemukan' });
     }
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'webhook_endpoint.delete',
+      target: `${sessionId}:${endpointId}`,
+      ip_address: req.ip || null,
+    });
     return res.json({ success: true, data: { deleted: true } });
   } catch (err) {
     return sendServerError(res, err);
@@ -1401,6 +1590,9 @@ module.exports = {
   testSessionWebhook,
   getSessionWebhookLogs,
   retrySessionWebhookLog,
+  retryBulkSessionWebhookLogs,
+  verifyCloudSession,
+  listCloudWabaTemplates,
   listSessionWebhookEndpoints,
   createSessionWebhookEndpoint,
   updateSessionWebhookEndpoint,

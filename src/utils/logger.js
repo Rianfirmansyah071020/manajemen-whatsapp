@@ -7,6 +7,12 @@ const { AsyncLocalStorage } = require('async_hooks');
 const ensuredDirs = new Set();
 const correlationStore = new AsyncLocalStorage();
 let writeChain = Promise.resolve();
+let pendingLogQueue = [];
+let flushScheduled = false;
+
+function resolveLoggerDir() {
+  return path.resolve(process.env.LOG_DIR || process.env.FILE_LOG_DIR || './logs');
+}
 
 function runWithCorrelationContext(context = {}, fn) {
   const parent = correlationStore.getStore() || {};
@@ -83,9 +89,13 @@ function formatLogLine(level, message, extra, ctx) {
   return `[${timestamp}] [${upperLevel}]${cidPrefix} ${message}${extra ? ` ${extra}` : ''}\n`;
 }
 
-async function writeLogLineAsync(level, message, extra, ctx) {
+async function drainPendingLogQueueAsync() {
+  flushScheduled = false;
+  if (pendingLogQueue.length === 0) return;
+  const batch = pendingLogQueue;
+  pendingLogQueue = [];
   try {
-    const logDir = path.resolve(process.env.LOG_DIR || './logs');
+    const logDir = resolveLoggerDir();
     await ensureLogDirAsync(logDir);
     const targetPath = getLogFilePath(logDir);
     const maxBytes = Number(process.env.LOG_MAX_FILE_BYTES || 10 * 1024 * 1024);
@@ -104,8 +114,10 @@ async function writeLogLineAsync(level, message, extra, ctx) {
       }
     }
 
-    const line = formatLogLine(level, message, extra, ctx);
-    await fs.promises.appendFile(targetPath, line);
+    const chunk = batch.map((it) => formatLogLine(it.level, it.message, it.extra, it.ctx)).join('');
+    if (chunk) {
+      await fs.promises.appendFile(targetPath, chunk);
+    }
   } catch {
     // Never throw from file logging path.
   }
@@ -116,16 +128,25 @@ function appendFileLog(level, message, extra = '') {
     return;
   }
   const ctx = getCorrelationContext();
-  // Serialize disk writes and rotations per process to avoid stat/rename races.
-  writeChain = writeChain.then(() => writeLogLineAsync(level, message, extra, ctx)).catch(() => {});
+  pendingLogQueue.push({ level, message, extra, ctx });
+  if (!flushScheduled) {
+    flushScheduled = true;
+    writeChain = writeChain
+      .then(() => Promise.resolve().then(() => drainPendingLogQueueAsync()))
+      .catch(() => {});
+  }
 }
 
-function flushFileLogs() {
-  return writeChain;
+async function flushFileLogs() {
+  if (pendingLogQueue.length > 0 && !flushScheduled) {
+    flushScheduled = true;
+    writeChain = writeChain.then(() => drainPendingLogQueueAsync()).catch(() => {});
+  }
+  await writeChain;
 }
 
 function pruneOldLogFiles(days = 90) {
-  const logDir = path.resolve(process.env.LOG_DIR || './logs');
+  const logDir = resolveLoggerDir();
   if (!fs.existsSync(logDir)) return 0;
   const safeDays = Math.max(1, Math.floor(Number(days) || 90));
   const cutoffMs = Date.now() - safeDays * 86400 * 1000;

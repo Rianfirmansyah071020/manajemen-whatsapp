@@ -64,11 +64,31 @@ router.get(
   sessionController.getSessionWebhookLogs
 );
 router.post(
+  '/:sessionId/webhook-logs/retry-bulk',
+  canWriteSessions,
+  authorizeSessionParam('sessionId', { requireOwner: true }),
+  webhookTestLimiter,
+  sessionController.retryBulkSessionWebhookLogs
+);
+router.post(
   '/:sessionId/webhook-logs/:logId/retry',
   canWriteSessions,
   authorizeSessionParam('sessionId', { requireOwner: true }),
   webhookTestLimiter,
   sessionController.retrySessionWebhookLog
+);
+router.post(
+  '/:sessionId/cloud/verify',
+  canWriteSessions,
+  authorizeSessionParam('sessionId', { minPermission: 'operator' }),
+  webhookTestLimiter,
+  sessionController.verifyCloudSession
+);
+router.get(
+  '/:sessionId/cloud/templates',
+  canReadSessions,
+  authorizeSessionParam('sessionId'),
+  sessionController.listCloudWabaTemplates
 );
 router.get('/:sessionId/webhooks', canReadSessions, authorizeSessionParam('sessionId'), sessionController.listSessionWebhookEndpoints);
 router.post('/:sessionId/webhooks', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true, disallowSessionApiKey: true }), sessionController.createSessionWebhookEndpoint);

@@ -36,6 +36,12 @@ class WebhookService {
     return { ...this.metrics, openCircuits, inFlightCount: this.inFlightCount };
   }
 
+  resetAllCircuits() {
+    const cleared = this.circuitState.size;
+    this.circuitState.clear();
+    return { cleared };
+  }
+
   _getCircuitKey(sessionId, rawUrl) {
     try {
       const origin = new URL(rawUrl).origin;
@@ -656,7 +662,9 @@ class WebhookService {
             truncated: true,
             preview: rawBody.slice(0, 12000),
           });
-    const maxAttempts = Math.max(1, Math.min(8, Number(options.maxAttempts || 4)));
+    const rawRetries = Number(options.retries ?? options.maxRetries ?? process.env.WEBHOOK_RETRIES ?? 2);
+    const maxRetries = Number.isFinite(rawRetries) ? Math.max(0, Math.min(5, Math.floor(rawRetries))) : 2;
+    const maxAttempts = Math.max(maxRetries + 1, Math.min(8, Number(options.maxAttempts || 4)));
 
     const circuitKey = this._getCircuitKey(session.session_id, initialUrl);
     if (!options.bypassCircuitBreaker && this._isCircuitOpen(circuitKey)) {
@@ -711,8 +719,6 @@ class WebhookService {
     const timeoutMs = Number.isFinite(Number(options.timeoutMs ?? process.env.WEBHOOK_TIMEOUT_MS))
       ? Math.max(500, Number(options.timeoutMs ?? process.env.WEBHOOK_TIMEOUT_MS))
       : 5000;
-    const rawRetries = Number(options.retries ?? options.maxRetries ?? process.env.WEBHOOK_RETRIES ?? 2);
-    const maxRetries = Number.isFinite(rawRetries) ? Math.max(0, Math.min(5, Math.floor(rawRetries))) : 2;
     const timestampSec = String(Math.floor(Date.now() / 1000));
     const signature = this.buildSignature(rawBody, secret);
     const signatureV2 = secret ? this.buildSignature(`${timestampSec}.${rawBody}`, secret) : '';
@@ -858,7 +864,7 @@ class WebhookService {
 
       this.metrics.failedTotal += 1;
       const transient = !lastStatus || lastStatus >= 500 || lastStatus === 408 || lastStatus === 429;
-      if (transient) {
+      if (transient || [401, 403, 404, 410].includes(lastStatus)) {
         this._recordCircuitResult(circuitKey, false);
       }
       const canScheduleDurableRetry =
@@ -870,6 +876,16 @@ class WebhookService {
         db.isDbOpen();
 
       this.emitLog(session.session_id, 'warn', `Webhook ${event} failed: ${lastError}`);
+      if (!canScheduleDurableRetry && event !== 'webhook.test' && !String(event).startsWith('admin.')) {
+        this.dispatchAdminAlert('admin.webhook_dead_letter', {
+          severity: 'error',
+          session_id: session.session_id,
+          url: activeTargetUrl,
+          event,
+          httpStatus: lastStatus,
+          error: lastError,
+        }).catch(() => {});
+      }
       if (!options.existingLogId) {
         const nextRetryAt = canScheduleDurableRetry
           ? this._computeNextRetrySqlite(this._buildRetryDelaySec(1))
@@ -990,6 +1006,45 @@ class WebhookService {
     }
   }
 
+  async _sendWhatsAppAdminAlert(event, data = {}) {
+    try {
+      if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) return false;
+      const targetPhone = String(db.getGatewaySetting('admin_alert_wa_number', '') || '').trim();
+      if (!targetPhone) return false;
+
+      const preferredSid = String(db.getGatewaySetting('admin_alert_wa_session_id', '') || '').trim();
+      const SessionManager = require('./SessionManager');
+      const sessions = typeof db.getAllSessions === 'function' ? db.getAllSessions() : [];
+      const candidates = sessions.filter((s) => {
+        if (!s || s.session_id === data?.session_id && event === 'admin.session_logged_out') return false;
+        const st = SessionManager.getState(s.session_id)?.status || s.status;
+        return st === 'connected';
+      });
+      const chosen =
+        (preferredSid ? candidates.find((s) => s.session_id === preferredSid) : null) ||
+        candidates.find((s) => s.session_id !== data?.session_id) ||
+        candidates[0];
+      if (!chosen) return false;
+
+      const lines = [
+        `*[ALERT GATEWAY]* \`${event}\``,
+        `Sesi: ${data?.session_id || 'system'}`,
+        ...(data?.reason ? [`Alasan: ${data.reason}`] : []),
+        ...(data?.error ? [`Error: ${data.error}`] : []),
+        ...(data?.totalMB !== undefined ? [`Disk: ${data.totalMB} MB / Batas ${data.thresholdMB} MB`] : []),
+        `Waktu: ${new Date().toISOString()}`,
+      ];
+      await SessionManager.sendMessage(chosen.session_id, {
+        to: targetPhone,
+        message: lines.join('\n'),
+        simulateTyping: false,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async dispatchAdminAlert(event, data = {}, options = {}) {
     if (!event || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
       return { delivered: false, skipped: true, reason: 'db_closed' };
@@ -997,8 +1052,9 @@ class WebhookService {
     const alertUrl = String(
       options.overrideUrl || db.getGatewaySetting('admin_alert_webhook_url', '') || ''
     ).trim();
-    if (!alertUrl) {
-      return { delivered: false, skipped: true, reason: 'no_admin_alert_url' };
+    const alertWaNumber = String(db.getGatewaySetting('admin_alert_wa_number', '') || '').trim();
+    if (!alertUrl && !alertWaNumber) {
+      return { delivered: false, skipped: true, reason: 'no_admin_alert_target' };
     }
 
     const throttleMs = Math.max(0, Number(options.throttleMs ?? 300_000));
@@ -1008,13 +1064,33 @@ class WebhookService {
       return { delivered: false, skipped: true, reason: 'throttled' };
     }
 
+    if (this.adminAlertLastSent.size > 300) {
+      const cutoff = Date.now() - Math.max(throttleMs, 3600_000);
+      for (const [k, ts] of this.adminAlertLastSent.entries()) {
+        if (ts < cutoff) this.adminAlertLastSent.delete(k);
+      }
+      if (this.adminAlertLastSent.size > 300) this.adminAlertLastSent.clear();
+    }
+    this.adminAlertLastSent.set(throttleKey, Date.now());
+
+    const waPromise = alertWaNumber ? this._sendWhatsAppAdminAlert(event, data) : Promise.resolve(false);
+    if (!alertUrl) {
+      const waDelivered = await waPromise;
+      return { delivered: waDelivered, whatsappDelivered: waDelivered };
+    }
+
     const urlValidation = await this.validateResolvedUrl(alertUrl);
     if (!urlValidation.ok) {
       appendFileLog('warn', `[AdminAlert] URL tidak valid / diblokir SSRF: ${urlValidation.reason}`);
-      return { delivered: false, skipped: true, reason: 'ssrf_blocked', error: urlValidation.reason };
+      const waDelivered = await waPromise;
+      return {
+        delivered: waDelivered,
+        whatsappDelivered: waDelivered,
+        skipped: !waDelivered,
+        reason: 'ssrf_blocked',
+        error: urlValidation.reason,
+      };
     }
-
-    this.adminAlertLastSent.set(throttleKey, Date.now());
     const payload = {
       event,
       severity: data?.severity || 'warning',
@@ -1028,8 +1104,6 @@ class WebhookService {
       configuredSecret ||
         process.env.ADMIN_ALERT_WEBHOOK_SECRET ||
         process.env.WEBHOOK_SECRET ||
-        process.env.AUTH_TOKEN_SECRET ||
-        process.env.MASTER_API_KEY ||
         ''
     ).trim();
     const signature = secret ? this.buildSignature(rawBody, secret) : '';
@@ -1057,13 +1131,16 @@ class WebhookService {
         urlValidation.resolvedRecord || null
       );
       response.body?.cancel?.().catch(() => {});
+      const waDelivered = await waPromise;
       return {
-        delivered: response.ok,
+        delivered: response.ok || waDelivered,
+        whatsappDelivered: waDelivered,
         status: response.status,
       };
     } catch (err) {
       appendFileLog('warn', `[AdminAlert] Gagal mengirim ${event}: ${err.message}`);
-      return { delivered: false, error: err.message };
+      const waDelivered = await waPromise;
+      return { delivered: waDelivered, whatsappDelivered: waDelivered, error: err.message };
     } finally {
       clearTimeout(timer);
     }

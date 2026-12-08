@@ -24,6 +24,26 @@ import {
 import { apiFetch, downloadAuthorizedFile } from './api.js';
 import { switchView } from './router.js';
 import { getTokenDefaultVarsMap, renderTokenChipBars, requestBackendVariations } from './automation.js';
+import { openInteractiveMapPicker } from './map-picker.js';
+import {
+  bindContactPresetTray,
+  bindDropzoneAndPaste,
+  bindEventDurationReadout,
+  bindEventQuickHelpers,
+  bindInlineVoiceRecorder,
+  bindLocationPickerGroup,
+  bindPollBuilder,
+  bindPollPresetTray,
+  bindSessionDraftAutoSave,
+  bindUrlMediaCards,
+  bindWaFormatToolbar,
+  isMediaMode,
+  isRichNonTextMode,
+  openVcardContactPicker,
+  renderRichPreviewCardHtml,
+  syncComposerMode,
+  syncContextualMediaFlags,
+} from './rich-composer.js';
 
 const {
   canonicalPeerKeyClient,
@@ -528,41 +548,73 @@ export function renderSingleLivePreview() {
   }
 
   const mode = byId('singleMediaMode')?.value || 'text';
+  const richCardEl = byId('singlePreviewRichCard');
+  const richNonText = isRichNonTextMode(mode);
+  const urls = parseMediaUrlsInput(byId('singleMediaUrl')?.value);
+  const files = state.uploadedMedia.single || [];
+
+  if (richCardEl) {
+    const pollOpts = String(byId('singlePollOptions')?.value || '')
+      .split(/\r?\n/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const richHtml = renderRichPreviewCardHtml({
+      mode,
+      location: {
+        latitude: byId('singleLocLat')?.value,
+        longitude: byId('singleLocLng')?.value,
+        name: byId('singleLocName')?.value.trim(),
+        address: byId('singleLocAddress')?.value.trim(),
+      },
+      poll: {
+        title: byId('singlePollTitle')?.value.trim(),
+        options: pollOpts,
+        allowMultipleAnswers: Boolean(byId('singlePollMultiCheck')?.checked),
+      },
+      contact: {
+        name: byId('singleVcardName')?.value.trim(),
+        phone: byId('singleVcardPhone')?.value.trim(),
+        org: byId('singleVcardOrg')?.value.trim(),
+        email: byId('singleVcardEmail')?.value.trim(),
+      },
+      event: {
+        name: byId('singleEventName')?.value.trim(),
+        startTime: byId('singleEventStart')?.value || '',
+        location: byId('singleEventLocation')?.value.trim(),
+        callType: byId('singleEventCallType')?.value || 'none',
+      },
+      mediaItems: files,
+      mediaUrls: urls,
+    });
+    richCardEl.innerHTML = richHtml;
+    richCardEl.classList.toggle('hidden', !richHtml);
+    if (richHtml) refreshIcons();
+  }
+
   if (mediaBadgeEl) {
     let badgeText = '';
-    if (mode === 'url') {
-      const urls = parseMediaUrlsInput(byId('singleMediaUrl')?.value);
-      badgeText = urls.length > 0 ? `Lampiran URL (${urls.length})` : 'Lampiran URL';
-    } else if (mode === 'file') {
-      const files = state.uploadedMedia.single || [];
-      badgeText = files.length > 0 ? `File: ${files[0].filename}${files.length > 1 ? ` (+${files.length - 1})` : ''}` : 'Lampiran File';
-    } else if (mode === 'location') {
-      const locName = byId('singleLocName')?.value.trim();
-      const lat = byId('singleLocLat')?.value.trim();
-      const lng = byId('singleLocLng')?.value.trim();
-      badgeText = `Lokasi: ${locName || (lat && lng ? `${lat}, ${lng}` : 'Koordinat GPS')}`;
-    } else if (mode === 'poll') {
-      const title = byId('singlePollTitle')?.value.trim() || 'Jajak Pendapat';
-      const optsCount = String(byId('singlePollOptions')?.value || '')
-        .split(/\r?\n/)
-        .map((x) => x.trim())
-        .filter(Boolean).length;
-      badgeText = `Poll: ${title} (${optsCount} opsi)`;
-    } else if (mode === 'contact') {
-      const vName = byId('singleVcardName')?.value.trim() || 'Kontak vCard';
-      const vPhone = byId('singleVcardPhone')?.value.trim();
-      badgeText = `vCard: ${vName}${vPhone ? ` (${vPhone})` : ''}`;
-    } else if (mode === 'event') {
-      const evName = byId('singleEventName')?.value.trim() || 'Acara WhatsApp';
-      badgeText = `Acara: ${evName}`;
+    if (mode === 'url' && urls.length === 0) {
+      badgeText = 'Lampiran URL (isi tautan media)';
+    } else if (mode === 'file' && files.length === 0) {
+      badgeText = 'Lampiran File (belum dipilih)';
     }
     mediaBadgeEl.textContent = badgeText;
     mediaBadgeEl.classList.toggle('hidden', !badgeText);
   }
 
   const rawBody = byId('singleMessageBody')?.value || '';
+  if (richNonText) {
+    bubbleEl.textContent = '';
+    bubbleEl.classList.add('hidden');
+    return;
+  }
+  bubbleEl.classList.remove('hidden');
   if (!rawBody.trim()) {
-    bubbleEl.textContent = 'Tulis pesan di sebelah kiri untuk melihat simulasi tampilan di WhatsApp penerima.';
+    if (isMediaMode(mode)) {
+      bubbleEl.textContent = 'Caption opsional (kosongkan jika mengirim media saja).';
+    } else {
+      bubbleEl.textContent = 'Tulis pesan di sebelah kiri untuk melihat simulasi tampilan di WhatsApp penerima.';
+    }
     bubbleEl.classList.add('opacity-75');
     return;
   }
@@ -576,6 +628,571 @@ export function renderSingleLivePreview() {
   if (picked?.name && vars.nama === undefined) vars.nama = picked.name;
   const rendered = renderLocalClientPreview(rawBody, vars);
   bubbleEl.innerHTML = formatWhatsappPreviewHtml(rendered || rawBody);
+}
+
+const COMPOSER_GROUPS = {
+  single: {
+    slotKey: 'single',
+    defaultMode: 'text',
+    includeContact: true,
+    requireTextOnTextMode: false,
+    defaultLabelHtml: 'Isi Pesan (Spintax <code class="font-mono">{a|b}</code>)',
+    defaultPlaceholder: 'Tulis pesan di sini...',
+    modeId: 'singleMediaMode',
+    pillTrayId: 'singleContentPillTray',
+    sessionId: 'singleSessionSelect',
+    wrapId: 'singleMessageComposerWrap',
+    labelId: 'singleMessageLabel',
+    bodyId: 'singleMessageBody',
+    hintId: 'singleRichNonTextHint',
+    driverWarnId: 'singleDriverCapabilityWarn',
+    urlWrapId: 'singleMediaUrlBox',
+    urlId: 'singleMediaUrl',
+    urlCardsId: 'singleUrlCardsPreview',
+    probeUrlBtnId: 'btnSingleProbeMediaUrl',
+    fileWrapId: 'singleMediaFileBox',
+    fileId: 'singleMediaFile',
+    dropzoneId: 'singleFileDropzone',
+    autoCompressId: 'singleAutoCompressCheck',
+    voiceBtnId: 'btnSingleRecordVoice',
+    voiceStatusId: 'singleVoiceRecStatus',
+    formatToolbarId: 'singleFormatToolbar',
+    bodyWarnId: 'singleBodyWarnings',
+    flagsWrapId: 'singleMediaFlagsWrap',
+    checkIds: {
+      doc: 'singleMediaAsDocCheck',
+      sticker: 'singleMediaAsStickerCheck',
+      voice: 'singleAudioAsVoiceCheck',
+      hd: 'singleMediaAsHdCheck',
+      viewOnce: 'singleViewOnceCheck',
+      gif: 'singleVideoAsGifCheck',
+    },
+    locBoxId: 'singleLocationBox',
+    locLatId: 'singleLocLat',
+    locLngId: 'singleLocLng',
+    locNameId: 'singleLocName',
+    locAddressId: 'singleLocAddress',
+    locPasteId: 'singleLocPasteInput',
+    locParseBtnId: 'btnSingleParseLocPaste',
+    locGpsBtnId: 'btnSingleUseGps',
+    locMapBtnId: 'btnSingleOpenMap',
+    locGpsStatusId: 'singleGpsStatus',
+    locPresetTrayId: 'singleLocPresetsTray',
+    locSavePresetBtnId: 'btnSingleSaveLocPreset',
+    locOpenMapsId: 'linkSingleOpenMaps',
+    pollBoxId: 'singlePollBox',
+    pollTitleId: 'singlePollTitle',
+    pollCountId: 'singlePollTitleCount',
+    pollPresetsId: 'singlePollPresetsTray',
+    pollOptionsId: 'singlePollOptions',
+    pollBuilderId: 'singlePollBuilder',
+    pollMultiId: 'singlePollMultiCheck',
+    contactBoxId: 'singleContactBox',
+    vcardNameId: 'singleVcardName',
+    vcardPhoneId: 'singleVcardPhone',
+    vcardOrgId: 'singleVcardOrg',
+    vcardEmailId: 'singleVcardEmail',
+    vcardPickBtnId: 'btnPickSingleVcardContact',
+    vcardSaveBtnId: 'btnSaveSingleVcardPreset',
+    vcardCheckBtnId: 'btnCheckSingleVcardWa',
+    contactPresetsId: 'singleContactPresetsTray',
+    eventBoxId: 'singleEventBox',
+    eventNameId: 'singleEventName',
+    eventStartId: 'singleEventStart',
+    eventEndId: 'singleEventEnd',
+    eventLocId: 'singleEventLocation',
+    eventCallId: 'singleEventCallType',
+    eventDescId: 'singleEventDesc',
+    eventQuickBarId: 'singleEventQuickBar',
+    eventDurationNoteId: 'singleEventDurationNote',
+    eventMapBtnId: 'btnSingleEventMap',
+  },
+  bulk: {
+    slotKey: 'bulk',
+    defaultMode: 'none',
+    includeContact: true,
+    requireTextOnTextMode: false,
+    defaultLabelHtml: 'Pesan Fleksibel (Spintax <code class="font-mono">{a|b}</code> &amp; <code class="font-mono">{{sapaan_waktu}}</code>)',
+    defaultPlaceholder: '{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, jadwal Anda di {{poli|Poliklinik}}.',
+    modeId: 'bulkMediaMode',
+    pillTrayId: 'bulkContentPillTray',
+    sessionId: 'bulkSessionSelect',
+    wrapId: 'bulkMessageComposerWrap',
+    labelId: 'bulkMessageLabel',
+    bodyId: 'bulkMessageBody',
+    hintId: 'bulkRichNonTextHint',
+    driverWarnId: 'bulkDriverCapabilityWarn',
+    urlWrapId: 'bulkMediaUrlWrap',
+    urlId: 'bulkMediaUrl',
+    urlCardsId: 'bulkUrlCardsPreview',
+    probeUrlBtnId: 'btnBulkProbeMediaUrl',
+    fileWrapId: 'bulkMediaFileWrap',
+    fileId: 'bulkMediaFile',
+    dropzoneId: 'bulkFileDropzone',
+    autoCompressId: 'bulkAutoCompressCheck',
+    voiceBtnId: 'btnBulkRecordVoice',
+    voiceStatusId: 'bulkVoiceRecStatus',
+    formatToolbarId: 'bulkFormatToolbar',
+    bodyWarnId: 'bulkBodyWarnings',
+    flagsWrapId: 'bulkMediaFlagsWrap',
+    checkIds: {
+      doc: 'bulkMediaAsDocCheck',
+      sticker: 'bulkMediaAsStickerCheck',
+      voice: 'bulkAudioAsVoiceCheck',
+      hd: 'bulkMediaAsHdCheck',
+      viewOnce: 'bulkViewOnceCheck',
+      gif: 'bulkVideoAsGifCheck',
+    },
+    locBoxId: 'bulkLocationBox',
+    locLatId: 'bulkLocLat',
+    locLngId: 'bulkLocLng',
+    locNameId: 'bulkLocName',
+    locAddressId: 'bulkLocAddress',
+    locPasteId: 'bulkLocPasteInput',
+    locParseBtnId: 'btnBulkParseLocPaste',
+    locGpsBtnId: 'btnBulkUseGps',
+    locMapBtnId: 'btnBulkOpenMap',
+    locGpsStatusId: 'bulkGpsStatus',
+    locPresetTrayId: 'bulkLocPresetsTray',
+    locSavePresetBtnId: 'btnBulkSaveLocPreset',
+    locOpenMapsId: 'linkBulkOpenMaps',
+    pollBoxId: 'bulkPollBox',
+    pollTitleId: 'bulkPollTitle',
+    pollCountId: 'bulkPollTitleCount',
+    pollPresetsId: 'bulkPollPresetsTray',
+    pollOptionsId: 'bulkPollOptions',
+    pollBuilderId: 'bulkPollBuilder',
+    pollMultiId: 'bulkPollMultiCheck',
+    contactBoxId: 'bulkContactBox',
+    vcardNameId: 'bulkVcardName',
+    vcardPhoneId: 'bulkVcardPhone',
+    vcardOrgId: 'bulkVcardOrg',
+    vcardEmailId: 'bulkVcardEmail',
+    vcardPickBtnId: 'btnPickBulkVcardContact',
+    vcardSaveBtnId: 'btnSaveBulkVcardPreset',
+    contactPresetsId: 'bulkContactPresetsTray',
+    eventBoxId: 'bulkEventBox',
+    eventNameId: 'bulkEventName',
+    eventStartId: 'bulkEventStart',
+    eventEndId: 'bulkEventEnd',
+    eventLocId: 'bulkEventLocation',
+    eventCallId: 'bulkEventCallType',
+    eventDescId: 'bulkEventDesc',
+    eventQuickBarId: 'bulkEventQuickBar',
+    eventDurationNoteId: 'bulkEventDurationNote',
+    eventMapBtnId: 'btnBulkEventMap',
+  },
+  camp: {
+    slotKey: 'camp',
+    defaultMode: 'none',
+    includeContact: true,
+    requireTextOnTextMode: false,
+    defaultLabelHtml: 'Isi Pesan Campaign (Spintax <code class="font-mono">{a|b}</code> &amp; <code class="font-mono">{{sapaan_waktu}}</code>)',
+    defaultPlaceholder: '{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, kami informasikan jadwal layanan {{keterangan|RSUD}}.',
+    modeId: 'campMediaMode',
+    pillTrayId: 'campContentPillTray',
+    sessionId: 'campSessionSelect',
+    wrapId: 'campMessageComposerWrap',
+    labelId: 'campMessageLabel',
+    bodyId: 'campMessageBody',
+    hintId: 'campRichNonTextHint',
+    driverWarnId: 'campDriverCapabilityWarn',
+    urlWrapId: 'campMediaUrlWrap',
+    urlId: 'campMediaUrl',
+    urlCardsId: 'campUrlCardsPreview',
+    probeUrlBtnId: 'btnCampProbeMediaUrl',
+    fileWrapId: 'campMediaFileWrap',
+    fileId: 'campMediaFile',
+    dropzoneId: 'campFileDropzone',
+    autoCompressId: 'campAutoCompressCheck',
+    formatToolbarId: 'campFormatToolbar',
+    flagsWrapId: 'campMediaFlagsWrap',
+    checkIds: {
+      doc: 'campMediaAsDocCheck',
+      sticker: 'campMediaAsStickerCheck',
+      voice: 'campAudioAsVoiceCheck',
+      hd: 'campMediaAsHdCheck',
+      viewOnce: 'campViewOnceCheck',
+      gif: 'campVideoAsGifCheck',
+    },
+    locBoxId: 'campLocationBox',
+    locLatId: 'campLocLat',
+    locLngId: 'campLocLng',
+    locNameId: 'campLocName',
+    locAddressId: 'campLocAddress',
+    locPasteId: 'campLocPasteInput',
+    locParseBtnId: 'btnCampParseLocPaste',
+    locGpsBtnId: 'btnCampUseGps',
+    locMapBtnId: 'btnCampOpenMap',
+    locGpsStatusId: 'campGpsStatus',
+    locPresetTrayId: 'campLocPresetsTray',
+    locSavePresetBtnId: 'btnCampSaveLocPreset',
+    locOpenMapsId: 'linkCampOpenMaps',
+    pollBoxId: 'campPollBox',
+    pollTitleId: 'campPollTitle',
+    pollOptionsId: 'campPollOptions',
+    pollBuilderId: 'campPollBuilder',
+    pollMultiId: 'campPollMultiCheck',
+    contactBoxId: 'campContactBox',
+    vcardNameId: 'campVcardName',
+    vcardPhoneId: 'campVcardPhone',
+    vcardOrgId: 'campVcardOrg',
+    vcardEmailId: 'campVcardEmail',
+    vcardPickBtnId: 'btnPickCampVcardContact',
+    eventBoxId: 'campEventBox',
+    eventNameId: 'campEventName',
+    eventStartId: 'campEventStart',
+    eventEndId: 'campEventEnd',
+    eventLocId: 'campEventLocation',
+    eventCallId: 'campEventCallType',
+    eventDescId: 'campEventDesc',
+    eventQuickBarId: 'campEventQuickBar',
+  },
+  sched: {
+    slotKey: 'sched',
+    defaultMode: 'none',
+    includeContact: true,
+    requireTextOnTextMode: false,
+    defaultLabelHtml: 'Isi Pesan / Caption',
+    defaultPlaceholder: 'Tulis isi pesan terjadwal...',
+    modeId: 'schedMediaMode',
+    pillTrayId: 'schedContentPillTray',
+    sessionId: 'schedSessionSelect',
+    wrapId: 'schedMessageComposerWrap',
+    labelId: 'schedMessageLabel',
+    bodyId: 'schedMessageBody',
+    hintId: 'schedRichNonTextHint',
+    driverWarnId: 'schedDriverCapabilityWarn',
+    urlWrapId: 'schedMediaUrlWrap',
+    urlId: 'schedMediaUrl',
+    urlCardsId: 'schedUrlCardsPreview',
+    probeUrlBtnId: 'btnSchedProbeMediaUrl',
+    fileWrapId: 'schedMediaFileWrap',
+    fileId: 'schedMediaFile',
+    dropzoneId: 'schedFileDropzone',
+    autoCompressId: 'schedAutoCompressCheck',
+    flagsWrapId: 'schedMediaFlagsWrap',
+    checkIds: {
+      doc: 'schedMediaAsDocCheck',
+      sticker: 'schedMediaAsStickerCheck',
+      voice: 'schedAudioAsVoiceCheck',
+      hd: 'schedMediaAsHdCheck',
+      viewOnce: 'schedViewOnceCheck',
+      gif: 'schedVideoAsGifCheck',
+    },
+    locBoxId: 'schedLocationBox',
+    locLatId: 'schedLocLat',
+    locLngId: 'schedLocLng',
+    locNameId: 'schedLocName',
+    locAddressId: 'schedLocAddress',
+    locPasteId: 'schedLocPasteInput',
+    locParseBtnId: 'btnSchedParseLocPaste',
+    locGpsBtnId: 'btnSchedUseGps',
+    locMapBtnId: 'btnSchedOpenMap',
+    locGpsStatusId: 'schedGpsStatus',
+    locPresetTrayId: 'schedLocPresetsTray',
+    locSavePresetBtnId: 'btnSchedSaveLocPreset',
+    locOpenMapsId: 'linkSchedOpenMaps',
+    pollBoxId: 'schedPollBox',
+    pollTitleId: 'schedPollTitle',
+    pollOptionsId: 'schedPollOptions',
+    pollBuilderId: 'schedPollBuilder',
+    pollMultiId: 'schedPollMultiCheck',
+    contactBoxId: 'schedContactBox',
+    vcardNameId: 'schedVcardName',
+    vcardPhoneId: 'schedVcardPhone',
+    vcardOrgId: 'schedVcardOrg',
+    vcardEmailId: 'schedVcardEmail',
+    vcardPickBtnId: 'btnPickSchedVcardContact',
+    eventBoxId: 'schedEventBox',
+    eventNameId: 'schedEventName',
+    eventStartId: 'schedEventStart',
+    eventEndId: 'schedEventEnd',
+    eventLocId: 'schedEventLocation',
+    eventCallId: 'schedEventCallType',
+    eventDescId: 'schedEventDesc',
+    eventQuickBarId: 'schedEventQuickBar',
+  },
+};
+
+const composerCtrls = {};
+
+function getSessionDriverType(sessionId) {
+  const row = (state.sessions || []).find((s) => s.session_id === sessionId);
+  return row?.driver_type || 'wwebjs';
+}
+
+function getComposerChecks(cfg) {
+  return {
+    doc: byId(cfg.checkIds.doc),
+    sticker: byId(cfg.checkIds.sticker),
+    voice: byId(cfg.checkIds.voice),
+    hd: byId(cfg.checkIds.hd),
+    viewOnce: byId(cfg.checkIds.viewOnce),
+    gif: byId(cfg.checkIds.gif),
+  };
+}
+
+function syncComposerGroupUi(groupKey, { afterSync } = {}) {
+  const cfg = COMPOSER_GROUPS[groupKey];
+  if (!cfg) return;
+  const modeEl = byId(cfg.modeId);
+  const sessionDriverType = getSessionDriverType(byId(cfg.sessionId)?.value || '');
+  const mode = modeEl?.value || cfg.defaultMode;
+  syncComposerMode({
+    mode,
+    composerWrapEl: byId(cfg.wrapId),
+    labelEl: byId(cfg.labelId),
+    bodyEl: byId(cfg.bodyId),
+    hintEl: byId(cfg.hintId),
+    flagsWrapEl: byId(cfg.flagsWrapId),
+    locationBoxEl: byId(cfg.locBoxId),
+    pollBoxEl: byId(cfg.pollBoxId),
+    contactBoxEl: byId(cfg.contactBoxId),
+    eventBoxEl: byId(cfg.eventBoxId),
+    pillTrayEl: byId(cfg.pillTrayId),
+    selectEl: modeEl,
+    includeContact: cfg.includeContact,
+    sessionDriverType,
+    driverWarnEl: byId(cfg.driverWarnId),
+    requireTextOnTextMode: cfg.requireTextOnTextMode,
+    urlsText: byId(cfg.urlId)?.value || '',
+    uploadedFiles: state.uploadedMedia[cfg.slotKey] || [],
+    urlMetaMap: state.urlMediaMeta?.[cfg.slotKey] || null,
+    checks: getComposerChecks(cfg),
+    defaultLabelHtml: cfg.defaultLabelHtml,
+    defaultPlaceholder: cfg.defaultPlaceholder,
+    onAfterSync: afterSync,
+  });
+}
+
+function collectRichPayloadForGroup(groupKey, mode) {
+  const cfg = COMPOSER_GROUPS[groupKey];
+  if (!cfg) return { ok: false, error: 'Konfigurasi komposer tidak ditemukan.' };
+
+  if (mode === 'location') {
+    const latRaw = byId(cfg.locLatId)?.value.trim() || '';
+    const lngRaw = byId(cfg.locLngId)?.value.trim() || '';
+    const lat = Number(latRaw);
+    const lng = Number(lngRaw);
+    if (
+      latRaw === '' ||
+      lngRaw === '' ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      return { ok: false, error: 'Isi koordinat Latitude (-90..90) dan Longitude (-180..180) yang valid atau gunakan GPS.' };
+    }
+    const name = byId(cfg.locNameId)?.value.trim() || '';
+    const address = byId(cfg.locAddressId)?.value.trim() || '';
+    return {
+      ok: true,
+      payload: {
+        location: {
+          latitude: lat,
+          longitude: lng,
+          ...(name ? { name } : {}),
+          ...(address ? { address } : {}),
+        },
+      },
+    };
+  }
+
+  if (mode === 'poll') {
+    const title = byId(cfg.pollTitleId)?.value.trim() || '';
+    const rawOpts = String(byId(cfg.pollOptionsId)?.value || '')
+      .split(/\r?\n/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const options = Array.from(new Set(rawOpts)).slice(0, 12);
+    if (!title || options.length < 2) {
+      return { ok: false, error: 'Isi pertanyaan poll dan minimal 2 opsi jawaban yang unik.' };
+    }
+    return {
+      ok: true,
+      payload: {
+        poll: {
+          title,
+          options,
+          allowMultipleAnswers: Boolean(byId(cfg.pollMultiId)?.checked),
+        },
+      },
+    };
+  }
+
+  if (mode === 'contact') {
+    const name = byId(cfg.vcardNameId)?.value.trim() || '';
+    const phone = byId(cfg.vcardPhoneId)?.value.trim() || '';
+    const org = byId(cfg.vcardOrgId)?.value.trim() || '';
+    const email = byId(cfg.vcardEmailId)?.value.trim() || '';
+    if (!name || phone.replace(/\D/g, '').length < 5) {
+      return { ok: false, error: 'Isi nama tampilan dan nomor WhatsApp kartu kontak (vCard) yang valid.' };
+    }
+    return {
+      ok: true,
+      payload: {
+        contact: {
+          name,
+          phone,
+          ...(org ? { org } : {}),
+          ...(email ? { email } : {}),
+        },
+      },
+    };
+  }
+
+  if (mode === 'event') {
+    const name = byId(cfg.eventNameId)?.value.trim() || '';
+    const startRaw = byId(cfg.eventStartId)?.value || '';
+    if (!name || !startRaw) {
+      return { ok: false, error: 'Isi nama acara dan waktu mulai acara terlebih dahulu.' };
+    }
+    const endRaw = byId(cfg.eventEndId)?.value || '';
+    if (endRaw && new Date(`${endRaw}:00+07:00`).getTime() < new Date(`${startRaw}:00+07:00`).getTime()) {
+      return { ok: false, error: 'Waktu selesai acara tidak boleh lebih awal dari waktu mulai.' };
+    }
+    return {
+      ok: true,
+      payload: {
+        event: {
+          name,
+          startTime: `${startRaw}:00+07:00`,
+          ...(endRaw ? { endTime: `${endRaw}:00+07:00` } : {}),
+          ...(byId(cfg.eventLocId)?.value.trim() ? { location: byId(cfg.eventLocId).value.trim() } : {}),
+          ...(byId(cfg.eventDescId)?.value.trim() ? { description: byId(cfg.eventDescId).value.trim() } : {}),
+          callType: byId(cfg.eventCallId)?.value || 'none',
+        },
+      },
+    };
+  }
+
+  const flagOut = {};
+  if (mode === 'url' || mode === 'file') {
+    const checks = getComposerChecks(cfg);
+    if (checks.doc?.checked) flagOut.sendMediaAsDocument = true;
+    if (checks.sticker?.checked) flagOut.sendMediaAsSticker = true;
+    if (checks.voice?.checked) flagOut.sendAudioAsVoice = true;
+    if (checks.hd?.checked) flagOut.sendMediaAsHd = true;
+    if (checks.viewOnce?.checked) flagOut.isViewOnce = true;
+    if (checks.gif?.checked) flagOut.sendVideoAsGif = true;
+  }
+  return { ok: true, payload: flagOut };
+}
+
+function resetRichInputsForGroup(groupKey) {
+  const cfg = COMPOSER_GROUPS[groupKey];
+  if (!cfg) return;
+  [
+    cfg.locLatId,
+    cfg.locLngId,
+    cfg.locNameId,
+    cfg.locAddressId,
+    cfg.locPasteId,
+    cfg.pollTitleId,
+    cfg.pollOptionsId,
+    cfg.vcardNameId,
+    cfg.vcardPhoneId,
+    cfg.vcardOrgId,
+    cfg.vcardEmailId,
+    cfg.eventNameId,
+    cfg.eventStartId,
+    cfg.eventEndId,
+    cfg.eventLocId,
+    cfg.eventDescId,
+  ].forEach((id) => {
+    const el = byId(id);
+    if (el) el.value = '';
+  });
+  const callEl = byId(cfg.eventCallId);
+  if (callEl) callEl.value = 'none';
+  const multiEl = byId(cfg.pollMultiId);
+  if (multiEl) multiEl.checked = false;
+  const gpsStatus = byId(cfg.locGpsStatusId);
+  if (gpsStatus) {
+    gpsStatus.textContent = '';
+    gpsStatus.classList.add('hidden');
+  }
+  Object.values(getComposerChecks(cfg)).forEach((chk) => {
+    if (chk) chk.checked = false;
+  });
+  composerCtrls[groupKey]?.pollCtrl?.syncFromTextarea();
+  composerCtrls[groupKey]?.locCtrl?.syncExternalLinks();
+  state.urlMediaMeta?.[cfg.slotKey]?.clear();
+  if (cfg.urlCardsId && byId(cfg.urlCardsId)) {
+    byId(cfg.urlCardsId).innerHTML = '';
+    byId(cfg.urlCardsId).classList.add('hidden');
+  }
+  if (cfg.eventDurationNoteId && byId(cfg.eventDurationNoteId)) {
+    byId(cfg.eventDurationNoteId).textContent = '';
+    byId(cfg.eventDurationNoteId).classList.add('hidden');
+  }
+}
+
+function populateRichInputsForGroup(groupKey, sendOptions = {}, { syncModeEl = false } = {}) {
+  const cfg = COMPOSER_GROUPS[groupKey];
+  if (!cfg) return;
+  resetRichInputsForGroup(groupKey);
+  const opts = sendOptions && typeof sendOptions === 'object' ? sendOptions : {};
+  const checks = getComposerChecks(cfg);
+  if (checks.doc) checks.doc.checked = Boolean(opts.sendMediaAsDocument);
+  if (checks.sticker) checks.sticker.checked = Boolean(opts.sendMediaAsSticker);
+  if (checks.voice) checks.voice.checked = Boolean(opts.sendAudioAsVoice);
+  if (checks.hd) checks.hd.checked = Boolean(opts.sendMediaAsHd);
+  if (checks.viewOnce) checks.viewOnce.checked = Boolean(opts.isViewOnce);
+  if (checks.gif) checks.gif.checked = Boolean(opts.sendVideoAsGif);
+
+  let inferredMode = null;
+  if (opts.location && Number.isFinite(Number(opts.location.latitude))) {
+    inferredMode = 'location';
+    if (byId(cfg.locLatId)) byId(cfg.locLatId).value = String(opts.location.latitude);
+    if (byId(cfg.locLngId)) byId(cfg.locLngId).value = String(opts.location.longitude);
+    if (byId(cfg.locNameId)) byId(cfg.locNameId).value = opts.location.name || '';
+    if (byId(cfg.locAddressId)) byId(cfg.locAddressId).value = opts.location.address || '';
+  } else if (opts.poll && opts.poll.title) {
+    inferredMode = 'poll';
+    if (byId(cfg.pollTitleId)) byId(cfg.pollTitleId).value = opts.poll.title || '';
+    if (byId(cfg.pollOptionsId)) {
+      byId(cfg.pollOptionsId).value = Array.isArray(opts.poll.options) ? opts.poll.options.join('\n') : '';
+    }
+    if (byId(cfg.pollMultiId)) byId(cfg.pollMultiId).checked = Boolean(opts.poll.allowMultipleAnswers);
+  } else if (opts.contact && (opts.contact.name || opts.contact.phone)) {
+    inferredMode = 'contact';
+    if (byId(cfg.vcardNameId)) byId(cfg.vcardNameId).value = opts.contact.name || '';
+    if (byId(cfg.vcardPhoneId)) byId(cfg.vcardPhoneId).value = opts.contact.phone || '';
+    if (byId(cfg.vcardOrgId)) byId(cfg.vcardOrgId).value = opts.contact.org || '';
+    if (byId(cfg.vcardEmailId)) byId(cfg.vcardEmailId).value = opts.contact.email || '';
+  } else if (opts.event && opts.event.name) {
+    inferredMode = 'event';
+    if (byId(cfg.eventNameId)) byId(cfg.eventNameId).value = opts.event.name || '';
+    if (byId(cfg.eventStartId) && opts.event.startTime) {
+      byId(cfg.eventStartId).value = toDatetimeLocalValue(opts.event.startTime);
+    }
+    if (byId(cfg.eventEndId) && opts.event.endTime) {
+      byId(cfg.eventEndId).value = toDatetimeLocalValue(opts.event.endTime);
+    }
+    if (byId(cfg.eventLocId)) byId(cfg.eventLocId).value = opts.event.location || '';
+    if (byId(cfg.eventDescId)) byId(cfg.eventDescId).value = opts.event.description || '';
+    if (byId(cfg.eventCallId)) byId(cfg.eventCallId).value = opts.event.callType || 'none';
+  }
+
+  if (syncModeEl && inferredMode && byId(cfg.modeId)) {
+    byId(cfg.modeId).value = inferredMode;
+  }
+  composerCtrls[groupKey]?.pollCtrl?.syncFromTextarea();
+  composerCtrls[groupKey]?.locCtrl?.syncExternalLinks();
+  state.urlMediaMeta?.[cfg.slotKey]?.clear();
+  if (cfg.urlCardsId && byId(cfg.urlCardsId)) {
+    byId(cfg.urlCardsId).innerHTML = '';
+    byId(cfg.urlCardsId).classList.add('hidden');
+  }
+  if (cfg.eventDurationNoteId && byId(cfg.eventDurationNoteId)) {
+    byId(cfg.eventDurationNoteId).textContent = '';
+    byId(cfg.eventDurationNoteId).classList.add('hidden');
+  }
 }
 
 function parseKeyValueVariables(rawText) {
@@ -1073,6 +1690,7 @@ function resetScheduleForm() {
   if (byId('schedTargetInput')) byId('schedTargetInput').value = '';
   if (byId('schedDateInput')) byId('schedDateInput').value = '';
   if (byId('schedMessageBody')) byId('schedMessageBody').value = '';
+  resetRichInputsForGroup('sched');
   resetMediaUploadSlot(
     'sched',
     byId('schedMediaMode'),
@@ -1082,6 +1700,7 @@ function resetScheduleForm() {
     byId('schedMediaFileWrap'),
     byId('schedMediaPreview')
   );
+  composerCtrls.sched?.syncUi();
 }
 
 function startEditSchedule(schedId) {
@@ -1099,7 +1718,9 @@ function startEditSchedule(schedId) {
   }
   byId('schedTargetInput').value = item.target_number || '';
   byId('schedDateInput').value = toDatetimeLocalValue(item.scheduled_at);
-  byId('schedMessageBody').value = item.content || '';
+  const sOpts = item.send_options || {};
+  const isSyntheticRich = Boolean(sOpts.location || sOpts.poll || sOpts.contact || sOpts.event);
+  byId('schedMessageBody').value = isSyntheticRich ? '' : item.content || '';
   const modeEl = byId('schedMediaMode');
   const urlEl = byId('schedMediaUrl');
   const schedFormEl = byId('scheduleForm');
@@ -1115,7 +1736,7 @@ function startEditSchedule(schedId) {
     modeEl.value = 'none';
     if (urlEl) urlEl.value = '';
   }
-  if (modeEl) window.LiveSelect?.syncSelect(modeEl);
+  populateRichInputsForGroup('sched', sOpts, { syncModeEl: !item.media_url });
   applyMediaModeUi(modeEl, byId('schedMediaUrlWrap'), byId('schedMediaFileWrap'));
   const previewEl = byId('schedMediaPreview');
   renderMediaPreviewBox(previewEl, []);
@@ -1133,6 +1754,7 @@ function startEditSchedule(schedId) {
     }
     byId('schedClearMediaWrap')?.classList.add('hidden');
   }
+  composerCtrls.sched?.syncUi();
   byId('scheduleForm')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
@@ -1173,7 +1795,9 @@ function resetCampaignForm() {
   state.targetPickers.camp.selectedGroupsMap.clear();
   renderTargetPickerList('camp');
   syncCampTargetModeUi();
+  resetRichInputsForGroup('camp');
   applyMediaModeUi(modeEl, byId('campMediaUrlWrap'), byId('campMediaFileWrap'));
+  composerCtrls.camp?.syncUi();
 }
 
 async function startEditCampaign(campaignId) {
@@ -1270,7 +1894,9 @@ async function startEditCampaign(campaignId) {
     }
   }
 
-  byId('campMessageBody').value = camp.message_body || '';
+  const cOpts = camp.send_options || {};
+  const isSyntheticCampRich = Boolean(cOpts.location || cOpts.poll || cOpts.contact || cOpts.event);
+  byId('campMessageBody').value = isSyntheticCampRich ? '' : camp.message_body || '';
   byId('campQuietHoursCheck').checked = Boolean(camp.quiet_hours_respect);
   const modeEl = byId('campMediaMode');
   const urlEl = byId('campMediaUrl');
@@ -1301,7 +1927,11 @@ async function startEditCampaign(campaignId) {
   if (byId('campClearMediaCheck')) byId('campClearMediaCheck').checked = false;
   state.uploadedMedia.camp = [];
   renderMediaPreviewBox(byId('campMediaPreview'), []);
+  populateRichInputsForGroup('camp', cOpts, {
+    syncModeEl: !(httpItems.length > 0 || camp.has_media || localItems.length > 0 || camp.media_url),
+  });
   applyMediaModeUi(modeEl, byId('campMediaUrlWrap'), byId('campMediaFileWrap'));
+  composerCtrls.camp?.syncUi();
   byId('campaignForm')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -1437,36 +2067,42 @@ export function bindMessagingEvents() {
     const session_id = byId('schedSessionSelect')?.value || '';
     const to = byId('schedTargetInput')?.value.trim() || '';
     const scheduled_at = byId('schedDateInput')?.value || '';
-    const message = byId('schedMessageBody')?.value.trim() || '';
     const mediaMode = byId('schedMediaMode')?.value || 'none';
+    const richMode = isRichNonTextMode(mediaMode);
+    const message = richMode ? '' : byId('schedMessageBody')?.value.trim() || '';
     const mediaUrlText = byId('schedMediaUrl')?.value.trim() || '';
     const btn = byId('btnSchedSubmit');
 
     const hasPreservedLocal =
       Boolean(editId) && String(byId('scheduleForm')?.dataset.preservedMediaUrl || '').startsWith('local://');
     const clearMediaChecked = Boolean(editId && byId('schedClearMediaCheck')?.checked && mediaMode === 'none');
+    if (!session_id || !to || !scheduled_at) {
+      return showToast('Lengkapi akun pengirim, tujuan, dan waktu kirim WIB.', 'warn');
+    }
     if (mediaMode === 'url' && parseMediaUrlsInput(mediaUrlText).length === 0) {
-      return showToast('Isi minimal 1 URL media atau pilih Tanpa Lampiran.', 'warn');
+      return showToast('Isi minimal 1 URL media atau ubah tipe konten.', 'warn');
     }
     if (mediaMode === 'file' && (!Array.isArray(state.uploadedMedia.sched) || state.uploadedMedia.sched.length === 0)) {
-      return showToast('Unggah minimal 1 file media atau ubah mode lampiran.', 'warn');
+      return showToast('Unggah minimal 1 file media atau ubah tipe konten.', 'warn');
     }
-    if (
-      !session_id ||
-      !to ||
-      !scheduled_at ||
-      (!message && mediaMode === 'none' && (!hasPreservedLocal || clearMediaChecked))
-    ) {
-      return showToast('Lengkapi akun, tujuan, waktu kirim WIB, dan isi pesan atau media jadwal.', 'warn');
+    if (!richMode && !message && mediaMode === 'none' && (!hasPreservedLocal || clearMediaChecked)) {
+      return showToast('Lengkapi isi pesan atau pilih konten/lampiran jadwal.', 'warn');
+    }
+
+    const richRes = collectRichPayloadForGroup('sched', mediaMode);
+    if (!richRes.ok) {
+      return showToast(richRes.error, 'warn');
     }
 
     const payload = editId
-      ? { to, scheduled_at, message }
-      : { session_id, to, scheduled_at, message };
-    if (clearMediaChecked) {
+      ? { to, scheduled_at, message, send_options: richRes.payload }
+      : { session_id, to, scheduled_at, message, ...richRes.payload };
+    if (richMode) {
+      payload.clearMedia = true;
+    } else if (clearMediaChecked) {
       payload.clearMedia = true;
     } else if (mediaMode !== 'none' || !hasPreservedLocal) {
-      attachMediaToPayload(payload, mediaMode, mediaUrlText, state.uploadedMedia.sched, message);
+      attachMediaToPayload(payload, mediaMode, mediaUrlText, state.uploadedMedia.sched, message, state.urlMediaMeta?.sched);
     }
 
     btn.disabled = true;
@@ -1580,7 +2216,9 @@ export function bindMessagingEvents() {
     byId('singleMediaFile'),
     'single',
     5,
-    byId('singleMediaPreview')
+    byId('singleMediaPreview'),
+    10,
+    { compressCheckboxEl: byId('singleAutoCompressCheck') }
   );
   bindMediaUploadControl(
     byId('bulkMediaMode'),
@@ -1589,7 +2227,9 @@ export function bindMessagingEvents() {
     byId('bulkMediaFile'),
     'bulk',
     12,
-    byId('bulkMediaPreview')
+    byId('bulkMediaPreview'),
+    10,
+    { compressCheckboxEl: byId('bulkAutoCompressCheck') }
   );
   bindMediaUploadControl(
     byId('campMediaMode'),
@@ -1598,7 +2238,9 @@ export function bindMessagingEvents() {
     byId('campMediaFile'),
     'camp',
     12,
-    byId('campMediaPreview')
+    byId('campMediaPreview'),
+    10,
+    { compressCheckboxEl: byId('campAutoCompressCheck') }
   );
   bindMediaUploadControl(
     byId('schedMediaMode'),
@@ -1607,7 +2249,9 @@ export function bindMessagingEvents() {
     byId('schedMediaFile'),
     'sched',
     12,
-    byId('schedMediaPreview')
+    byId('schedMediaPreview'),
+    10,
+    { compressCheckboxEl: byId('schedAutoCompressCheck') }
   );
 
   byId('schedTemplateSelect')?.addEventListener('change', (e) => {
@@ -1617,66 +2261,235 @@ export function bindMessagingEvents() {
     }
   });
 
-  const applyRichContentModeUi = ({ mode, bodyEl, flagsEl, locationEl, pollEl, contactEl, eventEl, afterChange }) => {
-    const nonTextMode = ['location', 'poll', 'contact', 'event'].includes(mode);
-    if (bodyEl) {
-      bodyEl.disabled = nonTextMode;
-      bodyEl.classList.toggle('opacity-60', nonTextMode);
+  const initComposerGroup = (groupKey, { onUpdate } = {}) => {
+    const cfg = COMPOSER_GROUPS[groupKey];
+    const modeEl = byId(cfg.modeId);
+    const bodyEl = byId(cfg.bodyId);
+    const pollCtrl = bindPollBuilder({
+      textareaEl: byId(cfg.pollOptionsId),
+      builderEl: byId(cfg.pollBuilderId),
+      onUpdate,
+    });
+    const locCtrl = bindLocationPickerGroup({
+      latEl: byId(cfg.locLatId),
+      lngEl: byId(cfg.locLngId),
+      nameEl: byId(cfg.locNameId),
+      addrEl: byId(cfg.locAddressId),
+      pasteInputEl: byId(cfg.locPasteId),
+      pasteBtnEl: byId(cfg.locParseBtnId),
+      gpsBtnEl: byId(cfg.locGpsBtnId),
+      mapBtnEl: cfg.locMapBtnId ? byId(cfg.locMapBtnId) : null,
+      gpsStatusEl: byId(cfg.locGpsStatusId),
+      presetTrayEl: byId(cfg.locPresetTrayId),
+      savePresetBtnEl: byId(cfg.locSavePresetBtnId),
+      openMapsLinkEl: byId(cfg.locOpenMapsId),
+      onOpenMap: (mapOpts) => openInteractiveMapPicker(mapOpts),
+      onUpdate,
+    });
+    bindEventQuickHelpers({
+      startEl: byId(cfg.eventStartId),
+      endEl: byId(cfg.eventEndId),
+      containerEl: byId(cfg.eventQuickBarId),
+      onUpdate,
+    });
+    if (cfg.eventDurationNoteId) {
+      bindEventDurationReadout({
+        startEl: byId(cfg.eventStartId),
+        endEl: byId(cfg.eventEndId),
+        noteEl: byId(cfg.eventDurationNoteId),
+      });
     }
-    flagsEl?.classList.toggle('hidden', mode !== 'url' && mode !== 'file');
-    locationEl?.classList.toggle('hidden', mode !== 'location');
-    pollEl?.classList.toggle('hidden', mode !== 'poll');
-    contactEl?.classList.toggle('hidden', mode !== 'contact');
-    eventEl?.classList.toggle('hidden', mode !== 'event');
-    if (typeof afterChange === 'function') afterChange();
+    if (cfg.eventMapBtnId) {
+      byId(cfg.eventMapBtnId)?.addEventListener('click', () => {
+        openInteractiveMapPicker({
+          onConfirm: (picked) => {
+            const locText = [picked.name, picked.address].filter(Boolean).join(' - ') || `${picked.latitude}, ${picked.longitude}`;
+            const targetEl = byId(cfg.eventLocId);
+            if (targetEl) {
+              targetEl.value = locText.slice(0, 120);
+              if (typeof onUpdate === 'function') onUpdate();
+            }
+          },
+        });
+      });
+    }
+    if (cfg.formatToolbarId) {
+      bindWaFormatToolbar({ toolbarEl: byId(cfg.formatToolbarId), textareaEl: bodyEl });
+    }
+    if (cfg.dropzoneId) {
+      bindDropzoneAndPaste({
+        dropzoneEl: byId(cfg.dropzoneId),
+        pasteTargetEl: bodyEl,
+        fileInputEl: byId(cfg.fileId),
+        modeEl,
+        slotKey: cfg.slotKey,
+        compressCheckboxEl: cfg.autoCompressId ? byId(cfg.autoCompressId) : null,
+        maxMb: cfg.slotKey === 'single' ? 5 : 12,
+      });
+    }
+    if (cfg.voiceBtnId) {
+      bindInlineVoiceRecorder({
+        btnEl: byId(cfg.voiceBtnId),
+        statusEl: cfg.voiceStatusId ? byId(cfg.voiceStatusId) : null,
+        modeEl,
+        slotKey: cfg.slotKey,
+        audioCheckEl: byId(cfg.checkIds.voice),
+      });
+    }
+    if (cfg.pollPresetsId) {
+      bindPollPresetTray({
+        trayEl: byId(cfg.pollPresetsId),
+        titleEl: byId(cfg.pollTitleId),
+        textareaEl: byId(cfg.pollOptionsId),
+        multiCheckEl: byId(cfg.pollMultiId),
+        countEl: cfg.pollCountId ? byId(cfg.pollCountId) : null,
+        pollCtrl,
+        onUpdate,
+      });
+    }
+    if (cfg.contactPresetsId) {
+      bindContactPresetTray({
+        trayEl: byId(cfg.contactPresetsId),
+        saveBtnEl: cfg.vcardSaveBtnId ? byId(cfg.vcardSaveBtnId) : null,
+        nameEl: byId(cfg.vcardNameId),
+        phoneEl: byId(cfg.vcardPhoneId),
+        orgEl: byId(cfg.vcardOrgId),
+        emailEl: byId(cfg.vcardEmailId),
+        onUpdate,
+      });
+    }
+    if (cfg.vcardCheckBtnId) {
+      byId(cfg.vcardCheckBtnId)?.addEventListener('click', async () => {
+        const sid = byId(cfg.sessionId)?.value || '';
+        const phone = byId(cfg.vcardPhoneId)?.value.trim() || '';
+        if (!sid || !phone) {
+          return showToast('Pilih akun pengirim dan isi nomor kontak vCard terlebih dahulu.', 'warn');
+        }
+        const chkBtn = byId(cfg.vcardCheckBtnId);
+        chkBtn.disabled = true;
+        try {
+          const res = await apiFetch('/api/messages/check-numbers', {
+            method: 'POST',
+            body: JSON.stringify({ session_id: sid, numbers: [phone] }),
+          });
+          const item = res.data?.[0];
+          if (item?.registered) {
+            showToast(`Nomor ${item.phone_number} aktif terdaftar di WhatsApp.`, 'success');
+          } else {
+            showToast(`Nomor ${item?.phone_number || phone} tidak terdaftar di WhatsApp.`, 'warn');
+          }
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          chkBtn.disabled = false;
+        }
+      });
+    }
+    byId(cfg.vcardPickBtnId)?.addEventListener('click', () => {
+      openVcardContactPicker({
+        sessionId: byId(cfg.sessionId)?.value || '',
+        onSelect: (picked) => {
+          if (byId(cfg.vcardNameId)) byId(cfg.vcardNameId).value = picked.name || '';
+          if (byId(cfg.vcardPhoneId)) byId(cfg.vcardPhoneId).value = picked.phone || '';
+          if (byId(cfg.vcardOrgId) && picked.org) byId(cfg.vcardOrgId).value = picked.org;
+          if (typeof onUpdate === 'function') onUpdate();
+        },
+      });
+    });
+
+    const syncUi = () => syncComposerGroupUi(groupKey, { afterSync: onUpdate });
+    if (cfg.urlCardsId) {
+      bindUrlMediaCards({
+        urlTextareaEl: byId(cfg.urlId),
+        cardsContainerEl: byId(cfg.urlCardsId),
+        probeBtnEl: cfg.probeUrlBtnId ? byId(cfg.probeUrlBtnId) : null,
+        slotKey: cfg.slotKey,
+        onChanged: syncUi,
+      });
+    }
+    if (cfg.bodyWarnId && bodyEl) {
+      const warnEl = byId(cfg.bodyWarnId);
+      const syncBodyWarnings = () => {
+        if (!warnEl) return;
+        const len = bodyEl.value.length;
+        const warns = [];
+        if (len > 4096) warns.push(`Teks sangat panjang (${len} karakter; WhatsApp dapat memotong di atas ~4096 karakter).`);
+        if (groupKey === 'single') {
+          const matches = Array.from(bodyEl.value.matchAll(/\{\{\s*([a-zA-Z0-9_-]+)\s*\}\}/g)).map((m) => m[1]);
+          const reserved = new Set(['sapaan_waktu', 'tanggal_hari_ini', 'tanggal', 'hari', 'jam', 'nama_akun', 'session_id', 'waktu', 'nama']);
+          const tokenMap = getTokenDefaultVarsMap(byId(cfg.sessionId)?.value || '');
+          const customMap = parseKeyValueVariables(byId('singleCustomVarsInput')?.value);
+          const missing = Array.from(new Set(matches)).filter((k) => !reserved.has(k) && tokenMap[k] === undefined && customMap[k] === undefined);
+          if (missing.length > 0) warns.push(`Variabel belum diisi: ${missing.join(', ')} (atur di Opsi Lanjutan).`);
+        }
+        warnEl.textContent = warns.join(' ');
+        warnEl.classList.toggle('hidden', warns.length === 0);
+      };
+      bodyEl.addEventListener('input', syncBodyWarnings);
+      if (groupKey === 'single') {
+        byId('singleCustomVarsInput')?.addEventListener('input', syncBodyWarnings);
+      }
+      syncBodyWarnings();
+    }
+
+    modeEl?.addEventListener('change', syncUi);
+    modeEl?.addEventListener('wa:media-slot-changed', syncUi);
+    byId(cfg.urlId)?.addEventListener('input', syncUi);
+    byId(cfg.sessionId)?.addEventListener('change', syncUi);
+
+    composerCtrls[groupKey] = { syncUi, pollCtrl, locCtrl };
+    syncUi();
   };
 
-  const syncSingleContentModeUi = () => {
-    applyRichContentModeUi({
-      mode: byId('singleMediaMode')?.value || 'text',
-      bodyEl: byId('singleMessageBody'),
-      flagsEl: byId('singleMediaFlagsWrap'),
-      locationEl: byId('singleLocationBox'),
-      pollEl: byId('singlePollBox'),
-      contactEl: byId('singleContactBox'),
-      eventEl: byId('singleEventBox'),
-      afterChange: renderSingleLivePreview,
-    });
-  };
-  byId('singleMediaMode')?.addEventListener('change', syncSingleContentModeUi);
-  syncSingleContentModeUi();
+  const singleDraftCtrl = bindSessionDraftAutoSave({
+    key: 'single',
+    fields: [{ id: 'singleTargetInput' }, { id: 'singleMessageBody' }],
+  });
+  const bulkDraftCtrl = bindSessionDraftAutoSave({
+    key: 'bulk',
+    fields: [{ id: 'bulkMessageBody' }],
+  });
 
-  const syncBulkContentModeUi = () => {
-    applyRichContentModeUi({
-      mode: byId('bulkMediaMode')?.value || 'none',
-      bodyEl: byId('bulkMessageBody'),
-      flagsEl: byId('bulkMediaFlagsWrap'),
-      locationEl: byId('bulkLocationBox'),
-      pollEl: byId('bulkPollBox'),
-      contactEl: null,
-      eventEl: byId('bulkEventBox'),
-    });
-  };
-  byId('bulkMediaMode')?.addEventListener('change', syncBulkContentModeUi);
-  syncBulkContentModeUi();
+  initComposerGroup('single', { onUpdate: renderSingleLivePreview });
+  initComposerGroup('bulk');
+  initComposerGroup('camp');
+  initComposerGroup('sched');
+  window.addEventListener('wa:sessions-updated', () => {
+    composerCtrls.single?.syncUi();
+    composerCtrls.bulk?.syncUi();
+    composerCtrls.camp?.syncUi();
+    composerCtrls.sched?.syncUi();
+  });
+
+  const syncSingleContentModeUi = () => composerCtrls.single?.syncUi();
+  const syncBulkContentModeUi = () => composerCtrls.bulk?.syncUi();
 
   [
     'singleMediaUrl',
     'singleLocLat',
     'singleLocLng',
     'singleLocName',
+    'singleLocAddress',
     'singlePollTitle',
     'singlePollOptions',
+    'singlePollMultiCheck',
     'singleVcardName',
     'singleVcardPhone',
+    'singleVcardOrg',
+    'singleVcardEmail',
     'singleEventName',
     'singleEventStart',
     'singleEventLocation',
+    'singleEventCallType',
     'singleCustomVarsInput',
   ].forEach((id) => {
-    byId(id)?.addEventListener('input', renderSingleLivePreview);
+    const el = byId(id);
+    if (!el) return;
+    el.addEventListener(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input', renderSingleLivePreview);
   });
-  byId('singleMediaFile')?.addEventListener('change', () => setTimeout(renderSingleLivePreview, 80));
+  byId('singleMediaFile')?.addEventListener('change', () => {
+    setTimeout(() => composerCtrls.single?.syncUi(), 80);
+  });
 
   const renderSingleDetectedVars = () => {
     const bodyEl = byId('singleMessageBody');
@@ -1953,8 +2766,9 @@ export function bindMessagingEvents() {
     const feedback = byId('singleSendFeedback');
     const session_id = byId('singleSessionSelect').value;
     const to = byId('singleTargetInput').value.trim();
-    const message = byId('singleMessageBody').value.trim();
     const mode = byId('singleMediaMode').value;
+    const richMode = isRichNonTextMode(mode);
+    const message = richMode ? '' : byId('singleMessageBody').value.trim();
     const customVars = parseKeyValueVariables(byId('singleCustomVarsInput')?.value);
     const delayRaw = byId('singleDelayMsInput')?.value.trim();
     const delayMs = delayRaw !== '' && Number.isFinite(Number(delayRaw)) ? Math.max(0, Number(delayRaw)) : undefined;
@@ -1995,59 +2809,17 @@ export function bindMessagingEvents() {
       ...(mentions.length > 0 ? { mentions } : {}),
     };
 
-    if (mode === 'location') {
-      const lat = Number(byId('singleLocLat')?.value);
-      const lng = Number(byId('singleLocLng')?.value);
-      const locName = byId('singleLocName')?.value.trim() || '';
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-        return showToast('Isi koordinat Latitude dan Longitude yang valid.', 'warn');
+    if (isRichNonTextMode(mode)) {
+      const richRes = collectRichPayloadForGroup('single', mode);
+      if (!richRes.ok) {
+        return showToast(richRes.error, 'warn');
       }
-      payload.location = { latitude: lat, longitude: lng, ...(locName ? { name: locName } : {}) };
-    } else if (mode === 'poll') {
-      const pollTitle = byId('singlePollTitle')?.value.trim() || '';
-      const pollOptions = String(byId('singlePollOptions')?.value || '')
-        .split(/\r?\n/)
-        .map((x) => x.trim())
-        .filter(Boolean);
-      if (!pollTitle || pollOptions.length < 2) {
-        return showToast('Isi judul poll dan minimal 2 opsi jawaban (1 per baris).', 'warn');
-      }
-      payload.poll = {
-        title: pollTitle,
-        options: pollOptions,
-        allowMultipleAnswers: Boolean(byId('singlePollMultiCheck')?.checked),
-      };
-    } else if (mode === 'contact') {
-      const vName = byId('singleVcardName')?.value.trim() || '';
-      const vPhone = byId('singleVcardPhone')?.value.trim() || '';
-      if (!vName || !vPhone) {
-        return showToast('Isi nama dan nomor telepon kartu kontak (vCard).', 'warn');
-      }
-      payload.contact = { name: vName, phone: vPhone };
-    } else if (mode === 'event') {
-      const evName = byId('singleEventName')?.value.trim() || '';
-      const evStart = byId('singleEventStart')?.value || '';
-      if (!evName || !evStart) {
-        return showToast('Isi nama acara dan waktu mulai acara terlebih dahulu.', 'warn');
-      }
-      const evEnd = byId('singleEventEnd')?.value || '';
-      payload.event = {
-        name: evName,
-        startTime: `${evStart}:00+07:00`,
-        ...(evEnd ? { endTime: `${evEnd}:00+07:00` } : {}),
-        ...(byId('singleEventLocation')?.value.trim() ? { location: byId('singleEventLocation').value.trim() } : {}),
-        ...(byId('singleEventDesc')?.value.trim() ? { description: byId('singleEventDesc').value.trim() } : {}),
-        callType: byId('singleEventCallType')?.value || 'none',
-      };
+      Object.assign(payload, richRes.payload);
     } else {
-      attachMediaToPayload(payload, mode, byId('singleMediaUrl').value.trim(), state.uploadedMedia.single, message);
+      attachMediaToPayload(payload, mode, byId('singleMediaUrl').value.trim(), state.uploadedMedia.single, message, state.urlMediaMeta?.single);
       if (mode === 'url' || mode === 'file') {
-        if (byId('singleMediaAsDocCheck')?.checked) payload.sendMediaAsDocument = true;
-        if (byId('singleMediaAsStickerCheck')?.checked) payload.sendMediaAsSticker = true;
-        if (byId('singleAudioAsVoiceCheck')?.checked) payload.sendAudioAsVoice = true;
-        if (byId('singleMediaAsHdCheck')?.checked) payload.sendMediaAsHd = true;
-        if (byId('singleViewOnceCheck')?.checked) payload.isViewOnce = true;
-        if (byId('singleVideoAsGifCheck')?.checked) payload.sendVideoAsGif = true;
+        const flagsRes = collectRichPayloadForGroup('single', mode);
+        if (flagsRes.ok) Object.assign(payload, flagsRes.payload);
       }
     }
 
@@ -2064,12 +2836,7 @@ export function bindMessagingEvents() {
       if (byId('singleDelayMsInput')) byId('singleDelayMsInput').value = '';
       if (byId('singleQuotedIdInput')) byId('singleQuotedIdInput').value = '';
       if (byId('singleMentionsInput')) byId('singleMentionsInput').value = '';
-      if (byId('singleMediaAsDocCheck')) byId('singleMediaAsDocCheck').checked = false;
-      if (byId('singleMediaAsStickerCheck')) byId('singleMediaAsStickerCheck').checked = false;
-      if (byId('singleAudioAsVoiceCheck')) byId('singleAudioAsVoiceCheck').checked = false;
-      if (byId('singleMediaAsHdCheck')) byId('singleMediaAsHdCheck').checked = false;
-      if (byId('singleViewOnceCheck')) byId('singleViewOnceCheck').checked = false;
-      if (byId('singleVideoAsGifCheck')) byId('singleVideoAsGifCheck').checked = false;
+      resetRichInputsForGroup('single');
       byId('singleVarChips')?.classList.add('hidden');
       byId('singleVariationsPreview')?.classList.add('hidden');
       resetMediaUploadSlot(
@@ -2081,6 +2848,7 @@ export function bindMessagingEvents() {
         byId('singleMediaFileBox'),
         byId('singleMediaPreview')
       );
+      singleDraftCtrl.clear();
       syncSingleContentModeUi();
       renderSingleLivePreview();
     } catch (err) {
@@ -2221,12 +2989,13 @@ export function bindMessagingEvents() {
     e.preventDefault();
     const session_id = byId('bulkSessionSelect').value;
     const mode = byId('bulkTargetMode').value;
-    const message = byId('bulkMessageBody').value.trim();
+    const mediaMode = byId('bulkMediaMode').value;
+    const richBulkMode = isRichNonTextMode(mediaMode);
+    const message = richBulkMode ? '' : byId('bulkMessageBody').value.trim();
     const tpl = getTemplateByIdAny(byId('bulkTemplateSelect').value);
     const feedback = byId('bulkSendFeedback');
     const submitBtn = byId('btnBulkSendSubmit');
 
-    const mediaMode = byId('bulkMediaMode').value;
     const mediaUrlText = byId('bulkMediaUrl').value.trim();
 
     if (!session_id || (!message && mediaMode === 'none')) {
@@ -2258,58 +3027,17 @@ export function bindMessagingEvents() {
       respectQuietHours: byId('bulkRespectQuietHoursCheck') ? Boolean(byId('bulkRespectQuietHoursCheck').checked) : true,
       ...(bulkDelayMs !== undefined ? { delayMs: bulkDelayMs } : {}),
     };
-    if (mediaMode === 'location') {
-      const lat = Number(byId('bulkLocLat')?.value);
-      const lng = Number(byId('bulkLocLng')?.value);
-      const locName = byId('bulkLocName')?.value.trim() || '';
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-        return showToast('Isi koordinat Latitude dan Longitude lokasi broadcast yang valid.', 'warn');
+    if (richBulkMode) {
+      const richRes = collectRichPayloadForGroup('bulk', mediaMode);
+      if (!richRes.ok) {
+        return showToast(richRes.error, 'warn');
       }
-      payload.location = { latitude: lat, longitude: lng, ...(locName ? { name: locName } : {}) };
-    } else if (mediaMode === 'poll') {
-      const pollTitle = byId('bulkPollTitle')?.value.trim() || '';
-      const pollOptions = String(byId('bulkPollOptions')?.value || '')
-        .split(/\r?\n/)
-        .map((x) => x.trim())
-        .filter(Boolean);
-      if (!pollTitle || pollOptions.length < 2) {
-        return showToast('Isi pertanyaan poll dan minimal 2 opsi jawaban (1 per baris).', 'warn');
-      }
-      payload.poll = {
-        title: pollTitle,
-        options: pollOptions,
-        allowMultipleAnswers: Boolean(byId('bulkPollMultiCheck')?.checked),
-      };
-    } else if (mediaMode === 'event') {
-      const evName = byId('bulkEventName')?.value.trim() || '';
-      const evStart = byId('bulkEventStart')?.value || '';
-      if (!evName || !evStart) {
-        return showToast('Isi nama acara dan waktu mulai acara terlebih dahulu.', 'warn');
-      }
-      const evEnd = byId('bulkEventEnd')?.value || '';
-      payload.event = {
-        name: evName,
-        startTime: `${evStart}:00+07:00`,
-        ...(evEnd ? { endTime: `${evEnd}:00+07:00` } : {}),
-        ...(byId('bulkEventLocation')?.value.trim() ? { location: byId('bulkEventLocation').value.trim() } : {}),
-        ...(byId('bulkEventDesc')?.value.trim() ? { description: byId('bulkEventDesc').value.trim() } : {}),
-        callType: byId('bulkEventCallType')?.value || 'none',
-      };
+      Object.assign(payload, richRes.payload);
     } else {
-      attachMediaToPayload(
-        payload,
-        mediaMode,
-        mediaUrlText,
-        state.uploadedMedia.bulk,
-        message
-      );
+      attachMediaToPayload(payload, mediaMode, mediaUrlText, state.uploadedMedia.bulk, message, state.urlMediaMeta?.bulk);
       if (mediaMode === 'url' || mediaMode === 'file') {
-        if (byId('bulkMediaAsDocCheck')?.checked) payload.sendMediaAsDocument = true;
-        if (byId('bulkMediaAsStickerCheck')?.checked) payload.sendMediaAsSticker = true;
-        if (byId('bulkAudioAsVoiceCheck')?.checked) payload.sendAudioAsVoice = true;
-        if (byId('bulkMediaAsHdCheck')?.checked) payload.sendMediaAsHd = true;
-        if (byId('bulkViewOnceCheck')?.checked) payload.isViewOnce = true;
-        if (byId('bulkVideoAsGifCheck')?.checked) payload.sendVideoAsGif = true;
+        const flagsRes = collectRichPayloadForGroup('bulk', mediaMode);
+        if (flagsRes.ok) Object.assign(payload, flagsRes.payload);
       }
     }
 
@@ -2358,7 +3086,7 @@ export function bindMessagingEvents() {
       feedback.textContent = `${res.data.queuedCount} pesan masuk ke antrean (${res.data.queueMode})${optNote}.`;
       showToast(`Broadcast ${res.data.queuedCount} pesan dimulai`, 'success');
       if (byId('bulkCsvFile')) byId('bulkCsvFile').value = '';
-      if (byId('bulkVideoAsGifCheck')) byId('bulkVideoAsGifCheck').checked = false;
+      resetRichInputsForGroup('bulk');
       resetMediaUploadSlot(
         'bulk',
         byId('bulkMediaMode'),
@@ -2368,6 +3096,7 @@ export function bindMessagingEvents() {
         byId('bulkMediaFileWrap'),
         byId('bulkMediaPreview')
       );
+      bulkDraftCtrl.clear();
       syncBulkContentModeUi();
     } catch (err) {
       feedback.textContent = `Gagal: ${err.message}`;
@@ -2462,6 +3191,25 @@ export function bindMessagingEvents() {
     const existingCamp = editId ? state.campaigns.find((x) => String(x.id) === String(editId)) : null;
     const submitBtn = byId('btnCreateCampaignSubmit');
 
+    const campMode = byId('campMediaMode').value;
+    const campRichMode = isRichNonTextMode(campMode);
+    const campBody = campRichMode ? '' : byId('campMessageBody').value.trim();
+    const campUrlText = byId('campMediaUrl').value.trim();
+
+    if (campMode === 'url' && parseMediaUrlsInput(campUrlText).length === 0) {
+      return showToast('Isi minimal 1 URL media campaign atau ubah jenis konten.', 'warn');
+    }
+    if (campMode === 'file' && (!Array.isArray(state.uploadedMedia.camp) || state.uploadedMedia.camp.length === 0)) {
+      return showToast('Unggah minimal 1 file campaign atau ubah jenis konten.', 'warn');
+    }
+    if (!campRichMode && !campBody && campMode === 'none' && !editId) {
+      return showToast('Isi pesan campaign atau pilih konten/lampiran terlebih dahulu.', 'warn');
+    }
+    const campRichRes = collectRichPayloadForGroup('camp', campMode);
+    if (!campRichRes.ok) {
+      return showToast(campRichRes.error, 'warn');
+    }
+
     const recurrenceVal = byId('campRecurrenceSelect').value;
     const payload = {
       session_id,
@@ -2471,21 +3219,21 @@ export function bindMessagingEvents() {
       ...(recurrenceVal === 'cron' ? { cron_expression: byId('campCronInput')?.value.trim() || '' } : {}),
       target_mode,
       template_id: tpl?.id || null,
-      message_body: byId('campMessageBody').value.trim(),
+      message_body: campBody,
       variants: tpl ? tpl.variants || [] : existingCamp?.variants || [],
       quiet_hours_respect: byId('campQuietHoursCheck').checked,
+      ...(editId ? { send_options: campRichRes.payload } : campRichRes.payload),
     };
-    attachMediaToPayload(
-      payload,
-      byId('campMediaMode').value,
-      byId('campMediaUrl').value.trim(),
-      state.uploadedMedia.camp,
-      null
-    );
+    if (!campRichMode) {
+      attachMediaToPayload(payload, campMode, campUrlText, state.uploadedMedia.camp, null, state.urlMediaMeta?.camp);
+    } else if (editId) {
+      payload.clearMedia = true;
+    }
     if (
+      !campRichMode &&
       editId &&
       byId('campClearMediaCheck')?.checked &&
-      byId('campMediaMode')?.value === 'none'
+      campMode === 'none'
     ) {
       payload.clearMedia = true;
     }

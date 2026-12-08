@@ -1448,6 +1448,50 @@ function clearChatbotState(sessionId, rawPeer) {
 }
 
 
+function listChatbotStates({ flowId = null, sessionId = null, limit = 100 } = {}) {
+  if (!isDbOpen()) return [];
+  const db = getDb();
+  const safeLimit = Math.min(Math.max(Math.floor(Number(limit) || 100), 1), 300);
+  const clauses = ["expires_at > datetime('now')"];
+  const params = [];
+  if (flowId) {
+    clauses.push('flow_id = ?');
+    params.push(Number(flowId));
+  }
+  if (sessionId) {
+    clauses.push('session_id = ?');
+    params.push(String(sessionId).trim());
+  }
+  params.push(safeLimit);
+  return db
+    .prepare(
+      `SELECT id, session_id, peer_key, flow_id, current_step_id, context_json, expires_at, updated_at
+       FROM chatbot_states
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY updated_at DESC, id DESC
+       LIMIT ?`
+    )
+    .all(...params)
+    .map((r) => ({
+      ...r,
+      context: parseJsonSafe(r.context_json || '{}', {}),
+    }));
+}
+
+
+function clearChatbotStatesByFlow(flowId, { peer = null } = {}) {
+  if (!flowId || !isDbOpen()) return 0;
+  const db = getDb();
+  if (peer) {
+    const peerKey = canonicalPeerKey(peer) || String(peer).trim();
+    return db
+      .prepare('DELETE FROM chatbot_states WHERE flow_id = ? AND peer_key = ?')
+      .run(Number(flowId), peerKey).changes;
+  }
+  return db.prepare('DELETE FROM chatbot_states WHERE flow_id = ?').run(Number(flowId)).changes;
+}
+
+
 module.exports = {
   createTemplate,
   getTemplateById,
@@ -1502,4 +1546,6 @@ module.exports = {
   getChatbotState,
   upsertChatbotState,
   clearChatbotState,
+  listChatbotStates,
+  clearChatbotStatesByFlow,
 };

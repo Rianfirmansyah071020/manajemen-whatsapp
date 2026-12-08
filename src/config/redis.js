@@ -7,13 +7,38 @@ let sharedCommandClient = null;
 const trackedConnections = new Set();
 
 function getRedisOptions() {
-  return {
+  const baseOpts = {
     host: process.env.REDIS_HOST || '127.0.0.1',
     port: Number(process.env.REDIS_PORT || 6379),
+    username: process.env.REDIS_USERNAME || undefined,
     password: process.env.REDIS_PASSWORD || undefined,
     db: Number(process.env.REDIS_DB || 0),
     connectTimeout: Number(process.env.REDIS_CONNECT_TIMEOUT_MS || 2500),
   };
+
+  if (process.env.REDIS_URL && String(process.env.REDIS_URL).trim()) {
+    try {
+      const parsed = new URL(String(process.env.REDIS_URL).trim());
+      if (parsed.hostname) baseOpts.host = parsed.hostname;
+      if (parsed.port) baseOpts.port = Number(parsed.port);
+      if (parsed.username) baseOpts.username = decodeURIComponent(parsed.username);
+      if (parsed.password) baseOpts.password = decodeURIComponent(parsed.password);
+      if (parsed.pathname && parsed.pathname.length > 1) {
+        const dbNum = Number(parsed.pathname.slice(1));
+        if (Number.isInteger(dbNum) && dbNum >= 0) baseOpts.db = dbNum;
+      }
+      if (parsed.protocol === 'rediss:') {
+        baseOpts.tls = {};
+      }
+    } catch {
+      // Fall back to explicit host/port vars if REDIS_URL cannot be parsed.
+    }
+  }
+
+  if (String(process.env.REDIS_TLS || '').toLowerCase() === 'true') {
+    baseOpts.tls = baseOpts.tls || {};
+  }
+  return baseOpts;
 }
 
 async function initRedis() {
@@ -83,6 +108,7 @@ function createBullMQConnection(onError, { commandClient = false } = {}) {
   });
 
   conn.on('ready', () => {
+    trackedConnections.add(conn);
     redisAvailable = true;
     redisStatusReason = `connected at ${opts.host}:${opts.port}`;
   });
@@ -138,6 +164,15 @@ function getSharedCommandClient() {
   if (!redisAvailable) return null;
   if (sharedCommandClient && ['ready', 'connecting', 'connect'].includes(sharedCommandClient.status)) {
     return sharedCommandClient;
+  }
+  if (sharedCommandClient) {
+    try {
+      trackedConnections.delete(sharedCommandClient);
+      sharedCommandClient.disconnect();
+    } catch {
+      // Ignore stale disconnect errors
+    }
+    sharedCommandClient = null;
   }
   sharedCommandClient = createBullMQConnection(() => {}, { commandClient: true });
   return sharedCommandClient;

@@ -17,10 +17,13 @@ import {
 import { apiFetch, downloadAuthorizedFile } from './api.js';
 import { loadSessions, updateInboxSessionSelectUnread } from './sessions.js';
 import { syncDashboardHash, updateAuthChrome } from './router.js';
+import { openInteractiveMapPicker } from './map-picker.js';
+import { bindLocationPickerGroup, bindPollBuilder, openVcardContactPicker } from './rich-composer.js';
 
 const { escapeHtml, formatStatusLabel, formatTime, formatWaitDuration, debounce, canonicalPeerKeyClient, promptDialogValue } = window.GwUtils;
 
 const historyTracker = createRequestTracker();
+const historyThreadTracker = createRequestTracker();
 const inboxListTracker = createRequestTracker();
 const inboxThreadTracker = createRequestTracker();
 let pendingBubbleAnimateId = null;
@@ -351,7 +354,9 @@ async function openPdfPreviewTab(logId, mediaIdx = '0') {
 }
 
 function openMessageDetailModal(logId) {
-  const row = state.historyRows.find((r) => String(r.id) === String(logId));
+  const row =
+    state.historyRows.find((r) => String(r.id) === String(logId)) ||
+    state.historyThread.find((r) => String(r.id) === String(logId));
   if (!row) return;
 
   const titleEl = byId('messageDetailTitle');
@@ -460,7 +465,664 @@ function syncHistoryFailedSelectionToolbar() {
   }
 }
 
+function getHistoryFilterParams() {
+  return {
+    q: byId('histQueryInput')?.value.trim() || '',
+    session_id: byId('histSessionSelect')?.value || '',
+    status: byId('histStatusSelect')?.value || '',
+    direction: byId('histDirectionSelect')?.value || '',
+    dateFrom: byId('histDateFrom')?.value || '',
+    dateTo: byId('histDateTo')?.value || '',
+    groupScope: byId('histGroupScopeSelect')?.value || state.historyGroupScope || 'session_peer',
+  };
+}
+
+function buildHistoryGroupKey(groupScope, sessionId, peerKey) {
+  const cleanPeer = canonicalPeerKeyClient(peerKey) || String(peerKey || '').trim();
+  if (groupScope === 'peer') return `peer::${cleanPeer}`;
+  return `sp::${String(sessionId || '')}::${cleanPeer}`;
+}
+
+function syncHistoryLayoutMode() {
+  const isGrouped = state.historyViewMode !== 'flat';
+  const btnGrouped = byId('btnHistoryModeGrouped');
+  const btnFlat = byId('btnHistoryModeFlat');
+  const scopeWrap = byId('histGroupScopeWrap');
+  const listPane = byId('historyPeerListPane');
+  const threadPane = byId('historyThreadPane');
+  const bulkBtn = byId('btnBulkRetryHistory');
+
+  if (btnGrouped) {
+    btnGrouped.setAttribute('aria-pressed', isGrouped ? 'true' : 'false');
+    btnGrouped.classList.toggle('app-btn-primary', isGrouped);
+    btnGrouped.classList.toggle('app-btn-ghost', !isGrouped);
+  }
+  if (btnFlat) {
+    btnFlat.setAttribute('aria-pressed', isGrouped ? 'false' : 'true');
+    btnFlat.classList.toggle('app-btn-primary', !isGrouped);
+    btnFlat.classList.toggle('app-btn-ghost', isGrouped);
+  }
+  if (scopeWrap) {
+    scopeWrap.classList.toggle('hidden', !isGrouped);
+  }
+  if (isGrouped && bulkBtn) {
+    bulkBtn.classList.add('hidden');
+  } else if (!isGrouped) {
+    syncHistoryFailedSelectionToolbar();
+  }
+
+  if (listPane) {
+    listPane.classList.toggle('lg:col-span-5', isGrouped);
+    listPane.classList.toggle('lg:col-span-12', !isGrouped);
+  }
+  if (!isGrouped) {
+    if (listPane) listPane.classList.remove('hidden');
+    if (threadPane) {
+      threadPane.classList.add('hidden');
+      threadPane.classList.remove('flex', 'lg:flex');
+    }
+    return;
+  }
+
+  if (!listPane || !threadPane) return;
+  if (state.historyMobileThreadOpen && state.historyActiveGroup) {
+    listPane.classList.add('hidden', 'lg:flex');
+    threadPane.classList.remove('hidden');
+    threadPane.classList.add('flex', 'lg:flex');
+  } else {
+    listPane.classList.remove('hidden');
+    threadPane.classList.add('hidden', 'lg:flex');
+    threadPane.classList.remove('flex');
+  }
+}
+
+function formatGroupedPreviewSnippet(g) {
+  if (g.last_is_revoked) return 'Pesan ditarik / dihapus';
+  const raw = String(g.last_content || '').trim();
+  if (raw) return raw.length > 90 ? `${raw.slice(0, 87)}...` : raw;
+  const mediaCount = Number(g.last_media_count || 0);
+  if (mediaCount > 0) return mediaCount > 1 ? `[${mediaCount} Lampiran Media]` : '[Lampiran Media]';
+  return `[${g.last_message_type || 'pesan'}]`;
+}
+
+function syncHistoryScrollBottomBtn() {
+  const container = byId('historyThreadContainer');
+  const btn = byId('btnHistoryScrollBottom');
+  if (!container || !btn) return;
+  const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+  btn.classList.toggle('hidden', state.historyThread.length === 0 || distFromBottom <= 140);
+}
+
+function buildClientSideGroupedFallback(rows = [], groupScope = 'session_peer') {
+  const scope = groupScope === 'peer' ? 'peer' : 'session_peer';
+  const groups = new Map();
+
+  for (const r of rows || []) {
+    const cleanPeer = canonicalPeerKeyClient(r.peer_key || r.target_number) || String(r.target_number || '-');
+    const sid = String(r.session_id || '');
+    const key = scope === 'peer' ? cleanPeer : `${sid}::${cleanPeer}`;
+    let grp = groups.get(key);
+    const mediaCount = getRowMediaList(r).length;
+
+    if (!grp) {
+      grp = {
+        peer_key: cleanPeer,
+        is_group: cleanPeer.endsWith('@g.us'),
+        session_id: sid,
+        session_count: 1,
+        sessions: sid ? [sid] : [],
+        display_name: '',
+        is_opted_out: false,
+        last_log_id: Number(r.id || 0),
+        first_log_id: Number(r.id || 0),
+        total_count: 0,
+        inbound_count: 0,
+        outbound_count: 0,
+        failed_count: 0,
+        queued_count: 0,
+        delivered_count: 0,
+        last_direction: r.direction,
+        last_target_number: r.target_number,
+        last_sender_jid: r.sender_jid || null,
+        last_message_type: r.message_type || 'text',
+        last_content: r.content || '',
+        last_media_count: mediaCount,
+        last_status: r.status,
+        last_error_message: r.error_message || null,
+        last_is_revoked: Boolean(r.is_revoked),
+        last_at: r.created_at,
+      };
+      groups.set(key, grp);
+    }
+
+    grp.total_count += 1;
+    if (r.direction === 'inbound') grp.inbound_count += 1;
+    else grp.outbound_count += 1;
+    if (r.status === 'failed') grp.failed_count += 1;
+    if (r.status === 'queued' || r.status === 'processing') grp.queued_count += 1;
+    if (r.direction === 'outbound' && ['sent', 'delivered', 'read', 'played'].includes(r.status)) {
+      grp.delivered_count += 1;
+    }
+    if (sid && !grp.sessions.includes(sid)) {
+      grp.sessions.push(sid);
+      grp.session_count = grp.sessions.length;
+    }
+
+    const rowId = Number(r.id || 0);
+    if (rowId > grp.last_log_id) {
+      grp.last_log_id = rowId;
+      grp.session_id = sid;
+      grp.last_direction = r.direction;
+      grp.last_target_number = r.target_number;
+      grp.last_sender_jid = r.sender_jid || null;
+      grp.last_message_type = r.message_type || 'text';
+      grp.last_content = r.content || '';
+      grp.last_media_count = mediaCount;
+      grp.last_status = r.status;
+      grp.last_error_message = r.error_message || null;
+      grp.last_is_revoked = Boolean(r.is_revoked);
+      grp.last_at = r.created_at;
+    }
+    if (rowId > 0 && (grp.first_log_id === 0 || rowId < grp.first_log_id)) {
+      grp.first_log_id = rowId;
+    }
+  }
+
+  return Array.from(groups.values()).sort((a, b) => Number(b.last_log_id || 0) - Number(a.last_log_id || 0));
+}
+
+function renderGroupedHistoryList() {
+  syncHistoryLayoutMode();
+  const p = state.historyGroupedPagination;
+  syncPaginationBar(byId('historyPaginationBar'), p, state.historyGroupedRows.length, 'nomor kontak');
+
+  const topLabel = byId('historyTotalLabel');
+  if (topLabel) {
+    if (p.total === 0) {
+      topLabel.textContent = '0 nomor pengirim/kontak sesuai filter';
+    } else {
+      const start = (p.page - 1) * p.limit + 1;
+      const end = start + Math.max(0, state.historyGroupedRows.length - 1);
+      topLabel.textContent = `Menampilkan ${start}-${end} dari ${p.total} nomor pengirim/kontak`;
+    }
+  }
+
+  const container = byId('historyTableContainer');
+  if (!container) return;
+  if (state.historyGroupedRows.length === 0) {
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-8 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Tidak ada nomor pengirim atau penerima yang cocok dengan filter.</p>';
+    return;
+  }
+
+  const activeScope = state.historyGroupScope || 'session_peer';
+  const activeKey = state.historyActiveGroup
+    ? buildHistoryGroupKey(activeScope, state.historyActiveGroup.session_id, state.historyActiveGroup.peer_key)
+    : '';
+
+  const cardsHtml = state.historyGroupedRows
+    .map((g) => {
+      const rowKey = buildHistoryGroupKey(activeScope, g.session_id, g.peer_key);
+      const isSelected = Boolean(activeKey) && activeKey === rowKey;
+      const titleName = g.display_name || g.peer_key || '-';
+      const showSubNumber = Boolean(g.display_name) && g.peer_key;
+      const initial = String(titleName).trim().charAt(0).toUpperCase() || '?';
+      const avatarInner = g.is_group
+        ? '<i data-lucide="users" class="w-4 h-4"></i>'
+        : escapeHtml(initial);
+      const avatarTone = isSelected
+        ? 'bg-[var(--brand-primary)] text-[var(--brand-ink)] border-[var(--brand-primary)]'
+        : 'bg-[var(--bg-subtle)] text-[var(--text-primary)] border-[var(--border-subtle)]';
+      const activeCls = isSelected
+        ? 'border-[var(--brand-primary)] bg-[var(--brand-surface)] shadow-xs'
+        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)]';
+
+      const sessionLabel =
+        activeScope === 'peer' && g.session_count > 1
+          ? `${g.session_id} (+${g.session_count - 1})`
+          : g.session_id || '-';
+      const dirPrefix = g.last_direction === 'inbound' ? 'Masuk: ' : 'Keluar: ';
+      const preview = formatGroupedPreviewSnippet(g);
+      const lastStatusBadge = getMsgStatusBadgeClass(g.last_status);
+
+      const failedPill =
+        g.failed_count > 0
+          ? `<span class="app-badge app-badge-danger text-[11px] font-mono tabular-nums">${g.failed_count} gagal</span>`
+          : '';
+      const queuedPill =
+        g.queued_count > 0
+          ? `<span class="app-badge app-badge-amber text-[11px] font-mono tabular-nums">${g.queued_count} antre</span>`
+          : '';
+
+      return `
+        <button
+          type="button"
+          data-history-group-peer="${escapeHtml(g.peer_key)}"
+          data-history-group-session="${escapeHtml(g.session_id || '')}"
+          class="w-full min-h-[44px] text-left rounded-2xl border p-3 text-xs flex items-start gap-2.5 transition-colors ${activeCls}"
+        >
+          <span class="w-9 h-9 rounded-full border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
+          <div class="min-w-0 flex-1 space-y-1">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <p class="font-bold app-text-primary truncate">${escapeHtml(titleName)}</p>
+                ${showSubNumber ? `<p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(g.peer_key)}</p>` : ''}
+              </div>
+              <span class="font-mono text-[11px] app-text-muted shrink-0 tabular-nums">${escapeHtml(formatTime(g.last_at))}</span>
+            </div>
+            <p class="truncate app-text-secondary">${escapeHtml(dirPrefix)}${escapeHtml(preview)}</p>
+            <div class="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+              <div class="flex flex-wrap items-center gap-1">
+                <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(sessionLabel)}</span>
+                <span class="font-mono text-[11px] app-text-muted tabular-nums">${g.total_count} pesan (${g.inbound_count} masuk / ${g.outbound_count} keluar)</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1">
+                ${failedPill}
+                ${queuedPill}
+                <span class="${lastStatusBadge} text-[11px]">${escapeHtml(formatStatusLabel(g.last_status))}</span>
+              </div>
+            </div>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+
+  const fallbackBanner = state.historyGroupedFallbackActive
+    ? '<div class="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 mb-2">Backend berjalan belum memuat rute terbaru (/api/messages/logs/grouped). Menampilkan pengelompokan sementara halaman aktif; restart server backend agar pengelompokan penuh aktif.</div>'
+    : '';
+  container.innerHTML = `${fallbackBanner}<div class="space-y-2">${cardsHtml}</div>`;
+  refreshIcons(container);
+}
+
+function renderHistoryThreadHeader() {
+  const headerEl = byId('historyThreadHeader');
+  if (!headerEl) return;
+  const active = state.historyActiveGroup;
+  if (!active) {
+    headerEl.innerHTML =
+      '<span class="text-xs app-text-muted">Klik salah satu nomor HP di daftar untuk menampilkan riwayat percakapan lengkap.</span>';
+    return;
+  }
+
+  const meta = state.historyThreadMeta || {};
+  const info = meta.peerInfo || {};
+  const summary = meta.summary || {};
+  const displayName = info.display_name || active.display_name || active.peer_key;
+  const subPeer = displayName !== active.peer_key ? active.peer_key : '';
+  const sessionLabel =
+    state.historyGroupScope === 'peer' && Number(summary.sessionCount || 1) > 1
+      ? `${summary.sessionCount} akun WA`
+      : info.session_id || active.session_id || '-';
+  const hasFiltersInForm = Boolean(
+    byId('histQueryInput')?.value.trim() ||
+      byId('histStatusSelect')?.value ||
+      byId('histDirectionSelect')?.value ||
+      byId('histDateFrom')?.value ||
+      byId('histDateTo')?.value
+  );
+
+  const filterToggleBtn = hasFiltersInForm
+    ? `<button type="button" id="btnHistoryThreadToggleFilter" class="app-btn app-btn-xs ${meta.applyFilters ? 'app-btn-amber' : 'app-btn-secondary'} shrink-0" title="Beralih antara pesan sesuai filter audit dan seluruh percakapan">${meta.applyFilters ? `Sesuai Filter (${summary.matchedCount ?? state.historyThread.length})` : `Semua Pesan (${summary.totalCount ?? state.historyThread.length})`}</button>`
+    : '';
+
+  const inboxSessionId = info.session_id || active.session_id || '';
+  const openInboxBtn = inboxSessionId
+    ? `<button type="button" id="btnHistoryOpenInbox" class="app-btn app-btn-xs app-btn-secondary shrink-0"><i data-lucide="message-square" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Buka Live Inbox</span></button>`
+    : '';
+
+  headerEl.innerHTML = `
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div class="min-w-0 space-y-0.5">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="font-bold text-xs sm:text-sm app-text-primary truncate">${escapeHtml(displayName)}</span>
+          ${subPeer ? `<span class="font-mono text-[11px] app-text-muted">${escapeHtml(subPeer)}</span>` : ''}
+          <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(sessionLabel)}</span>
+          ${info.is_opted_out ? '<span class="app-badge app-badge-danger text-[11px]">Opt-Out</span>' : ''}
+        </div>
+        <p class="font-mono text-[11px] app-text-muted tabular-nums">
+          Total ${Number(summary.totalCount || state.historyThread.length)} pesan | Masuk ${Number(summary.inboundCount || 0)} | Keluar ${Number(summary.outboundCount || 0)}${Number(summary.failedCount || 0) > 0 ? ` | <span class="text-[var(--danger-text)] font-bold">${Number(summary.failedCount)} gagal</span>` : ''}
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+        ${filterToggleBtn}
+        ${openInboxBtn}
+      </div>
+    </div>
+  `;
+  refreshIcons(headerEl);
+}
+
+function renderHistoryThread({ scrollMode = 'bottom' } = {}) {
+  const container = byId('historyThreadContainer');
+  if (!container) return;
+
+  if (!state.historyActiveGroup) {
+    container.innerHTML = `
+      <div class="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-4 py-10 space-y-2">
+        <span class="w-11 h-11 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-center app-text-muted" aria-hidden="true">
+          <i data-lucide="messages-square" class="w-5 h-5"></i>
+        </span>
+        <p class="text-xs sm:text-sm font-semibold app-text-primary">Belum ada nomor HP dipilih</p>
+        <p class="text-xs app-text-muted max-w-sm">Pilih salah satu nomor pengirim atau penerima pada daftar di sebelah kiri untuk menampilkan riwayat percakapan lengkap.</p>
+      </div>
+    `;
+    refreshIcons(container);
+    syncHistoryScrollBottomBtn();
+    return;
+  }
+
+  if (state.historyThread.length === 0) {
+    const canShowAll = Boolean(state.historyThreadMeta?.applyFilters && state.historyThreadMeta?.summary?.totalCount > 0);
+    container.innerHTML = `
+      <div class="py-10 text-center space-y-2.5">
+        <p class="text-xs app-text-muted">Tidak ada pesan pada nomor ini yang cocok dengan filter saat ini.</p>
+        ${canShowAll ? '<button type="button" id="btnHistoryShowUnfiltered" class="app-btn app-btn-xs app-btn-secondary">Tampilkan Semua Chat Nomor Ini</button>' : ''}
+      </div>
+    `;
+    syncHistoryScrollBottomBtn();
+    return;
+  }
+
+  const prevScrollHeight = container.scrollHeight;
+  const prevScrollTop = container.scrollTop;
+  const showSessionBadge = state.historyGroupScope === 'peer' || Number(state.historyThreadMeta?.summary?.sessionCount || 1) > 1;
+
+  const olderBtnHtml = state.historyThreadMeta?.hasMore
+    ? `<div class="flex justify-center pb-1"><button type="button" id="btnHistoryLoadOlder" ${state.historyThreadMeta.loadingOlder ? 'disabled' : ''} class="app-btn app-btn-xs app-btn-secondary">${state.historyThreadMeta.loadingOlder ? 'Memuat pesan lama...' : 'Muat pesan lebih lama'}</button></div>`
+    : '';
+
+  const messagesHtml = state.historyThread
+    .map((m) =>
+      renderMessageBubbleHtml(m, {
+        threadRows: state.historyThread,
+        mode: 'history',
+        showSessionBadge,
+      })
+    )
+    .join('');
+
+  container.innerHTML = olderBtnHtml + messagesHtml;
+  hydrateLocalMediaElements(container);
+  refreshIcons(container);
+
+  if (scrollMode === 'preserve') {
+    const delta = container.scrollHeight - prevScrollHeight;
+    container.scrollTop = prevScrollTop + Math.max(0, delta);
+  } else if (scrollMode === 'keep') {
+    container.scrollTop = prevScrollTop;
+  } else if (scrollMode === 'bottom') {
+    container.scrollTop = container.scrollHeight;
+  }
+  syncHistoryScrollBottomBtn();
+}
+
+export async function openHistoryPeerThread(peerKey, sessionId = '', { keepApplyFilters = false, scrollMode = 'bottom' } = {}) {
+  const cleanPeer = canonicalPeerKeyClient(peerKey) || String(peerKey || '').trim();
+  if (!cleanPeer) return;
+  const filters = getHistoryFilterParams();
+  const scope = filters.groupScope === 'peer' ? 'peer' : 'session_peer';
+  const matchedGroup =
+    state.historyGroupedRows.find(
+      (g) =>
+        (canonicalPeerKeyClient(g.peer_key) || g.peer_key) === cleanPeer &&
+        (scope === 'peer' || !sessionId || g.session_id === sessionId)
+    ) || null;
+
+  const targetSessionId =
+    scope === 'peer'
+      ? filters.session_id || ''
+      : sessionId || matchedGroup?.session_id || filters.session_id || '';
+
+  const nextApplyFilters = keepApplyFilters
+    ? state.historyThreadMeta?.applyFilters !== false
+    : true;
+
+  state.historyActiveGroup = {
+    peer_key: cleanPeer,
+    session_id: targetSessionId || matchedGroup?.session_id || '',
+    display_name: matchedGroup?.display_name || state.historyActiveGroup?.display_name || '',
+  };
+  state.historyMobileThreadOpen = true;
+  state.historyThreadMeta = {
+    ...(state.historyThreadMeta || {}),
+    hasMore: false,
+    oldestId: null,
+    loadingOlder: false,
+    applyFilters: nextApplyFilters,
+  };
+
+  renderGroupedHistoryList();
+  renderHistoryThreadHeader();
+
+  const container = byId('historyThreadContainer');
+  if (container && scrollMode === 'bottom') {
+    container.innerHTML = '<p class="text-xs app-text-muted py-8 text-center">Memuat riwayat percakapan...</p>';
+  }
+
+  const token = historyThreadTracker.next();
+  const params = new URLSearchParams({
+    peer: cleanPeer,
+    groupScope: scope,
+    limit: '60',
+    applyFilters: nextApplyFilters ? 'true' : 'false',
+  });
+  if (targetSessionId) params.set('session_id', targetSessionId);
+  if (nextApplyFilters) {
+    if (filters.q) params.set('q', filters.q);
+    if (filters.status) params.set('status', filters.status);
+    if (filters.direction) params.set('direction', filters.direction);
+    if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);
+    if (filters.dateTo) params.set('dateTo', filters.dateTo);
+  }
+
+  try {
+    const res = await apiFetch(`/api/messages/logs/peer-thread?${params.toString()}`, {
+      signal: historyThreadTracker.signal(),
+    });
+    if (!historyThreadTracker.isLatest(token)) return;
+    state.historyGroupedFallbackActive = false;
+    state.historyThread = Array.isArray(res.data) ? res.data : [];
+    state.historyThreadMeta = {
+      hasMore: Boolean(res.pagination?.hasMore),
+      oldestId: res.pagination?.oldestId || state.historyThread[0]?.id || null,
+      loadingOlder: false,
+      applyFilters: res.summary?.applyFilters !== undefined ? Boolean(res.summary.applyFilters) : nextApplyFilters,
+      summary: res.summary || null,
+      peerInfo: res.peerInfo || null,
+    };
+    if (res.peerInfo) {
+      state.historyActiveGroup = {
+        ...state.historyActiveGroup,
+        display_name: res.peerInfo.display_name || state.historyActiveGroup.display_name || '',
+        session_id: res.peerInfo.session_id || state.historyActiveGroup.session_id || '',
+      };
+    }
+    renderHistoryThreadHeader();
+    renderHistoryThread({ scrollMode });
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !historyThreadTracker.isLatest(token)) return;
+    if (err?.status === 404) {
+      try {
+        const legacyParams = new URLSearchParams({ page: '1', limit: '100' });
+        if (targetSessionId) legacyParams.set('session_id', targetSessionId);
+        const rawLookup = cleanPeer.includes('@') ? cleanPeer : cleanPeer.replace(/^62/, '');
+        if (rawLookup) legacyParams.set('q', rawLookup);
+        const legacyRes = await apiFetch(`/api/messages/logs?${legacyParams.toString()}`, {
+          signal: historyThreadTracker.signal(),
+        });
+        if (!historyThreadTracker.isLatest(token)) return;
+        const pool = [...(state.historyRows || []), ...(Array.isArray(legacyRes?.data) ? legacyRes.data : [])];
+        const byIdMap = new Map();
+        for (const r of pool) {
+          const rPeer = canonicalPeerKeyClient(r.peer_key || r.target_number) || String(r.target_number || '');
+          if (rPeer !== cleanPeer) continue;
+          if (scope !== 'peer' && targetSessionId && r.session_id !== targetSessionId) continue;
+          byIdMap.set(Number(r.id), r);
+        }
+        const matched = Array.from(byIdMap.values()).sort((a, b) => Number(a.id) - Number(b.id));
+        const inboundCount = matched.filter((r) => r.direction === 'inbound').length;
+        const outboundCount = matched.length - inboundCount;
+        const failedCount = matched.filter((r) => r.status === 'failed').length;
+        state.historyGroupedFallbackActive = true;
+        state.historyThread = matched;
+        state.historyThreadMeta = {
+          hasMore: false,
+          oldestId: matched[0]?.id || null,
+          loadingOlder: false,
+          applyFilters: false,
+          summary: {
+            totalCount: matched.length,
+            inboundCount,
+            outboundCount,
+            failedCount,
+            sessionCount: scope === 'peer' ? new Set(matched.map((r) => r.session_id)).size || 1 : 1,
+            hasActiveFilter: false,
+            applyFilters: false,
+          },
+          peerInfo: {
+            peer_key: cleanPeer,
+            session_id: targetSessionId || matched[matched.length - 1]?.session_id || null,
+            groupScope: scope,
+            is_group: cleanPeer.endsWith('@g.us'),
+            display_name: matchedGroup?.display_name || '',
+            is_opted_out: false,
+          },
+        };
+        renderHistoryThreadHeader();
+        renderHistoryThread({ scrollMode });
+        return;
+      } catch (fbErr) {
+        if (fbErr?.isAborted || fbErr?.name === 'AbortError' || !historyThreadTracker.isLatest(token)) return;
+      }
+    }
+    if (container) {
+      container.innerHTML = `<p class="text-xs text-[var(--danger-text)] p-3">Gagal memuat riwayat chat: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+}
+
+async function loadOlderHistoryThread() {
+  const active = state.historyActiveGroup;
+  const meta = state.historyThreadMeta;
+  if (!active || !meta?.hasMore || meta.loadingOlder || !meta.oldestId) return;
+
+  meta.loadingOlder = true;
+  const olderBtn = byId('btnHistoryLoadOlder');
+  if (olderBtn) {
+    olderBtn.disabled = true;
+    olderBtn.textContent = 'Memuat pesan lama...';
+  }
+
+  const filters = getHistoryFilterParams();
+  const scope = filters.groupScope === 'peer' ? 'peer' : 'session_peer';
+  const targetSessionId = scope === 'peer' ? filters.session_id || '' : active.session_id || '';
+  const applyFilters = meta.applyFilters !== false;
+
+  const params = new URLSearchParams({
+    peer: active.peer_key,
+    groupScope: scope,
+    limit: '60',
+    beforeId: String(meta.oldestId),
+    applyFilters: applyFilters ? 'true' : 'false',
+  });
+  if (targetSessionId) params.set('session_id', targetSessionId);
+  if (applyFilters) {
+    if (filters.q) params.set('q', filters.q);
+    if (filters.status) params.set('status', filters.status);
+    if (filters.direction) params.set('direction', filters.direction);
+    if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);
+    if (filters.dateTo) params.set('dateTo', filters.dateTo);
+  }
+
+  try {
+    const res = await apiFetch(`/api/messages/logs/peer-thread?${params.toString()}`);
+    const olderRows = Array.isArray(res.data) ? res.data : [];
+    const seen = new Set(state.historyThread.map((m) => Number(m.id)));
+    const freshOlder = olderRows.filter((m) => !seen.has(Number(m.id)));
+    state.historyThread = [...freshOlder, ...state.historyThread];
+    state.historyThreadMeta = {
+      ...meta,
+      hasMore: Boolean(res.pagination?.hasMore),
+      oldestId: res.pagination?.oldestId || state.historyThread[0]?.id || meta.oldestId,
+      loadingOlder: false,
+    };
+    renderHistoryThread({ scrollMode: 'preserve' });
+  } catch (err) {
+    meta.loadingOlder = false;
+    showToast(err.message || 'Gagal memuat pesan lama', 'error');
+    renderHistoryThread({ scrollMode: 'keep' });
+  }
+}
+
+export function handleLiveMessageForHistory(logRow, isNewMessage) {
+  if (!logRow) return;
+  const incomingPeer = canonicalPeerKeyClient(logRow.target_number || logRow.peer_key);
+  const viewingMain = state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'main';
+  if (!viewingMain) return;
+
+  if (state.historyViewMode !== 'grouped') return;
+  const active = state.historyActiveGroup;
+  if (!active || !incomingPeer) return;
+  const activePeer = canonicalPeerKeyClient(active.peer_key) || active.peer_key;
+  if (activePeer !== incomingPeer) return;
+  if (state.historyGroupScope !== 'peer' && active.session_id && active.session_id !== logRow.session_id) {
+    return;
+  }
+
+  const container = byId('historyThreadContainer');
+  const nearBottom = container
+    ? container.scrollHeight - container.scrollTop - container.clientHeight < 90
+    : true;
+  const idx = state.historyThread.findIndex((m) => Number(m.id) === Number(logRow.id));
+  const showSessionBadge = state.historyGroupScope === 'peer' || Number(state.historyThreadMeta?.summary?.sessionCount || 1) > 1;
+
+  if (idx !== -1) {
+    const updatedMsg = { ...state.historyThread[idx], ...logRow };
+    state.historyThread[idx] = updatedMsg;
+    const existingNode =
+      container && updatedMsg.id != null
+        ? container.querySelector(`[data-msg-row-id="${CSS?.escape ? CSS.escape(String(updatedMsg.id)) : String(updatedMsg.id)}"]`)
+        : null;
+    if (existingNode) {
+      const prevScrollTop = container.scrollTop;
+      const tpl = document.createElement('template');
+      tpl.innerHTML = renderMessageBubbleHtml(updatedMsg, {
+        threadRows: state.historyThread,
+        mode: 'history',
+        showSessionBadge,
+      }).trim();
+      const nextNode = tpl.content.firstElementChild;
+      if (nextNode) {
+        existingNode.replaceWith(nextNode);
+        hydrateLocalMediaElements(nextNode);
+        refreshIcons(nextNode);
+        if (nearBottom) container.scrollTop = container.scrollHeight;
+        else container.scrollTop = prevScrollTop;
+      }
+      return;
+    }
+    renderHistoryThread({ scrollMode: nearBottom ? 'bottom' : 'keep' });
+    return;
+  }
+
+  if (isNewMessage || logRow.direction === 'outbound') {
+    if (state.historyThreadMeta?.applyFilters !== false) {
+      const filters = getHistoryFilterParams();
+      if (filters.direction && logRow.direction !== filters.direction) return;
+      if (filters.status && logRow.status !== filters.status) return;
+    }
+    state.historyThread.push(logRow);
+    renderHistoryThread({ scrollMode: nearBottom ? 'bottom' : 'keep' });
+  }
+}
+
 export function renderHistoryTable() {
+  if (state.historyViewMode !== 'flat') {
+    renderGroupedHistoryList();
+    return;
+  }
+  syncHistoryLayoutMode();
   const p = state.historyPagination;
   syncPaginationBar(byId('historyPaginationBar'), p, state.historyRows.length, 'catatan pesan');
 
@@ -592,41 +1254,96 @@ export function renderHistoryTable() {
 export async function loadHistoryTable(page = 1) {
   const token = historyTracker.next();
   const container = byId('historyTableContainer');
-  if (container && state.historyRows.length === 0) {
+  const filters = getHistoryFilterParams();
+  const isGrouped = state.historyViewMode !== 'flat';
+  state.historyGroupScope = filters.groupScope === 'peer' ? 'peer' : 'session_peer';
+  syncHistoryLayoutMode();
+
+  if (container && (isGrouped ? state.historyGroupedRows.length === 0 : state.historyRows.length === 0)) {
     container.innerHTML = '<p class="text-xs app-text-muted py-6 text-center">Memuat riwayat pesan...</p>';
   }
 
-  const limit = Number(state.historyPagination.limit) || 25;
+  const limit = isGrouped
+    ? Number(state.historyGroupedPagination.limit) || 25
+    : Number(state.historyPagination.limit) || 25;
   const params = new URLSearchParams({ page: String(page), limit: String(limit) });
-  const qVal = byId('histQueryInput')?.value.trim() || '';
-  const sVal = byId('histSessionSelect')?.value || '';
-  const stVal = byId('histStatusSelect')?.value || '';
-  const dirVal = byId('histDirectionSelect')?.value || '';
-  const dfVal = byId('histDateFrom')?.value || '';
-  const dtVal = byId('histDateTo')?.value || '';
 
-  if (qVal) params.set('q', qVal);
-  if (sVal) params.set('session_id', sVal);
-  if (stVal) params.set('status', stVal);
-  if (dirVal) params.set('direction', dirVal);
-  if (dfVal) params.set('dateFrom', dfVal);
-  if (dtVal) params.set('dateTo', dtVal);
+  if (filters.q) params.set('q', filters.q);
+  if (filters.session_id) params.set('session_id', filters.session_id);
+  if (filters.status) params.set('status', filters.status);
+  if (filters.direction) params.set('direction', filters.direction);
+  if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);
+  if (filters.dateTo) params.set('dateTo', filters.dateTo);
+  if (isGrouped) params.set('groupScope', state.historyGroupScope);
 
   try {
-    const res = await apiFetch(`/api/messages/logs?${params.toString()}`, {
+    const endpoint = isGrouped ? '/api/messages/logs/grouped' : '/api/messages/logs';
+    const res = await apiFetch(`${endpoint}?${params.toString()}`, {
       signal: historyTracker.signal(),
     });
     if (!historyTracker.isLatest(token)) return;
-    state.historyRows = res.data || [];
-    state.historyPagination = res.pagination || {
-      total: state.historyRows.length,
-      page,
-      limit,
-      totalPages: 1,
-    };
-    renderHistoryTable();
+    if (isGrouped) {
+      state.historyGroupedFallbackActive = false;
+      state.historyGroupedFallbackNoticeShown = false;
+      state.historyGroupedRows = res.data || [];
+      state.historyGroupedPagination = res.pagination || {
+        total: state.historyGroupedRows.length,
+        page,
+        limit,
+        totalPages: 1,
+      };
+      renderGroupedHistoryList();
+      if (!state.historyActiveGroup) {
+        renderHistoryThreadHeader();
+        renderHistoryThread();
+      }
+    } else {
+      state.historyRows = res.data || [];
+      state.historyPagination = res.pagination || {
+        total: state.historyRows.length,
+        page,
+        limit,
+        totalPages: 1,
+      };
+      renderHistoryTable();
+    }
   } catch (err) {
     if (err?.isAborted || err?.name === 'AbortError' || !historyTracker.isLatest(token)) return;
+    if (isGrouped && err?.status === 404) {
+      try {
+        const legacyParams = new URLSearchParams(params);
+        legacyParams.delete('groupScope');
+        const legacyRes = await apiFetch(`/api/messages/logs?${legacyParams.toString()}`, {
+          signal: historyTracker.signal(),
+        });
+        if (!historyTracker.isLatest(token)) return;
+        const rawRows = legacyRes.data || [];
+        state.historyRows = rawRows;
+        state.historyGroupedFallbackActive = true;
+        state.historyGroupedRows = buildClientSideGroupedFallback(rawRows, state.historyGroupScope);
+        state.historyGroupedPagination = legacyRes.pagination || {
+          total: state.historyGroupedRows.length,
+          page,
+          limit,
+          totalPages: 1,
+        };
+        if (!state.historyGroupedFallbackNoticeShown) {
+          state.historyGroupedFallbackNoticeShown = true;
+          showToast(
+            'Server backend perlu di-restart untuk endpoint /api/messages/logs/grouped. Mode pengelompokan sementara aktif.',
+            'warn'
+          );
+        }
+        renderGroupedHistoryList();
+        if (!state.historyActiveGroup) {
+          renderHistoryThreadHeader();
+          renderHistoryThread();
+        }
+        return;
+      } catch (fbErr) {
+        if (fbErr?.isAborted || fbErr?.name === 'AbortError' || !historyTracker.isLatest(token)) return;
+      }
+    }
     if (container) {
       container.innerHTML = `<p class="text-xs text-[var(--danger-text)] p-3">Gagal memuat riwayat: ${escapeHtml(err.message)}</p>`;
     }
@@ -652,6 +1369,8 @@ export function switchRiwayatSubtab(subtab) {
     state.inboxMobileThreadOpen = false;
     syncInboxMobilePane();
     loadInboxConversations(1);
+  } else {
+    syncHistoryLayoutMode();
   }
 }
 
@@ -664,6 +1383,15 @@ function setInboxReplyEnabled(enabled) {
   if (attachBtn) attachBtn.disabled = !enabled;
   const voiceBtn = byId('btnInboxVoiceRecord');
   if (voiceBtn) voiceBtn.disabled = !enabled;
+  const activeSid = state.inboxActiveConv?.session_id || '';
+  const activeSession = (state.sessions || []).find((s) => s.session_id === activeSid);
+  const isCloud = activeSession?.driver_type === 'cloud_api';
+  const locBtn = byId('btnInboxSendLocation');
+  if (locBtn) locBtn.disabled = !enabled;
+  const contactBtn = byId('btnInboxSendContact');
+  if (contactBtn) contactBtn.disabled = !enabled;
+  const pollBtn = byId('btnInboxSendPoll');
+  if (pollBtn) pollBtn.disabled = !enabled || isCloud;
   const docChk = byId('inboxSendAsDocument');
   if (docChk) docChk.disabled = !enabled;
   const stChk = byId('inboxSendAsSticker');
@@ -919,7 +1647,8 @@ export async function loadInboxConversations(page = 1, { append = false } = {}) 
 
 async function hydrateLocalMediaElements(containerEl) {
   const mediaEls = containerEl.querySelectorAll('[data-media-log-id]');
-  const trackThreadBottom = containerEl.id === 'inboxThreadContainer';
+  const trackThreadBottom =
+    containerEl.id === 'inboxThreadContainer' || containerEl.id === 'historyThreadContainer';
   const wasNearBottom = trackThreadBottom
     ? containerEl.scrollHeight - containerEl.scrollTop - containerEl.clientHeight < 90
     : false;
@@ -1214,8 +1943,9 @@ function formatStructuredInboxContent(m) {
   return `<p class="whitespace-pre-wrap break-words leading-relaxed">${escapeHtml(raw)}</p>`;
 }
 
-function renderSingleInboxBubbleHtml(m) {
+function renderMessageBubbleHtml(m, { threadRows = [], mode = 'inbox', showSessionBadge = false } = {}) {
   const isOut = m.direction === 'outbound';
+  const isHistory = mode === 'history';
   const wrapCls = isOut ? 'items-end' : 'items-start';
   const bubbleCls = isOut
     ? 'bg-[var(--bubble-out-bg)] text-[var(--bubble-out-text)] rounded-2xl rounded-tr-sm shadow-sm'
@@ -1224,7 +1954,7 @@ function renderSingleInboxBubbleHtml(m) {
     ? `<p class="text-[11px] font-mono opacity-85 font-semibold">Pengirim: ${escapeHtml(String(m.sender_jid).split('@')[0])}</p>`
     : '';
   const quotedSnippet = m.quoted_message_id
-    ? m.quoted_preview || state.inboxThread.find((x) => x.wa_message_id === m.quoted_message_id)?.content || ''
+    ? m.quoted_preview || threadRows.find((x) => x.wa_message_id === m.quoted_message_id)?.content || ''
     : '';
   const quotedHeader = m.quoted_message_id
     ? `<p class="text-[11px] font-mono opacity-85 border-l-2 border-current/50 pl-2 truncate">Membalas: ${escapeHtml(
@@ -1232,29 +1962,57 @@ function renderSingleInboxBubbleHtml(m) {
       )}</p>`
     : '';
   const mediaBlock = m.is_revoked ? '' : renderMediaListMarkup(m, getRowMediaList(m));
-  const bubbleEnterCls = m.id != null && m.id === pendingBubbleAnimateId ? ' app-bubble-enter' : '';
+  const bubbleEnterCls = !isHistory && m.id != null && m.id === pendingBubbleAnimateId ? ' app-bubble-enter' : '';
   const bodyText = formatStructuredInboxContent(m);
   const reactionsBlock = parseMessageReactionsMarkup(m.reactions_json);
+  const sessionTag =
+    showSessionBadge && m.session_id
+      ? `<span class="px-1.5 py-0.5 rounded bg-black/10 text-[11px] font-mono">${escapeHtml(m.session_id)}</span>`
+      : '';
+  const triggerTag =
+    isHistory && m.triggered_by
+      ? `<span class="px-1.5 py-0.5 rounded bg-black/10 text-[11px] font-mono">${escapeHtml(m.triggered_by)}</span>`
+      : '';
+  const errorLine =
+    isHistory && m.error_message
+      ? `<p class="mt-1 rounded-lg bg-black/15 px-2 py-1 text-[11px] font-medium break-words">Error: ${escapeHtml(m.error_message)}</p>`
+      : '';
+
   const retryInline =
     isOut && m.status === 'failed' && m.id
-      ? `<button type="button" data-retry-log="${m.id}" class="underline font-bold ml-1.5 min-h-[36px] inline-flex items-center">Kirim Ulang</button>`
+      ? `<button type="button" data-retry-log="${m.id}" class="underline font-bold ml-1.5 inline-flex items-center">Kirim Ulang</button>`
       : '';
-  const canInteractWa = Boolean(m.wa_message_id) && !m.is_revoked;
-  const canEdit = canInteractWa && isOut && (!m.message_type || m.message_type === 'text');
-  const starBtn = m.id
-    ? `<button type="button" data-star-msg="${escapeHtml(m.id)}" data-star-wa="${escapeHtml(m.wa_message_id || '')}" data-star-next="${m.is_starred ? '0' : '1'}" title="${m.is_starred ? 'Hapus bintang pesan' : 'Tandai bintang pesan'}" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline ${m.is_starred ? 'text-amber-500 font-bold' : ''}"><i data-lucide="star" class="w-3 h-3" aria-hidden="true"></i><span>${m.is_starred ? 'Berbintang' : 'Bintang'}</span></button>`
-    : '';
-  const waControls = canInteractWa
-    ? `<button type="button" data-quote-msg="${escapeHtml(m.wa_message_id)}" data-quote-text="${escapeHtml((m.content || `[${m.message_type}]`).slice(0, 80))}" title="Balas pesan ini" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="reply" class="w-3 h-3" aria-hidden="true"></i><span>Balas</span></button>
-       <button type="button" data-react-msg="${escapeHtml(m.wa_message_id)}" title="Kirim reaksi emoji" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="smile-plus" class="w-3 h-3" aria-hidden="true"></i><span>Reaksi</span></button>
-       ${canEdit ? `<button type="button" data-edit-msg="${escapeHtml(m.wa_message_id)}" data-edit-text="${escapeHtml(m.content || '')}" title="Edit teks pesan terkirim" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="pencil" class="w-3 h-3" aria-hidden="true"></i><span>Ubah</span></button>` : ''}
-       <button type="button" data-forward-msg="${escapeHtml(m.wa_message_id)}" title="Teruskan pesan ke kontak lain" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="forward" class="w-3 h-3" aria-hidden="true"></i><span>Teruskan</span></button>
-       ${isOut ? `<button type="button" data-revoke-msg="${escapeHtml(m.wa_message_id)}" title="Tarik atau hapus pesan" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="undo-2" class="w-3 h-3" aria-hidden="true"></i><span>Tarik</span></button>` : ''}`
-    : '';
-  const actionControls =
-    starBtn || waControls
-      ? `<span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 ml-2">${starBtn}${waControls}</span>`
+
+  let actionControls = '';
+  if (isHistory) {
+    const cancelBtn =
+      isOut && m.status === 'queued' && m.id
+        ? `<button type="button" data-cancel-log="${m.id}" class="inline-flex items-center gap-1 underline font-semibold opacity-90 hover:opacity-100">Batalkan</button>`
+        : '';
+    const detailBtn = m.id
+      ? `<button type="button" data-detail-log="${m.id}" class="inline-flex items-center gap-1 underline opacity-90 hover:opacity-100">Detail</button>`
       : '';
+    if (cancelBtn || detailBtn) {
+      actionControls = `<span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 ml-2">${cancelBtn}${detailBtn}</span>`;
+    }
+  } else {
+    const canInteractWa = Boolean(m.wa_message_id) && !m.is_revoked;
+    const canEdit = canInteractWa && isOut && (!m.message_type || m.message_type === 'text');
+    const starBtn = m.id
+      ? `<button type="button" data-star-msg="${escapeHtml(m.id)}" data-star-wa="${escapeHtml(m.wa_message_id || '')}" data-star-next="${m.is_starred ? '0' : '1'}" title="${m.is_starred ? 'Hapus bintang pesan' : 'Tandai bintang pesan'}" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline ${m.is_starred ? 'text-amber-500 font-bold' : ''}"><i data-lucide="star" class="w-3 h-3" aria-hidden="true"></i><span>${m.is_starred ? 'Berbintang' : 'Bintang'}</span></button>`
+      : '';
+    const waControls = canInteractWa
+      ? `<button type="button" data-quote-msg="${escapeHtml(m.wa_message_id)}" data-quote-text="${escapeHtml((m.content || `[${m.message_type}]`).slice(0, 80))}" title="Balas pesan ini" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="reply" class="w-3 h-3" aria-hidden="true"></i><span>Balas</span></button>
+         <button type="button" data-react-msg="${escapeHtml(m.wa_message_id)}" title="Kirim reaksi emoji" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="smile-plus" class="w-3 h-3" aria-hidden="true"></i><span>Reaksi</span></button>
+         ${canEdit ? `<button type="button" data-edit-msg="${escapeHtml(m.wa_message_id)}" data-edit-text="${escapeHtml(m.content || '')}" title="Edit teks pesan terkirim" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="pencil" class="w-3 h-3" aria-hidden="true"></i><span>Ubah</span></button>` : ''}
+         <button type="button" data-forward-msg="${escapeHtml(m.wa_message_id)}" title="Teruskan pesan ke kontak lain" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="forward" class="w-3 h-3" aria-hidden="true"></i><span>Teruskan</span></button>
+         ${isOut ? `<button type="button" data-revoke-msg="${escapeHtml(m.wa_message_id)}" title="Tarik atau hapus pesan" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="undo-2" class="w-3 h-3" aria-hidden="true"></i><span>Tarik</span></button>` : ''}`
+      : '';
+    if (starBtn || waControls) {
+      actionControls = `<span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 ml-2">${starBtn}${waControls}</span>`;
+    }
+  }
+
   return `
     <div data-msg-row-id="${escapeHtml(m.id ?? '')}" class="flex flex-col ${wrapCls}${bubbleEnterCls}">
       <div class="max-w-[85%] px-3.5 py-2.5 text-xs space-y-1 ${bubbleCls}">
@@ -1262,14 +2020,19 @@ function renderSingleInboxBubbleHtml(m) {
         ${quotedHeader}
         ${mediaBlock}
         ${bodyText}
+        ${errorLine}
         ${reactionsBlock}
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-90 font-mono tabular-nums pt-0.5">
-          <span>${escapeHtml(formatTime(m.created_at))} | ${escapeHtml(formatStatusLabel(m.status))}${m.edited_at ? ' (diedit)' : ''}</span>
+          <span class="inline-flex flex-wrap items-center gap-1.5">${sessionTag}${triggerTag}<span>${escapeHtml(formatTime(m.created_at))} | ${escapeHtml(formatStatusLabel(m.status))}${m.edited_at ? ' (diedit)' : ''}</span></span>
           <span>${retryInline}${actionControls}</span>
         </div>
       </div>
     </div>
   `;
+}
+
+function renderSingleInboxBubbleHtml(m) {
+  return renderMessageBubbleHtml(m, { threadRows: state.inboxThread, mode: 'inbox', showSessionBadge: false });
 }
 
 function syncInboxScrollBottomBtn() {
@@ -1643,11 +2406,12 @@ async function fireInboxSwal(options = {}) {
 export function bindHistoryEvents() {
   initPaginationBar(byId('historyPaginationBar'), {
     idPrefix: 'hist',
-    defaultLimit: state.historyPagination.limit,
+    defaultLimit: state.historyGroupedPagination.limit || state.historyPagination.limit,
     ariaLabel: 'Navigasi halaman riwayat pesan',
     onPageChange: (page) => loadHistoryTable(page),
     onLimitChange: (limit) => {
       state.historyPagination.limit = limit;
+      state.historyGroupedPagination.limit = limit;
       loadHistoryTable(1);
     },
   });
@@ -1748,32 +2512,105 @@ export function bindHistoryEvents() {
     }
   });
 
-  byId('historyFilterForm')?.addEventListener('submit', (e) => {
-    e.preventDefault();
+  const reloadCurrentHistoryState = async ({ reloadThread = true } = {}) => {
+    const activePage =
+      state.historyViewMode === 'flat'
+        ? state.historyPagination.page
+        : state.historyGroupedPagination.page;
+    const tasks = [loadHistoryTable(activePage)];
+    if (reloadThread && state.historyViewMode === 'grouped' && state.historyActiveGroup) {
+      tasks.push(
+        openHistoryPeerThread(state.historyActiveGroup.peer_key, state.historyActiveGroup.session_id, {
+          keepApplyFilters: true,
+          scrollMode: 'keep',
+        })
+      );
+    }
+    await Promise.all(tasks);
+  };
+
+  byId('btnHistoryModeGrouped')?.addEventListener('click', () => {
+    if (state.historyViewMode === 'grouped') return;
+    state.historyViewMode = 'grouped';
+    syncHistoryLayoutMode();
     loadHistoryTable(1);
   });
 
-  const debouncedHistorySearch = debounce(() => loadHistoryTable(1), 300);
-  byId('histQueryInput')?.addEventListener('input', debouncedHistorySearch);
-  ['histSessionSelect', 'histStatusSelect', 'histDirectionSelect', 'histDateFrom', 'histDateTo'].forEach((id) => {
-    byId(id)?.addEventListener('change', () => loadHistoryTable(1));
+  byId('btnHistoryModeFlat')?.addEventListener('click', () => {
+    if (state.historyViewMode === 'flat') return;
+    state.historyViewMode = 'flat';
+    state.historyMobileThreadOpen = false;
+    syncHistoryLayoutMode();
+    loadHistoryTable(1);
   });
 
-  byId('btnResetHistoryFilter')?.addEventListener('click', () => {
+  byId('histGroupScopeSelect')?.addEventListener('change', (e) => {
+    state.historyGroupScope = e.target.value === 'peer' ? 'peer' : 'session_peer';
+    state.historyActiveGroup = null;
+    state.historyThread = [];
+    state.historyMobileThreadOpen = false;
+    loadHistoryTable(1);
+  });
+
+  byId('btnHistoryThreadBack')?.addEventListener('click', () => {
+    state.historyMobileThreadOpen = false;
+    syncHistoryLayoutMode();
+  });
+
+  byId('historyFilterForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await loadHistoryTable(1);
+    if (state.historyViewMode === 'grouped' && state.historyActiveGroup) {
+      await openHistoryPeerThread(state.historyActiveGroup.peer_key, state.historyActiveGroup.session_id, {
+        keepApplyFilters: true,
+        scrollMode: 'bottom',
+      });
+    }
+  });
+
+  const debouncedHistorySearch = debounce(async () => {
+    await loadHistoryTable(1);
+    if (state.historyViewMode === 'grouped' && state.historyActiveGroup) {
+      await openHistoryPeerThread(state.historyActiveGroup.peer_key, state.historyActiveGroup.session_id, {
+        keepApplyFilters: true,
+        scrollMode: 'bottom',
+      });
+    }
+  }, 300);
+  byId('histQueryInput')?.addEventListener('input', debouncedHistorySearch);
+  ['histSessionSelect', 'histStatusSelect', 'histDirectionSelect', 'histDateFrom', 'histDateTo'].forEach((id) => {
+    byId(id)?.addEventListener('change', async () => {
+      await loadHistoryTable(1);
+      if (state.historyViewMode === 'grouped' && state.historyActiveGroup) {
+        await openHistoryPeerThread(state.historyActiveGroup.peer_key, state.historyActiveGroup.session_id, {
+          keepApplyFilters: true,
+          scrollMode: 'bottom',
+        });
+      }
+    });
+  });
+
+  byId('btnResetHistoryFilter')?.addEventListener('click', async () => {
     byId('histQueryInput').value = '';
     byId('histSessionSelect').value = '';
     byId('histStatusSelect').value = '';
     byId('histDirectionSelect').value = '';
     byId('histDateFrom').value = '';
     byId('histDateTo').value = '';
-    loadHistoryTable(1);
+    await loadHistoryTable(1);
+    if (state.historyViewMode === 'grouped' && state.historyActiveGroup) {
+      await openHistoryPeerThread(state.historyActiveGroup.peer_key, state.historyActiveGroup.session_id, {
+        keepApplyFilters: false,
+        scrollMode: 'bottom',
+      });
+    }
   });
 
   const executeRetry = async (logId) => {
     try {
       await apiFetch(`/api/messages/retry/${logId}`, { method: 'POST' });
       showToast('Pesan dimasukkan kembali ke antrean', 'success');
-      await loadHistoryTable(state.historyPagination.page);
+      await reloadCurrentHistoryState({ reloadThread: true });
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -1784,8 +2621,7 @@ export function bindHistoryEvents() {
       try {
         await apiFetch(`/api/messages/logs/${encodeURIComponent(logId)}/cancel`, { method: 'POST' });
         showToast(`Pesan #${logId} dibatalkan`, 'success');
-        await loadHistoryTable(state.historyPagination.page);
-        await loadQueueControls();
+        await Promise.all([reloadCurrentHistoryState({ reloadThread: true }), loadQueueControls()]);
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -1844,6 +2680,14 @@ export function bindHistoryEvents() {
   });
 
   byId('historyTableContainer')?.addEventListener('click', async (e) => {
+    const groupRow = e.target.closest('[data-history-group-peer]');
+    if (groupRow) {
+      await openHistoryPeerThread(
+        groupRow.dataset.historyGroupPeer,
+        groupRow.dataset.historyGroupSession || ''
+      );
+      return;
+    }
     const detailBtn = e.target.closest('button[data-detail-log]');
     if (detailBtn) {
       openMessageDetailModal(detailBtn.dataset.detailLog);
@@ -1858,6 +2702,89 @@ export function bindHistoryEvents() {
     if (retryBtn) {
       await executeRetry(retryBtn.dataset.retryLog);
     }
+  });
+
+  byId('historyThreadHeader')?.addEventListener('click', async (e) => {
+    const toggleFilterBtn = e.target.closest('#btnHistoryThreadToggleFilter');
+    if (toggleFilterBtn && state.historyActiveGroup) {
+      state.historyThreadMeta.applyFilters = !state.historyThreadMeta.applyFilters;
+      await openHistoryPeerThread(
+        state.historyActiveGroup.peer_key,
+        state.historyActiveGroup.session_id,
+        { keepApplyFilters: true, scrollMode: 'bottom' }
+      );
+      return;
+    }
+    const openInboxBtn = e.target.closest('#btnHistoryOpenInbox');
+    if (openInboxBtn && state.historyActiveGroup) {
+      const targetSid =
+        state.historyThreadMeta?.peerInfo?.session_id || state.historyActiveGroup.session_id || '';
+      const targetPeer = state.historyActiveGroup.peer_key;
+      const inboxSel = byId('inboxSessionSelect');
+      if (inboxSel && targetSid && Array.from(inboxSel.options).some((opt) => opt.value === targetSid)) {
+        inboxSel.value = targetSid;
+        updateInboxSessionSelectUnread();
+      }
+      switchRiwayatSubtab('inbox');
+      if (targetPeer && (byId('inboxSessionSelect')?.value || targetSid)) {
+        await openInboxThread(targetPeer);
+      }
+    }
+  });
+
+  byId('historyThreadContainer')?.addEventListener('click', async (e) => {
+    const olderBtn = e.target.closest('#btnHistoryLoadOlder');
+    if (olderBtn) {
+      await loadOlderHistoryThread();
+      return;
+    }
+    const showAllBtn = e.target.closest('#btnHistoryShowUnfiltered');
+    if (showAllBtn && state.historyActiveGroup) {
+      state.historyThreadMeta.applyFilters = false;
+      await openHistoryPeerThread(
+        state.historyActiveGroup.peer_key,
+        state.historyActiveGroup.session_id,
+        { keepApplyFilters: true, scrollMode: 'bottom' }
+      );
+      return;
+    }
+    const detailBtn = e.target.closest('button[data-detail-log]');
+    if (detailBtn) {
+      openMessageDetailModal(detailBtn.dataset.detailLog);
+      return;
+    }
+    const cancelBtn = e.target.closest('button[data-cancel-log]');
+    if (cancelBtn) {
+      await executeCancelLog(cancelBtn.dataset.cancelLog);
+      return;
+    }
+    const retryBtn = e.target.closest('button[data-retry-log]');
+    if (retryBtn) {
+      await executeRetry(retryBtn.dataset.retryLog);
+      return;
+    }
+    const previewPdfBtn = e.target.closest('button[data-preview-pdf]');
+    if (previewPdfBtn) {
+      openPdfPreviewTab(previewPdfBtn.dataset.previewPdf, previewPdfBtn.dataset.mediaIndex || '0');
+      return;
+    }
+    const dlBtn = e.target.closest('button[data-download-media]');
+    if (dlBtn) {
+      const idx = dlBtn.dataset.mediaIndex || '0';
+      downloadAuthorizedFile(
+        `/api/messages/media/${encodeURIComponent(dlBtn.dataset.downloadMedia)}?index=${encodeURIComponent(idx)}`,
+        dlBtn.dataset.mediaFilename || 'lampiran'
+      );
+    }
+  });
+
+  byId('historyThreadContainer')?.addEventListener('scroll', syncHistoryScrollBottomBtn);
+
+  byId('btnHistoryScrollBottom')?.addEventListener('click', () => {
+    const container = byId('historyThreadContainer');
+    if (!container) return;
+    container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+    byId('btnHistoryScrollBottom')?.classList.add('hidden');
   });
 
   byId('btnModalCancelMessage')?.addEventListener('click', async (e) => {
@@ -2877,6 +3804,155 @@ export function bindHistoryEvents() {
       showToast(err.message, 'error');
     } finally {
       sendBtn.disabled = false;
+    }
+  });
+
+  const inboxLocCtrl = bindLocationPickerGroup({
+    latEl: byId('inboxLocLat'),
+    lngEl: byId('inboxLocLng'),
+    nameEl: byId('inboxLocName'),
+    addrEl: byId('inboxLocAddress'),
+    pasteInputEl: byId('inboxLocPasteInput'),
+    pasteBtnEl: byId('btnInboxParseLocPaste'),
+    gpsBtnEl: byId('btnInboxUseGps'),
+    mapBtnEl: byId('btnInboxOpenMap'),
+    gpsStatusEl: byId('inboxGpsStatus'),
+    presetTrayEl: byId('inboxLocPresetsTray'),
+    savePresetBtnEl: byId('btnInboxSaveLocPreset'),
+    openMapsLinkEl: byId('linkInboxOpenMaps'),
+    onOpenMap: (mapOpts) => openInteractiveMapPicker(mapOpts),
+  });
+  const inboxPollCtrl = bindPollBuilder({
+    textareaEl: byId('inboxPollOptions'),
+    builderEl: byId('inboxPollBuilder'),
+  });
+
+  const switchInboxRichTab = (kind = 'location') => {
+    const cleanKind = ['location', 'contact', 'poll'].includes(kind) ? kind : 'location';
+    if (byId('inboxRichKindInput')) byId('inboxRichKindInput').value = cleanKind;
+    const tabs = document.querySelectorAll('[data-inbox-rich-tab]');
+    setTabActive(tabs, (b) => b.dataset.inboxRichTab === cleanKind);
+    byId('inboxRichLocationBox')?.classList.toggle('hidden', cleanKind !== 'location');
+    byId('inboxRichContactBox')?.classList.toggle('hidden', cleanKind !== 'contact');
+    byId('inboxRichPollBox')?.classList.toggle('hidden', cleanKind !== 'poll');
+  };
+
+  const openInboxRichModal = (kind = 'location') => {
+    const conv = state.inboxActiveConv;
+    if (!conv) return showToast('Pilih utas percakapan terlebih dahulu.', 'warn');
+    const sess = (state.sessions || []).find((s) => s.session_id === conv.session_id);
+    const isCloud = sess?.driver_type === 'cloud_api';
+    const pollTab = byId('tabInboxRichPoll');
+    if (pollTab) {
+      pollTab.disabled = isCloud;
+      pollTab.classList.toggle('opacity-50', isCloud);
+    }
+    const sub = byId('inboxRichModalSubtitle');
+    if (sub) sub.textContent = `Tujuan: ${conv.contactName || conv.peer} (${conv.session_id})`;
+    switchInboxRichTab(isCloud && kind === 'poll' ? 'location' : kind);
+    inboxLocCtrl.syncExternalLinks();
+    openModal('inboxRichModal');
+  };
+
+  byId('btnInboxSendLocation')?.addEventListener('click', () => openInboxRichModal('location'));
+  byId('btnInboxSendContact')?.addEventListener('click', () => openInboxRichModal('contact'));
+  byId('btnInboxSendPoll')?.addEventListener('click', () => openInboxRichModal('poll'));
+  document.querySelectorAll('[data-inbox-rich-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!btn.disabled) switchInboxRichTab(btn.dataset.inboxRichTab);
+    });
+  });
+
+  byId('btnPickInboxVcardContact')?.addEventListener('click', () => {
+    const sid = state.inboxActiveConv?.session_id || '';
+    openVcardContactPicker({
+      sessionId: sid,
+      onSelect: (picked) => {
+        if (byId('inboxVcardName')) byId('inboxVcardName').value = picked.name || '';
+        if (byId('inboxVcardPhone')) byId('inboxVcardPhone').value = picked.phone || '';
+        if (byId('inboxVcardOrg') && picked.org) byId('inboxVcardOrg').value = picked.org;
+      },
+    });
+  });
+
+  byId('inboxRichForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const conv = state.inboxActiveConv;
+    if (!conv) return;
+    const kind = byId('inboxRichKindInput')?.value || 'location';
+    const payload = {
+      session_id: conv.session_id,
+      to: conv.peer,
+      message: '',
+      ...(state.inboxQuoteTarget?.waMessageId ? { quotedMessageId: state.inboxQuoteTarget.waMessageId } : {}),
+    };
+
+    if (kind === 'location') {
+      const latRaw = byId('inboxLocLat')?.value.trim() || '';
+      const lngRaw = byId('inboxLocLng')?.value.trim() || '';
+      const lat = Number(latRaw);
+      const lng = Number(lngRaw);
+      if (latRaw === '' || lngRaw === '' || !Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        return showToast('Isi koordinat Latitude (-90..90) dan Longitude (-180..180) atau ambil GPS.', 'warn');
+      }
+      const name = byId('inboxLocName')?.value.trim() || '';
+      const address = byId('inboxLocAddress')?.value.trim() || '';
+      payload.location = { latitude: lat, longitude: lng, ...(name ? { name } : {}), ...(address ? { address } : {}) };
+    } else if (kind === 'contact') {
+      const name = byId('inboxVcardName')?.value.trim() || '';
+      const phone = byId('inboxVcardPhone')?.value.trim() || '';
+      const org = byId('inboxVcardOrg')?.value.trim() || '';
+      const email = byId('inboxVcardEmail')?.value.trim() || '';
+      if (!name || phone.replace(/\D/g, '').length < 5) {
+        return showToast('Isi nama tampilan dan nomor kontak vCard yang valid.', 'warn');
+      }
+      payload.contact = { name, phone, ...(org ? { org } : {}), ...(email ? { email } : {}) };
+    } else if (kind === 'poll') {
+      const title = byId('inboxPollTitle')?.value.trim() || '';
+      const opts = Array.from(
+        new Set(
+          String(byId('inboxPollOptions')?.value || '')
+            .split(/\r?\n/)
+            .map((x) => x.trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 12);
+      if (!title || opts.length < 2) {
+        return showToast('Isi pertanyaan polling dan minimal 2 opsi unik.', 'warn');
+      }
+      payload.poll = {
+        title,
+        options: opts,
+        allowMultipleAnswers: Boolean(byId('inboxPollMultiCheck')?.checked),
+      };
+    }
+
+    const submitBtn = byId('btnInboxRichSubmit');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      await apiFetch('/api/messages/send', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (kind === 'poll') {
+        if (byId('inboxPollTitle')) byId('inboxPollTitle').value = '';
+        if (byId('inboxPollOptions')) byId('inboxPollOptions').value = '';
+        if (byId('inboxPollMultiCheck')) byId('inboxPollMultiCheck').checked = false;
+        inboxPollCtrl.syncFromTextarea();
+      } else if (kind === 'contact') {
+        if (byId('inboxVcardName')) byId('inboxVcardName').value = '';
+        if (byId('inboxVcardPhone')) byId('inboxVcardPhone').value = '';
+        if (byId('inboxVcardOrg')) byId('inboxVcardOrg').value = '';
+        if (byId('inboxVcardEmail')) byId('inboxVcardEmail').value = '';
+      }
+      clearInboxQuoteTarget();
+      closeModal('inboxRichModal');
+      showToast('Konten dimasukkan ke antrean pengiriman', 'success');
+      await refreshActiveInboxTail(conv.session_id, conv.peer);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   });
 }

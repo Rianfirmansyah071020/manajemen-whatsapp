@@ -11,55 +11,528 @@ import {
 } from './ui.js';
 import { apiFetch, copyToClipboard, downloadAuthorizedFile } from './api.js';
 import { loadSessions } from './sessions.js';
+import { openInteractiveMapPicker } from './map-picker.js';
+import { openVcardContactPicker } from './rich-composer.js';
 
 const { debounce, escapeHtml, formatTime } = window.GwUtils;
 
 const webhookLogsTracker = createRequestTracker();
 
+const MAX_INTEG_TEST_FILES = 10;
+const MAX_INTEG_TOTAL_BYTES = 45 * 1024 * 1024;
+
+function formatIntegFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function getSelectedIntegSession() {
+  const sid = byId('integrationSessionSelect')?.value || state.sessions[0]?.session_id || '';
+  return state.sessions.find((s) => s.session_id === sid) || null;
+}
+
+function formatDefaultLocalDateTime(offsetHours = 24) {
+  const dt = new Date(Date.now() + offsetHours * 3600 * 1000);
+  const pad = (v) => String(v).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T09:00`;
+}
+
+function toIsoDateTimeOrRaw(raw) {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  const dt = new Date(clean);
+  return Number.isNaN(dt.getTime()) ? clean : dt.toISOString();
+}
+
+function escapeSingleQuotedShell(str) {
+  return String(str ?? '').replace(/'/g, "'\"'\"'");
+}
+
+function escapePhpSingleQuote(str) {
+  return String(str ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+function escapeJsSingleQuote(str) {
+  return String(str ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n');
+}
+
+function toPythonRepr(value, indent = 0) {
+  const pad = ' '.repeat(indent);
+  const nextPad = ' '.repeat(indent + 2);
+  if (value === null || value === undefined) return 'None';
+  if (typeof value === 'boolean') return value ? 'True' : 'False';
+  if (typeof value === 'number') return String(value);
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    const items = value.map((v) => `${nextPad}${toPythonRepr(v, indent + 2)}`).join(',\n');
+    return `[\n${items},\n${pad}]`;
+  }
+  const entries = Object.entries(value);
+  if (entries.length === 0) return '{}';
+  const rows = entries.map(([k, v]) => `${nextPad}${JSON.stringify(k)}: ${toPythonRepr(v, indent + 2)}`).join(',\n');
+  return `{\n${rows},\n${pad}}`;
+}
+
+function toPhpArrayRepr(value, indent = 0) {
+  const pad = ' '.repeat(indent);
+  const nextPad = ' '.repeat(indent + 2);
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return String(value);
+  if (typeof value === 'string') return `'${escapePhpSingleQuote(value)}'`;
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    const items = value.map((v) => `${nextPad}${toPhpArrayRepr(v, indent + 2)}`).join(",\n");
+    return `[\n${items},\n${pad}]`;
+  }
+  const entries = Object.entries(value);
+  if (entries.length === 0) return '[]';
+  const rows = entries.map(([k, v]) => `${nextPad}'${escapePhpSingleQuote(k)}' => ${toPhpArrayRepr(v, indent + 2)}`).join(",\n");
+  return `[\n${rows},\n${pad}]`;
+}
+
+function readFileAsBase64Pure(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = String(reader.result || '');
+      const commaIdx = raw.indexOf(',');
+      resolve({
+        mediaBase64: commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw,
+        mimetype: file.type || 'application/octet-stream',
+        filename: file.name || 'attachment.bin',
+      });
+    };
+    reader.onerror = () => reject(new Error(`Gagal membaca berkas "${file.name}"`));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function syncIntegTesterPanels() {
+  const activeType = state.activeIntegContentType || 'text';
+  const trayButtons = document.querySelectorAll('#integContentTypeTray button[data-integ-type]');
+  trayButtons.forEach((btn) => {
+    const isActive = btn.dataset.integType === activeType;
+    btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    btn.classList.toggle('app-btn-primary', isActive);
+    btn.classList.toggle('app-btn-secondary', !isActive);
+  });
+
+  document.querySelectorAll('#integApiTesterForm [data-integ-panel]').forEach((panel) => {
+    panel.classList.toggle('hidden', panel.dataset.integPanel !== activeType);
+  });
+
+  const startEl = byId('integEventStart');
+  if (activeType === 'event' && startEl && !startEl.value) {
+    startEl.value = formatDefaultLocalDateTime(24);
+  }
+}
+
+export function renderIntegFilesSelection() {
+  const bar = byId('integTestFilesBar');
+  const list = byId('integTestFilesList');
+  if (!bar || !list) return;
+  const files = Array.isArray(state.integTesterFiles) ? state.integTesterFiles : [];
+  if (files.length === 0) {
+    bar.classList.add('hidden');
+    list.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  list.innerHTML = files
+    .map(
+      (item, idx) => `
+      <span class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px]">
+        <span class="truncate max-w-[180px]" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+        <span class="app-text-muted">(${escapeHtml(formatIntegFileSize(item.size))})</span>
+        <button type="button" data-remove-integ-file="${idx}" class="text-[var(--danger-text)] hover:opacity-80 font-bold px-1" aria-label="Hapus ${escapeHtml(item.name)}">&times;</button>
+      </span>
+    `
+    )
+    .join('');
+}
+
+function collectBoolFlags(mapping) {
+  const flags = {};
+  for (const [id, apiKey] of mapping) {
+    if (byId(id)?.checked) {
+      flags[apiKey] = true;
+    }
+  }
+  return flags;
+}
+
+function buildIntegPayloadState() {
+  const activeType = state.activeIntegContentType || 'text';
+  const to = byId('integTestTo')?.value.trim() || '6281234567890';
+  const forceQueue = Boolean(byId('integTestForceQueue')?.checked);
+
+  if (activeType === 'file') {
+    const fileMode = byId('integFileModeSelect')?.value || state.activeIntegFileMode || 'multipart';
+    state.activeIntegFileMode = fileMode;
+    const caption = byId('integTestFileCaption')?.value.trim() || '';
+    const boolFlags = collectBoolFlags([
+      ['integFlagDoc', 'sendMediaAsDocument'],
+      ['integFlagHd', 'sendMediaAsHd'],
+      ['integFlagViewOnce', 'isViewOnce'],
+      ['integFlagVoice', 'sendAudioAsVoice'],
+      ['integFlagSticker', 'sendMediaAsSticker'],
+      ['integFlagGif', 'sendVideoAsGif'],
+    ]);
+    const pickedFiles = Array.isArray(state.integTesterFiles) ? state.integTesterFiles : [];
+    const snippetFiles =
+      pickedFiles.length > 0
+        ? pickedFiles
+        : [{ name: 'dokumen-pasien.pdf', type: 'application/pdf', size: 0, isPlaceholder: true }];
+
+    if (fileMode === 'multipart') {
+      const multipartFields = {
+        to,
+        ...(forceQueue ? { forceQueue: 'true' } : {}),
+        ...(caption ? { caption } : {}),
+      };
+      for (const [k, v] of Object.entries(boolFlags)) {
+        if (v) multipartFields[k] = 'true';
+      }
+      return {
+        activeType,
+        isMultipart: true,
+        contentType: 'multipart/form-data',
+        multipartFields,
+        pickedFiles,
+        snippetFiles,
+        bodyObj: null,
+      };
+    }
+
+    const mediaPayload =
+      snippetFiles.length === 1
+        ? {
+            mediaBase64: '<BASE64_ENCODED_FILE>',
+            mimetype: snippetFiles[0].type || 'application/pdf',
+            filename: snippetFiles[0].name || 'dokumen-pasien.pdf',
+          }
+        : {
+            mediaItems: snippetFiles.map((f, idx) => ({
+              mediaBase64: `<BASE64_FILE_${idx + 1}>`,
+              mimetype: f.type || 'application/octet-stream',
+              filename: f.name,
+            })),
+          };
+
+    return {
+      activeType,
+      isMultipart: false,
+      contentType: 'application/json',
+      pickedFiles,
+      snippetFiles,
+      boolFlags,
+      caption,
+      to,
+      forceQueue,
+      bodyObj: {
+        to,
+        ...mediaPayload,
+        ...(caption ? { caption } : {}),
+        ...boolFlags,
+        ...(forceQueue ? { forceQueue: true } : {}),
+      },
+    };
+  }
+
+  if (activeType === 'url') {
+    const rawLines = (byId('integTestUrls')?.value || '')
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const urls = rawLines.length > 0 ? rawLines : ['https://example.com/lampiran-hasil.pdf'];
+    const caption = byId('integTestUrlCaption')?.value.trim() || '';
+    const boolFlags = collectBoolFlags([
+      ['integUrlFlagDoc', 'sendMediaAsDocument'],
+      ['integUrlFlagHd', 'sendMediaAsHd'],
+      ['integUrlFlagViewOnce', 'isViewOnce'],
+    ]);
+    const mediaPart = urls.length === 1 ? { mediaUrl: urls[0] } : { mediaItems: urls.map((u) => ({ mediaUrl: u })) };
+    return {
+      activeType,
+      isMultipart: false,
+      contentType: 'application/json',
+      bodyObj: {
+        to,
+        ...mediaPart,
+        ...(caption ? { caption } : {}),
+        ...boolFlags,
+        ...(forceQueue ? { forceQueue: true } : {}),
+      },
+    };
+  }
+
+  if (activeType === 'location') {
+    const lat = Number(byId('integLocLat')?.value);
+    const lng = Number(byId('integLocLng')?.value);
+    const name = byId('integLocName')?.value.trim() || '';
+    const address = byId('integLocAddress')?.value.trim() || '';
+    return {
+      activeType,
+      isMultipart: false,
+      contentType: 'application/json',
+      bodyObj: {
+        to,
+        location: {
+          latitude: Number.isFinite(lat) ? lat : -0.6258,
+          longitude: Number.isFinite(lng) ? lng : 100.1204,
+          ...(name ? { name } : {}),
+          ...(address ? { address } : {}),
+        },
+        ...(forceQueue ? { forceQueue: true } : {}),
+      },
+    };
+  }
+
+  if (activeType === 'poll') {
+    const title = byId('integPollTitle')?.value.trim() || 'Konfirmasi kehadiran kontrol besok?';
+    const rawOpts = (byId('integPollOptions')?.value || '')
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const options = rawOpts.length >= 2 ? rawOpts.slice(0, 12) : ['Hadir Pagi', 'Hadir Siang'];
+    const allowMultipleAnswers = Boolean(byId('integPollMulti')?.checked);
+    return {
+      activeType,
+      isMultipart: false,
+      contentType: 'application/json',
+      bodyObj: {
+        to,
+        poll: {
+          title,
+          options,
+          allowMultipleAnswers,
+        },
+        ...(forceQueue ? { forceQueue: true } : {}),
+      },
+    };
+  }
+
+  if (activeType === 'contact') {
+    const name = byId('integContactName')?.value.trim() || 'Loket Informasi RSUD';
+    const phone = byId('integContactPhone')?.value.trim() || '6281234567890';
+    return {
+      activeType,
+      isMultipart: false,
+      contentType: 'application/json',
+      bodyObj: {
+        to,
+        contact: {
+          name,
+          phone,
+        },
+        ...(forceQueue ? { forceQueue: true } : {}),
+      },
+    };
+  }
+
+  if (activeType === 'event') {
+    const name = byId('integEventName')?.value.trim() || 'Jadwal Rapat Koordinasi Unit';
+    const startRaw = byId('integEventStart')?.value || formatDefaultLocalDateTime(24);
+    const endRaw = byId('integEventEnd')?.value || '';
+    const loc = byId('integEventLoc')?.value.trim() || '';
+    const desc = byId('integEventDesc')?.value.trim() || '';
+    const eventObj = {
+      name,
+      startTime: toIsoDateTimeOrRaw(startRaw),
+      ...(endRaw ? { endTime: toIsoDateTimeOrRaw(endRaw) } : {}),
+      ...(loc ? { location: loc } : {}),
+      ...(desc ? { description: desc } : {}),
+      callType: 'none',
+    };
+    return {
+      activeType,
+      isMultipart: false,
+      contentType: 'application/json',
+      bodyObj: {
+        to,
+        event: eventObj,
+        ...(forceQueue ? { forceQueue: true } : {}),
+      },
+    };
+  }
+
+  return {
+    activeType: 'text',
+    isMultipart: false,
+    contentType: 'application/json',
+    bodyObj: {
+      to,
+      message: byId('integTestMessage')?.value ?? 'Notifikasi antrean dari sistem eksternal',
+      ...(forceQueue ? { forceQueue: true } : {}),
+    },
+  };
+}
+
+function buildMultipartSnippet(lang, origin, key, spec) {
+  const fields = spec.multipartFields || {};
+  const files = spec.snippetFiles || [];
+  const fieldName = files.length > 1 ? 'files' : 'file';
+
+  if (lang === 'node') {
+    const appends = Object.entries(fields)
+      .map(([k, v]) => `form.append('${escapeJsSingleQuote(k)}', '${escapeJsSingleQuote(v)}');`)
+      .join('\n');
+    const fileLines = files
+      .map((f) => `form.append('${fieldName}', await openAsBlob('./${escapeJsSingleQuote(f.name)}', { type: '${escapeJsSingleQuote(f.type || 'application/octet-stream')}' }), '${escapeJsSingleQuote(f.name)}');`)
+      .join('\n');
+    return `import { openAsBlob } from 'node:fs';
+
+const form = new FormData();
+${appends}
+${fileLines}
+
+const res = await fetch('${origin}/api/messages/send', {
+  method: 'POST',
+  headers: { 'X-API-Key': '${key}' },
+  body: form
+});
+console.log(await res.json());`;
+  }
+
+  if (lang === 'php') {
+    const rows = Object.entries(fields).map(
+      ([k, v]) => `  '${escapePhpSingleQuote(k)}' => '${escapePhpSingleQuote(v)}'`
+    );
+    files.forEach((f, idx) => {
+      const phpKey = files.length > 1 ? `${fieldName}[${idx}]` : fieldName;
+      rows.push(`  '${escapePhpSingleQuote(phpKey)}' => new CURLFile('${escapePhpSingleQuote(f.name)}', '${escapePhpSingleQuote(f.type || 'application/octet-stream')}', '${escapePhpSingleQuote(f.name)}')`);
+    });
+    return `$ch = curl_init('${origin}/api/messages/send');
+curl_setopt_array($ch, [
+  CURLOPT_POST => true,
+  CURLOPT_RETURNTRANSFER => true,
+  CURLOPT_HTTPHEADER => ['X-API-Key: ${escapePhpSingleQuote(key)}'],
+  CURLOPT_POSTFIELDS => [
+${rows.join(",\n")}
+  ]
+]);
+$response = curl_exec($ch);`;
+  }
+
+  if (lang === 'python') {
+    const dataRows = Object.entries(fields)
+      .map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(String(v))}`)
+      .join(',\n');
+    const fileRows = files
+      .map(
+        (f) =>
+          `  (${JSON.stringify(fieldName)}, (${JSON.stringify(f.name)}, open(${JSON.stringify('./' + f.name)}, "rb"), ${JSON.stringify(f.type || 'application/octet-stream')}))`
+      )
+      .join(',\n');
+    return `import requests
+
+res = requests.post(
+  ${JSON.stringify(`${origin}/api/messages/send`)},
+  headers={"X-API-Key": ${JSON.stringify(key)}},
+  data={
+${dataRows}
+  },
+  files=[
+${fileRows}
+  ],
+  timeout=30
+)
+print(res.json())`;
+  }
+
+  const fieldFlags = Object.entries(fields)
+    .map(([k, v]) => `  -F '${escapeSingleQuotedShell(`${k}=${v}`)}'`)
+    .join(' \\\n');
+  const fileFlags = files
+    .map((f) => {
+      const mimePart = f.type ? `;type=${f.type}` : '';
+      return `  -F '${escapeSingleQuotedShell(`${fieldName}=@./${f.name}${mimePart}`)}'`;
+    })
+    .join(' \\\n');
+  return `curl -X POST "${origin}/api/messages/send" \\\n  -H "X-API-Key: ${key}" \\\n${fieldFlags} \\\n${fileFlags}`;
+}
+
 export function renderApiSnippet(session) {
   const origin = window.location.origin;
-  const key = session.api_key || 'API_KEY_SESI';
+  const key = session?.api_key || 'API_KEY_SESI';
   const box = byId('apiSnippetBox');
   const langLabel = byId('apiSnippetLangLabel');
+  const ctBadge = byId('apiSnippetContentTypeBadge');
   if (!box) return;
 
-  if (state.activeSnippetLang === 'node') {
+  const spec = buildIntegPayloadState();
+  if (ctBadge) {
+    ctBadge.textContent = spec.contentType;
+    ctBadge.className = `app-badge font-mono text-[11px] ${spec.isMultipart ? 'app-badge-sky' : 'app-badge-indigo'}`;
+  }
+
+  const lang = state.activeSnippetLang || 'curl';
+  if (lang === 'node') {
     if (langLabel) langLabel.textContent = 'Node.js (Fetch)';
+    if (spec.isMultipart) {
+      box.textContent = buildMultipartSnippet('node', origin, key, spec);
+      return;
+    }
+    const jsonPretty = JSON.stringify(spec.bodyObj, null, 2).replace(/\n/g, '\n  ');
     box.textContent = `const res = await fetch('${origin}/api/messages/send', {
   method: 'POST',
   headers: {
     'Content-Type': 'application/json',
     'X-API-Key': '${key}'
   },
-  body: JSON.stringify({
-    to: '6281234567890',
-    message: 'Notifikasi antrean dari sistem eksternal'
-  })
+  body: JSON.stringify(${jsonPretty})
 });
 console.log(await res.json());`;
-  } else if (state.activeSnippetLang === 'php') {
+  } else if (lang === 'php') {
     if (langLabel) langLabel.textContent = 'PHP (cURL)';
+    if (spec.isMultipart) {
+      box.textContent = buildMultipartSnippet('php', origin, key, spec);
+      return;
+    }
     box.textContent = `$ch = curl_init('${origin}/api/messages/send');
 curl_setopt_array($ch, [
   CURLOPT_POST => true,
   CURLOPT_RETURNTRANSFER => true,
   CURLOPT_HTTPHEADER => [
     'Content-Type: application/json',
-    'X-API-Key: ${key}'
+    'X-API-Key: ${escapePhpSingleQuote(key)}'
   ],
-  CURLOPT_POSTFIELDS => json_encode([
-    'to' => '6281234567890',
-    'message' => 'Notifikasi antrean dari SIMRS'
-  ])
+  CURLOPT_POSTFIELDS => json_encode(${toPhpArrayRepr(spec.bodyObj, 2)})
 ]);
 $response = curl_exec($ch);`;
+  } else if (lang === 'python') {
+    if (langLabel) langLabel.textContent = 'Python (requests)';
+    if (spec.isMultipart) {
+      box.textContent = buildMultipartSnippet('python', origin, key, spec);
+      return;
+    }
+    box.textContent = `import requests
+
+res = requests.post(
+  ${JSON.stringify(`${origin}/api/messages/send`)},
+  headers={"X-API-Key": ${JSON.stringify(key)}},
+  json=${toPythonRepr(spec.bodyObj, 2)},
+  timeout=30
+)
+print(res.json())`;
   } else {
     if (langLabel) langLabel.textContent = 'cURL';
-    box.textContent = `curl -X POST "${origin}/api/messages/send" \\
-  -H "Content-Type: application/json" \\
-  -H "X-API-Key: ${key}" \\
-  -d '{"to":"6281234567890","message":"Pesan uji dari integrasi cURL"}'`;
+    if (spec.isMultipart) {
+      box.textContent = buildMultipartSnippet('curl', origin, key, spec);
+      return;
+    }
+    const compactJson = escapeSingleQuotedShell(JSON.stringify(spec.bodyObj));
+    box.textContent = `curl -X POST "${origin}/api/messages/send" \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${key}" \\\n  -d '${compactJson}'`;
   }
+}
+
+function refreshActiveIntegSnippet() {
+  const session = getSelectedIntegSession();
+  if (session) renderApiSnippet(session);
 }
 
 export function renderWebhookLogs() {
@@ -211,6 +684,8 @@ export async function renderIntegrationPanel() {
     }
   }
   if (testBtn) testBtn.disabled = !isOwnerOrAdmin;
+  syncIntegTesterPanels();
+  renderIntegFilesSelection();
   renderApiSnippet(session);
   loadMultiWebhookEndpoints(session.session_id);
   loadOpenApiExplorer();
@@ -249,21 +724,128 @@ async function loadMultiWebhookEndpoints(sessionId) {
   }
 }
 
-function buildSampleBodyFromSpec(op) {
-  const schema = op?.requestBody?.content?.['application/json']?.schema;
-  if (!schema || typeof schema !== 'object') return '';
-  if (schema.example !== undefined) return JSON.stringify(schema.example, null, 2);
+const OPENAPI_SEND_PRESETS = {
+  text: {
+    label: 'Teks',
+    build: () => ({ to: '6281234567890', message: 'Notifikasi dari sistem eksternal' }),
+  },
+  url: {
+    label: 'URL Media',
+    build: () => ({
+      to: '6281234567890',
+      mediaUrl: 'https://example.com/hasil-lab.pdf',
+      caption: 'Lampiran dokumen PDF',
+    }),
+  },
+  multiMedia: {
+    label: 'Multi-Media',
+    build: () => ({
+      to: '6281234567890',
+      mediaItems: [
+        { mediaUrl: 'https://example.com/foto-1.jpg', caption: 'Foto Halaman 1' },
+        { mediaUrl: 'https://example.com/foto-2.jpg', caption: 'Foto Halaman 2' },
+      ],
+    }),
+  },
+  base64: {
+    label: 'Base64 File',
+    build: () => ({
+      to: '6281234567890',
+      mediaBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      mimetype: 'image/png',
+      filename: 'lampiran.png',
+      caption: 'Lampiran gambar Base64',
+    }),
+  },
+  location: {
+    label: 'Lokasi GPS',
+    build: () => ({
+      to: '6281234567890',
+      location: {
+        latitude: -0.6258,
+        longitude: 100.1204,
+        name: 'RSUD Pariaman',
+        address: 'Jl. Prof. M. Yamin SH No. 5, Pariaman',
+      },
+    }),
+  },
+  poll: {
+    label: 'Polling',
+    build: () => ({
+      to: '6281234567890',
+      poll: {
+        title: 'Pilih jadwal layanan Anda?',
+        options: ['Pagi (08:00-11:00)', 'Siang (13:00-15:00)'],
+        allowMultipleAnswers: false,
+      },
+    }),
+  },
+  contact: {
+    label: 'Kontak vCard',
+    build: () => ({
+      to: '6281234567890',
+      contact: {
+        name: 'Loket Informasi RSUD',
+        phone: '6281234567890',
+      },
+    }),
+  },
+  event: {
+    label: 'Acara',
+    build: () => ({
+      to: '6281234567890',
+      event: {
+        name: 'Jadwal Kontrol Poli',
+        startTime: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+        location: 'RSUD Pariaman',
+        description: 'Mohon hadir 15 menit sebelum jadwal',
+        callType: 'none',
+      },
+    }),
+  },
+};
+
+function resolveOpenApiSchema(schema, specSchemas = {}, depth = 0) {
+  if (!schema || typeof schema !== 'object' || depth > 5) return schema;
+  if (schema.$ref && typeof schema.$ref === 'string') {
+    const match = schema.$ref.match(/^#\/components\/schemas\/(.+)$/);
+    if (match && specSchemas[match[1]]) {
+      return resolveOpenApiSchema(specSchemas[match[1]], specSchemas, depth + 1);
+    }
+  }
+  return schema;
+}
+
+function extractSampleFromSchema(rawSchema, specSchemas = {}, depth = 0) {
+  const schema = resolveOpenApiSchema(rawSchema, specSchemas, depth);
+  if (!schema || typeof schema !== 'object' || depth > 4) return {};
+  if (schema.example !== undefined) return schema.example;
+  if (schema.type === 'array') {
+    if (!schema.items) return [];
+    return [extractSampleFromSchema(schema.items, specSchemas, depth + 1)];
+  }
   const props = schema.properties || {};
   const sample = {};
-  for (const [k, v] of Object.entries(props)) {
+  for (const [k, rawProp] of Object.entries(props)) {
+    const v = resolveOpenApiSchema(rawProp, specSchemas, depth + 1);
     if (v?.example !== undefined) sample[k] = v.example;
+    else if (k === 'session_id') sample[k] = '{{sessionId}}';
     else if (v?.type === 'number' || v?.type === 'integer') sample[k] = 0;
-    else if (v?.type === 'boolean') sample[k] = true;
+    else if (v?.type === 'boolean') sample[k] = Boolean(v.default);
     else if (v?.type === 'array') sample[k] = [];
-    else if (v?.type === 'object') sample[k] = {};
+    else if (v?.type === 'object') sample[k] = extractSampleFromSchema(v, specSchemas, depth + 1);
     else sample[k] = '';
   }
-  return Object.keys(sample).length > 0 ? JSON.stringify(sample, null, 2) : '';
+  return sample;
+}
+
+function buildSampleBodyFromSpec(op, specSchemas = {}) {
+  const rawSchema = op?.requestBody?.content?.['application/json']?.schema;
+  const schema = resolveOpenApiSchema(rawSchema, specSchemas, 0);
+  if (!schema || typeof schema !== 'object') return '';
+  if (schema.example !== undefined) return JSON.stringify(schema.example, null, 2);
+  const sample = extractSampleFromSchema(schema, specSchemas, 0);
+  return sample && typeof sample === 'object' && Object.keys(sample).length > 0 ? JSON.stringify(sample, null, 2) : '';
 }
 
 export function renderOpenApiExplorer() {
@@ -296,17 +878,31 @@ export function renderOpenApiExplorer() {
 
   const selectedSession = state.sessions.find((s) => s.session_id === byId('integrationSessionSelect')?.value) || state.sessions[0];
   const defaultSid = selectedSession?.session_id || 'default-session';
+  const specSchemas = spec?.components?.schemas || {};
 
   host.innerHTML = items
     .map((it, idx) => {
-      const sampleBody = buildSampleBodyFromSpec(it.op);
+      const sampleBody = buildSampleBodyFromSpec(it.op, specSchemas);
       const resolvedDefaultPath = it.path.replace(/\{sessionId\}/g, defaultSid);
       const hasBody = ['POST', 'PUT', 'PATCH'].includes(it.method);
+      const supportsMultipart = Boolean(it.op?.requestBody?.content?.['multipart/form-data']);
       const methodBadgeCls = `app-method-badge app-method-${it.method.toLowerCase()}`;
       const paramsList = Array.isArray(it.op?.parameters) ? it.op.parameters : [];
       const paramsHtml =
         paramsList.length > 0
           ? `<div class="text-[11px] app-text-muted font-mono">Params: ${paramsList.map((p) => `${escapeHtml(p.name)} (${escapeHtml(p.in || 'query')})`).join(', ')}</div>`
+          : '';
+      const presetBarHtml =
+        it.path === '/api/messages/send' && it.method === 'POST'
+          ? `<div class="flex flex-wrap items-center gap-1.5">
+               <span class="text-[11px] font-semibold app-text-secondary">Preset JSON:</span>
+               ${Object.entries(OPENAPI_SEND_PRESETS)
+                 .map(
+                   ([pKey, pCfg]) =>
+                     `<button type="button" data-explorer-preset="${escapeHtml(pKey)}" data-explorer-target="${idx}" class="app-btn app-btn-xs app-btn-secondary">${escapeHtml(pCfg.label)}</button>`
+                 )
+                 .join('')}
+             </div>`
           : '';
       return `
         <details class="app-subcard p-3 space-y-2 group" data-explorer-idx="${idx}">
@@ -314,6 +910,7 @@ export function renderOpenApiExplorer() {
             <div class="flex flex-wrap items-center gap-2 min-w-0">
               <span class="${methodBadgeCls}">${escapeHtml(it.method)}</span>
               <code class="font-mono text-xs font-semibold app-text-primary break-all">${escapeHtml(it.path)}</code>
+              ${supportsMultipart ? '<span class="app-badge app-badge-sky text-[11px] font-mono">multipart + JSON</span>' : ''}
             </div>
             <div class="flex items-center gap-2 min-w-0">
               <span class="text-xs app-text-secondary truncate">${escapeHtml(it.summary)}</span>
@@ -322,6 +919,7 @@ export function renderOpenApiExplorer() {
           </summary>
           <div class="pt-2.5 border-t border-[var(--border-subtle)] space-y-2.5 text-xs">
             ${paramsHtml}
+            ${presetBarHtml}
             <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
               <label class="sm:col-span-2 font-semibold app-text-secondary">Path</label>
               <input type="text" data-try-path="${idx}" value="${escapeHtml(resolvedDefaultPath)}" class="sm:col-span-8 app-input font-mono text-xs" />
@@ -330,8 +928,8 @@ export function renderOpenApiExplorer() {
             ${
               hasBody
                 ? `<div>
-                     <label class="app-label">Request JSON Body</label>
-                     <textarea rows="4" data-try-body="${idx}" class="app-textarea font-mono text-xs">${escapeHtml(sampleBody || '{}')}</textarea>
+                     <label class="app-label">Request JSON Body${supportsMultipart ? ' (atau gunakan multipart/form-data via penguji di atas)' : ''}</label>
+                     <textarea rows="5" data-try-body="${idx}" class="app-textarea font-mono text-xs">${escapeHtml(sampleBody || '{}')}</textarea>
                    </div>`
                 : ''
             }
@@ -503,9 +1101,233 @@ export function bindIntegrationEvents() {
     btn.addEventListener('click', () => {
       state.activeSnippetLang = btn.dataset.snippetLang;
       setTabActive(snippetTabs, (b) => b.dataset.snippetLang === state.activeSnippetLang);
-      const session = state.sessions.find((s) => s.session_id === byId('integrationSessionSelect').value);
-      if (session) renderApiSnippet(session);
+      refreshActiveIntegSnippet();
     });
+  });
+
+  byId('integContentTypeTray')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-integ-type]');
+    if (!btn) return;
+    state.activeIntegContentType = btn.dataset.integType || 'text';
+    syncIntegTesterPanels();
+    refreshActiveIntegSnippet();
+  });
+
+  const debouncedIntegSnippetRefresh = debounce(() => refreshActiveIntegSnippet(), 100);
+  const integForm = byId('integApiTesterForm');
+  integForm?.addEventListener('input', (e) => {
+    if (e.target?.id === 'integTestFileInput') return;
+    debouncedIntegSnippetRefresh();
+  });
+  integForm?.addEventListener('change', (e) => {
+    if (e.target?.id === 'integTestFileInput') return;
+    if (e.target?.id === 'integFileModeSelect') {
+      state.activeIntegFileMode = e.target.value || 'multipart';
+    }
+    refreshActiveIntegSnippet();
+  });
+
+  byId('integTestFileInput')?.addEventListener('change', (e) => {
+    const incoming = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (incoming.length === 0) return;
+
+    const current = Array.isArray(state.integTesterFiles) ? [...state.integTesterFiles] : [];
+    for (const file of incoming) {
+      if (current.length >= MAX_INTEG_TEST_FILES) {
+        showToast(`Maksimal ${MAX_INTEG_TEST_FILES} berkas per pengiriman.`, 'warn');
+        break;
+      }
+      current.push({
+        file,
+        name: file.name || 'attachment.bin',
+        type: file.type || 'application/octet-stream',
+        size: Number(file.size) || 0,
+      });
+    }
+
+    const totalSize = current.reduce((acc, f) => acc + (Number(f.size) || 0), 0);
+    if (totalSize > MAX_INTEG_TOTAL_BYTES) {
+      showToast('Total ukuran berkas melebihi batas 45 MB per permintaan.', 'warn');
+      return;
+    }
+
+    state.integTesterFiles = current;
+    renderIntegFilesSelection();
+    refreshActiveIntegSnippet();
+  });
+
+  byId('integTestFilesList')?.addEventListener('click', (e) => {
+    const rmBtn = e.target.closest('button[data-remove-integ-file]');
+    if (!rmBtn) return;
+    const idx = Number(rmBtn.dataset.removeIntegFile);
+    if (!Number.isInteger(idx)) return;
+    state.integTesterFiles = (state.integTesterFiles || []).filter((_, i) => i !== idx);
+    renderIntegFilesSelection();
+    refreshActiveIntegSnippet();
+  });
+
+  byId('btnClearIntegFiles')?.addEventListener('click', () => {
+    state.integTesterFiles = [];
+    renderIntegFilesSelection();
+    refreshActiveIntegSnippet();
+  });
+
+  byId('btnIntegPickMap')?.addEventListener('click', () => {
+    openInteractiveMapPicker({
+      initialLat: byId('integLocLat')?.value,
+      initialLng: byId('integLocLng')?.value,
+      initialName: byId('integLocName')?.value || '',
+      initialAddress: byId('integLocAddress')?.value || '',
+      onConfirm: (picked) => {
+        if (byId('integLocLat')) byId('integLocLat').value = String(picked.latitude);
+        if (byId('integLocLng')) byId('integLocLng').value = String(picked.longitude);
+        if (byId('integLocName')) byId('integLocName').value = picked.name || '';
+        if (byId('integLocAddress')) byId('integLocAddress').value = picked.address || '';
+        refreshActiveIntegSnippet();
+      },
+    });
+  });
+
+  byId('btnIntegPickContact')?.addEventListener('click', () => {
+    const session = getSelectedIntegSession();
+    if (!session) return showToast('Pilih akun sesi terlebih dahulu.', 'warn');
+    openVcardContactPicker({
+      sessionId: session.session_id,
+      onSelect: (picked) => {
+        if (byId('integContactName')) byId('integContactName').value = picked.name || '';
+        if (byId('integContactPhone')) byId('integContactPhone').value = picked.phone || '';
+        refreshActiveIntegSnippet();
+      },
+    });
+  });
+
+  integForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const session = getSelectedIntegSession();
+    if (!session) return showToast('Buat atau pilih sesi WhatsApp terlebih dahulu.', 'warn');
+
+    const to = byId('integTestTo')?.value.trim() || '';
+    if (!to) return showToast('Nomor tujuan (to) wajib diisi.', 'warn');
+
+    const spec = buildIntegPayloadState();
+    const statusEl = byId('integApiTestStatus');
+    const resultEl = byId('integApiTestResultBox');
+    const submitBtn = byId('btnRunIntegApiSend');
+
+    if (spec.activeType === 'file' && (!spec.pickedFiles || spec.pickedFiles.length === 0)) {
+      return showToast('Pilih minimal 1 berkas uji terlebih dahulu.', 'warn');
+    }
+    if (spec.activeType === 'url') {
+      const urls = (byId('integTestUrls')?.value || '')
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (urls.length === 0) return showToast('Masukkan minimal 1 URL media yang valid.', 'warn');
+    }
+    if (spec.activeType === 'location') {
+      const lat = Number(byId('integLocLat')?.value);
+      const lng = Number(byId('integLocLng')?.value);
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+        return showToast('Koordinat latitude/longitude tidak valid.', 'warn');
+      }
+    }
+    if (spec.activeType === 'poll') {
+      const title = byId('integPollTitle')?.value.trim() || '';
+      const opts = (byId('integPollOptions')?.value || '')
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!title || opts.length < 2) {
+        return showToast('Polling wajib memiliki pertanyaan dan minimal 2 opsi jawaban.', 'warn');
+      }
+    }
+    if (spec.activeType === 'contact') {
+      const cName = byId('integContactName')?.value.trim() || '';
+      const cPhone = byId('integContactPhone')?.value.trim() || '';
+      if (!cName || !cPhone) return showToast('Nama dan nomor kontak wajib diisi.', 'warn');
+    }
+    if (spec.activeType === 'event') {
+      const evName = byId('integEventName')?.value.trim() || '';
+      const evStart = byId('integEventStart')?.value || '';
+      if (!evName || !evStart) return showToast('Nama acara dan waktu mulai wajib diisi.', 'warn');
+    }
+
+    if (submitBtn) submitBtn.disabled = true;
+    const startedAt = Date.now();
+    try {
+      let requestBody;
+      if (spec.isMultipart) {
+        const fd = new FormData();
+        fd.append('session_id', session.session_id);
+        for (const [k, v] of Object.entries(spec.multipartFields || {})) {
+          fd.append(k, String(v));
+        }
+        const fieldName = spec.pickedFiles.length > 1 ? 'files' : 'file';
+        for (const item of spec.pickedFiles) {
+          fd.append(fieldName, item.file, item.name);
+        }
+        requestBody = fd;
+      } else if (spec.activeType === 'file') {
+        const encoded = await Promise.all(spec.pickedFiles.map((item) => readFileAsBase64Pure(item.file)));
+        const mediaJsonPart =
+          encoded.length === 1
+            ? {
+                mediaBase64: encoded[0].mediaBase64,
+                mimetype: encoded[0].mimetype,
+                filename: encoded[0].filename,
+              }
+            : { mediaItems: encoded };
+        requestBody = JSON.stringify({
+          session_id: session.session_id,
+          to,
+          ...mediaJsonPart,
+          ...(spec.caption ? { caption: spec.caption } : {}),
+          ...(spec.boolFlags || {}),
+          ...(spec.forceQueue ? { forceQueue: true } : {}),
+        });
+      } else {
+        requestBody = JSON.stringify({
+          session_id: session.session_id,
+          ...(spec.bodyObj || {}),
+        });
+      }
+
+      const headers = {};
+      if (!state.apiKey && state.authType !== 'user' && session.api_key) {
+        headers['X-API-Key'] = session.api_key;
+      }
+      const data = await apiFetch('/api/messages/send', {
+        method: 'POST',
+        headers,
+        body: requestBody,
+        skipAuthReset: true,
+      });
+      const elapsed = Date.now() - startedAt;
+      const statusCode = data?._httpStatus || 202;
+      if (statusEl) {
+        statusEl.innerHTML = `<span class="app-badge app-badge-emerald">HTTP ${escapeHtml(String(statusCode))}</span> <span class="app-text-muted tabular-nums">${elapsed} ms</span>`;
+        statusEl.classList.remove('hidden');
+      }
+      if (resultEl) {
+        resultEl.textContent = JSON.stringify(data, null, 2);
+        resultEl.classList.remove('hidden');
+      }
+      showToast('Permintaan uji API berhasil dikirim', 'success');
+    } catch (err) {
+      const elapsed = Date.now() - startedAt;
+      if (statusEl) {
+        statusEl.innerHTML = `<span class="app-badge app-badge-danger">HTTP ${escapeHtml(String(err.status || 'ERR'))}</span> <span class="app-text-muted tabular-nums">${elapsed} ms</span>`;
+        statusEl.classList.remove('hidden');
+      }
+      if (resultEl) {
+        resultEl.textContent = err.message;
+        resultEl.classList.remove('hidden');
+      }
+      showToast(err.message, 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
   });
 
   byId('btnCopySnippet')?.addEventListener('click', () => {
@@ -614,6 +1436,19 @@ export function bindIntegrationEvents() {
   byId('btnRefreshApiExplorer')?.addEventListener('click', () => loadOpenApiExplorer({ force: true }));
 
   byId('apiExplorerList')?.addEventListener('click', async (e) => {
+    const presetBtn = e.target.closest('button[data-explorer-preset]');
+    if (presetBtn) {
+      const presetKey = presetBtn.dataset.explorerPreset;
+      const targetIdx = presetBtn.dataset.explorerTarget;
+      const preset = OPENAPI_SEND_PRESETS[presetKey];
+      const bodyEl = byId('apiExplorerList')?.querySelector(`[data-try-body="${targetIdx}"]`);
+      if (preset && bodyEl) {
+        bodyEl.value = JSON.stringify(preset.build(), null, 2);
+        showToast(`Preset "${preset.label}" diterapkan`, 'info');
+      }
+      return;
+    }
+
     const runBtn = e.target.closest('button[data-try-run]');
     if (!runBtn) return;
     const idx = runBtn.dataset.tryRun;

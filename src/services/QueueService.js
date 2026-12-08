@@ -61,6 +61,8 @@ class QueueService {
     this.bullPaused = new Set();
     this.lastSentAt = new Map();
     this.sessionSentBatchCount = new Map();
+    this.statsEmitTimers = new Map();
+    this.pinnedMode = null;
     this.memorySeq = 0;
     this.enqueueOnly = false;
   }
@@ -78,7 +80,30 @@ class QueueService {
   }
 
   getMode() {
+    if (this.pinnedMode) return this.pinnedMode;
     return isRedisAvailable() ? 'bullmq' : 'memory';
+  }
+
+  _pinMode(mode) {
+    if (!this.pinnedMode && mode) {
+      this.pinnedMode = mode;
+    }
+  }
+
+  _scheduleStatsEmit(sessionId, waitMs = 80) {
+    if (!sessionId || !this.io) return;
+    if (this.statsEmitTimers.has(sessionId)) return;
+    const timer = setTimeout(async () => {
+      this.statsEmitTimers.delete(sessionId);
+      try {
+        const stats = await this.getStats(sessionId);
+        this.emitEvent('queue:updated', stats);
+      } catch {
+        // Ignore teardown stats errors
+      }
+    }, waitMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    this.statsEmitTimers.set(sessionId, timer);
   }
 
   _clearQuietResumeTimer(sessionId) {
@@ -172,6 +197,7 @@ class QueueService {
   }
 
   _ensureBullQueue(sessionId, { attachWorker = !this.enqueueOnly } = {}) {
+    this._pinMode('bullmq');
     if (this.bullQueues.has(sessionId) && (!attachWorker || this.bullWorkers.has(sessionId))) {
       return {
         queue: this.bullQueues.get(sessionId),
@@ -256,14 +282,11 @@ class QueueService {
             ctrl.pausedError = true;
             const targetDelay = Number(result?.delayMs || 15000);
             if (result?.deferredUntilQuietEnd) {
-              this.bullPaused.add(sessionId);
-              this.autoPauseReasons.set(sessionId, 'quiet_hours');
-              await queue.pause().catch(() => {});
-              this._scheduleQuietHoursAutoResume(sessionId, targetDelay);
+              // Defer only quiet-hours-respecting jobs individually so urgent bypassQuietHours jobs send immediately.
               this.emitLog(
                 sessionId,
                 'info',
-                `Antrean ditunda hingga Jam Tenang berakhir (${result.quietEnd} WIB)`
+                `Pesan ke ${job.data?.to || '-'} ditunda hingga Jam Tenang berakhir (${result.quietEnd} WIB)`
               );
             } else if (result?.deferredByHourlyCap) {
               this.bullPaused.add(sessionId);
@@ -303,8 +326,13 @@ class QueueService {
       this.emitLog(sessionId, 'warn', `Worker error: ${err.message}`);
     });
 
+    worker.on('completed', () => {
+      this._scheduleStatsEmit(sessionId);
+    });
+
     worker.on('failed', (job, err) => {
       if (!job) return;
+      this._scheduleStatsEmit(sessionId);
       const isFinalAttempt =
         err instanceof UnrecoverableError ||
         err?.name === 'UnrecoverableError' ||
@@ -341,6 +369,7 @@ class QueueService {
   }
 
   _ensureMemoryQueue(sessionId) {
+    this._pinMode('memory');
     if (!this.memoryQueues.has(sessionId)) {
       const dbReady = typeof db.isDbOpen !== 'function' || db.isDbOpen();
       const sRow = dbReady && typeof db.getSessionById === 'function' ? db.getSessionById(sessionId) : null;
@@ -355,6 +384,8 @@ class QueueService {
         Boolean(sRow?.status && ['stopped', 'logged_out', 'auth_failed', 'error', 'hibernated'].includes(sRow.status));
       this.memoryQueues.set(sessionId, {
         items: [],
+        delayedItems: [],
+        delayedTimer: null,
         activeJob: null,
         completed: 0,
         failed: 0,
@@ -366,6 +397,42 @@ class QueueService {
       });
     }
     return this.memoryQueues.get(sessionId);
+  }
+
+  _scheduleMemoryDelayedPump(sessionId, memQueue) {
+    if (!memQueue || memQueue.stopped || !Array.isArray(memQueue.delayedItems) || memQueue.delayedItems.length === 0) {
+      return;
+    }
+    if (memQueue.delayedTimer) {
+      clearTimeout(memQueue.delayedTimer);
+      memQueue.delayedTimer = null;
+    }
+    const nextReadyAt = memQueue.delayedItems.reduce(
+      (min, entry) => Math.min(min, Number(entry.readyAt || Infinity)),
+      Infinity
+    );
+    const waitMs = Math.max(1000, Number.isFinite(nextReadyAt) ? nextReadyAt - Date.now() : 60_000);
+    const timer = setTimeout(() => {
+      memQueue.delayedTimer = null;
+      if (memQueue.stopped) return;
+      const now = Date.now();
+      const stillDelayed = [];
+      for (const entry of memQueue.delayedItems) {
+        if ((entry.job.drainGeneration || 0) !== (memQueue.drainGeneration || 0)) continue;
+        if (entry.readyAt <= now + 500) {
+          memQueue.items.push(entry.job);
+        } else {
+          stillDelayed.push(entry);
+        }
+      }
+      memQueue.delayedItems = stillDelayed;
+      if (stillDelayed.length > 0) {
+        this._scheduleMemoryDelayedPump(sessionId, memQueue);
+      }
+      this._pumpMemoryQueue(sessionId);
+    }, waitMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    memQueue.delayedTimer = timer;
   }
 
   _maybeTriggerHibernatedWake(sessionId) {
@@ -416,7 +483,7 @@ class QueueService {
     });
 
     this._pumpMemoryQueue(sessionId);
-    this.emitEvent('queue:updated', await this.getStats(sessionId));
+    this._scheduleStatsEmit(sessionId, 40);
     return { jobId, mode: 'memory' };
   }
 
@@ -475,7 +542,7 @@ class QueueService {
       db.updateMessageLogJobIdsBulk(jobUpdates);
     }
     this._pumpMemoryQueue(sessionId);
-    this.emitEvent('queue:updated', await this.getStats(sessionId));
+    this._scheduleStatsEmit(sessionId, 40);
     return results;
   }
 
@@ -495,7 +562,7 @@ class QueueService {
 
           memQueue.activeJob = job;
           job.sendingStarted = false;
-          this.emitEvent('queue:updated', await this.getStats(sessionId));
+          this._scheduleStatsEmit(sessionId, 50);
 
           let sent = false;
           let requeuedOnPause = false;
@@ -521,24 +588,34 @@ class QueueService {
                 },
               });
 
-              if (result?.deferredUntilQuietEnd || result?.deferredByHourlyCap) {
+              if (result?.deferredUntilQuietEnd) {
+                job.attemptsMade = Math.max(0, job.attemptsMade - 1);
+                if (!memQueue.stopped && (job.drainGeneration || 0) === (memQueue.drainGeneration || 0)) {
+                  const deferWaitMs = Math.max(5000, Number(result.delayMs || 60_000));
+                  memQueue.delayedItems = Array.isArray(memQueue.delayedItems) ? memQueue.delayedItems : [];
+                  memQueue.delayedItems.push({ job, readyAt: Date.now() + deferWaitMs });
+                  this._scheduleMemoryDelayedPump(sessionId, memQueue);
+                  this.emitLog(
+                    sessionId,
+                    'info',
+                    `Pesan ke ${job.data?.to || '-'} ditunda hingga Jam Tenang berakhir (${result.quietEnd} WIB)`
+                  );
+                }
+                break;
+              }
+
+              if (result?.deferredByHourlyCap) {
                 job.attemptsMade = Math.max(0, job.attemptsMade - 1);
                 if (!memQueue.stopped && (job.drainGeneration || 0) === (memQueue.drainGeneration || 0)) {
                   memQueue.items.unshift(job);
                   memQueue.paused = true;
                   requeuedOnPause = true;
-                  this.autoPauseReasons.set(sessionId, result.deferredByHourlyCap ? 'hourly_cap' : 'quiet_hours');
-                  this._scheduleQuietHoursAutoResume(
-                    sessionId,
-                    result.delayMs,
-                    result.deferredByHourlyCap ? { minWaitMs: 5000 } : undefined
-                  );
+                  this.autoPauseReasons.set(sessionId, 'hourly_cap');
+                  this._scheduleQuietHoursAutoResume(sessionId, result.delayMs, { minWaitMs: 5000 });
                   this.emitLog(
                     sessionId,
-                    result.deferredByHourlyCap ? 'warn' : 'info',
-                    result.deferredByHourlyCap
-                      ? `Batas warmup/kirim per jam (${result.hourlyLimit}/jam) tercapai, menunda antrean sementara`
-                      : `Antrean ditunda hingga Jam Tenang berakhir (${result.quietEnd} WIB)`
+                    'warn',
+                    `Batas warmup/kirim per jam (${result.hourlyLimit}/jam) tercapai, menunda antrean sementara`
                   );
                 }
                 break;
@@ -615,7 +692,7 @@ class QueueService {
 
           memQueue.activeJob = null;
           memQueue.sleepController = null;
-          this.emitEvent('queue:updated', await this.getStats(sessionId));
+          this._scheduleStatsEmit(sessionId, 50);
           if (requeuedOnPause) break;
         }
       } finally {
@@ -774,7 +851,24 @@ class QueueService {
       }
     }
 
-    const result = await this.sender(sessionId, payload);
+    const sendTimeoutMs = Number(process.env.SESSION_OUTBOUND_SEND_TIMEOUT_MS ?? 90000);
+    const senderPromise = this.sender(sessionId, {
+      ...payload,
+      _sessionRecord: sessionRow || undefined,
+      _skipSessionTouch: true,
+    });
+    const result =
+      Number.isFinite(sendTimeoutMs) && sendTimeoutMs > 0
+        ? await Promise.race([
+            senderPromise,
+            new Promise((_, reject) => {
+              const t = setTimeout(() => {
+                reject(new Error(`Batas waktu pengiriman pesan melebihi ${Math.round(sendTimeoutMs / 1000)} detik`));
+              }, sendTimeoutMs);
+              if (typeof t.unref === 'function') t.unref();
+            }),
+          ])
+        : await senderPromise;
     this.lastSentAt.set(sessionId, Date.now());
     this.sessionSentBatchCount.set(sessionId, (this.sessionSentBatchCount.get(sessionId) || 0) + 1);
 
@@ -899,8 +993,12 @@ class QueueService {
       await queue.drain(true);
     } else {
       const mq = this._ensureMemoryQueue(sessionId);
-      clearedCount = mq.items.length;
+      clearedCount = mq.items.length + (mq.delayedItems?.length || 0);
       mq.drainGeneration = (mq.drainGeneration || 0) + 1;
+      if (mq.delayedTimer) {
+        clearTimeout(mq.delayedTimer);
+        mq.delayedTimer = null;
+      }
       if (mq.activeJob && !mq.activeJob.sendingStarted) {
         clearedCount += 1;
         if (mq.sleepController) {
@@ -908,6 +1006,7 @@ class QueueService {
         }
       }
       mq.items = [];
+      mq.delayedItems = [];
     }
 
     const dbCleared = db.markSessionQueuedLogsFailed(sessionId, 'Dibatalkan dari antrean');
@@ -964,9 +1063,13 @@ class QueueService {
     } else {
       const mq = this.memoryQueues.get(sessionId);
       if (mq) {
-        const before = mq.items.length;
+        const before = mq.items.length + (mq.delayedItems?.length || 0);
         mq.items = mq.items.filter((it) => Number(it?.data?.logId) !== cleanLogId);
-        if (mq.items.length < before) removed = true;
+        if (Array.isArray(mq.delayedItems)) {
+          mq.delayedItems = mq.delayedItems.filter((entry) => Number(entry?.job?.data?.logId) !== cleanLogId);
+        }
+        const after = mq.items.length + (mq.delayedItems?.length || 0);
+        if (after < before) removed = true;
         if (
           mq.activeJob &&
           Number(mq.activeJob?.data?.logId) === cleanLogId &&
@@ -1016,9 +1119,12 @@ class QueueService {
     } else {
       const mq = this.memoryQueues.get(sessionId);
       if (mq) {
-        const before = mq.items.length;
+        const before = mq.items.length + (mq.delayedItems?.length || 0);
         mq.items = mq.items.filter((it) => Number(it?.data?.campaignId) !== cleanId);
-        count += before - mq.items.length;
+        if (Array.isArray(mq.delayedItems)) {
+          mq.delayedItems = mq.delayedItems.filter((entry) => Number(entry?.job?.data?.campaignId) !== cleanId);
+        }
+        count += before - (mq.items.length + (mq.delayedItems?.length || 0));
         if (
           mq.activeJob &&
           Number(mq.activeJob?.data?.campaignId) === cleanId &&
@@ -1077,14 +1183,22 @@ class QueueService {
         for (const item of memQueue.items || []) {
           if (item?.data?.logId) pendingLogIds.push(item.data.logId);
         }
+        for (const entry of memQueue.delayedItems || []) {
+          if (entry?.job?.data?.logId) pendingLogIds.push(entry.job.data.logId);
+        }
       }
       memQueue.drainGeneration = (memQueue.drainGeneration || 0) + 1;
       memQueue.stopped = true;
+      if (memQueue.delayedTimer) {
+        clearTimeout(memQueue.delayedTimer);
+        memQueue.delayedTimer = null;
+      }
       if (memQueue.sleepController) {
         memQueue.sleepController.cancel();
         memQueue.sleepController = null;
       }
       memQueue.items = [];
+      memQueue.delayedItems = [];
       this.memoryQueues.delete(sessionId);
 
       if (pendingLogIds.length > 0 && typeof db.isDbOpen === 'function' && db.isDbOpen()) {
@@ -1191,11 +1305,13 @@ class QueueService {
         : Array.from(this.memoryQueues.entries());
 
       for (const [sid, mq] of entries) {
-        const waiting = mq.items.length;
+        const delayedCount = Array.isArray(mq.delayedItems) ? mq.delayedItems.length : 0;
+        const waiting = mq.items.length + delayedCount;
         const active = mq.activeJob ? 1 : 0;
         const isPaused = Boolean(mq.paused);
         queues[sid] = {
           waiting,
+          delayed: delayedCount,
           active,
           completed: mq.completed,
           failed: mq.failed,
@@ -1247,6 +1363,11 @@ class QueueService {
       clearTimeout(timer);
     }
     this.quietResumeTimers.clear();
+    for (const timer of this.statsEmitTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.statsEmitTimers.clear();
+    this.pinnedMode = null;
     this.activeBullControllers.clear();
     this.manualPaused.clear();
     this.sessionSentBatchCount.clear();

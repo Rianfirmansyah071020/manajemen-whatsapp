@@ -586,16 +586,27 @@ function initDb(customPath) {
   ensureColumn(db, 'webhook_logs', 'payload_json', 'TEXT');
   ensureColumn(db, 'webhook_logs', 'status_reason', 'TEXT');
   ensureColumn(db, 'message_logs', 'is_starred', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'message_logs', 'send_options_json', 'TEXT');
   ensureColumn(db, 'inbox_conversations_meta', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'inbox_conversations_meta', 'is_muted', 'INTEGER NOT NULL DEFAULT 0');
   db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_api_key_hash ON sessions(api_key_hash)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_logs_session_peer ON message_logs(session_id, peer_key, id DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_logs_peer_id ON message_logs(peer_key, id DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_logs_created_peer ON message_logs(created_at, peer_key)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_logs_session_peer_dir_id ON message_logs(session_id, peer_key, direction, id DESC)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_logs_inbox_unread ON message_logs(session_id, direction, peer_key, id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_logs_session_waid ON message_logs(session_id, wa_message_id)');
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_logs_idempotency ON message_logs(session_id, idempotency_key)'
   );
+  db.exec('CREATE INDEX IF NOT EXISTS idx_templates_scope ON message_templates(session_id, owner_user_id, is_shared, id DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_schedule_session_due ON scheduled_messages(session_id, status, scheduled_at)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_campaigns_session_due ON scheduled_campaigns(session_id, status, id DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_webhook_logs_session_success ON webhook_logs(session_id, success, id DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_webhook_logs_session_event ON webhook_logs(session_id, event)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action, id DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor, id DESC)');
+  db.exec("CREATE INDEX IF NOT EXISTS idx_logs_local_media ON message_logs(media_url) WHERE media_url LIKE 'local://%'");
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_logs_peer_null ON message_logs(id) WHERE peer_key IS NULL'
   );
@@ -639,6 +650,11 @@ function initDb(customPath) {
   seedSetting.run('max_media_disk_mb', '0');
   seedSetting.run('admin_alert_webhook_url', '');
   seedSetting.run('admin_alert_disk_mb', '0');
+  seedSetting.run('admin_alert_wa_number', '');
+  seedSetting.run('admin_alert_wa_session_id', '');
+  seedSetting.run('auto_backup_cron', String(process.env.AUTO_BACKUP_CRON ?? ''));
+  seedSetting.run('max_browser_rss_mb', String(process.env.MAX_BROWSER_RSS_MB ?? '0'));
+  seedSetting.run('chromium_cache_prune_enabled', String(process.env.CHROMIUM_CACHE_PRUNE_ENABLED ?? 'true'));
   seedSetting.run(
     'strict_media_magic',
     String(process.env.STRICT_MEDIA_MAGIC ?? (process.env.NODE_ENV === 'production' ? 'true' : 'false')).toLowerCase() === 'true'
@@ -771,6 +787,7 @@ function initDb(customPath) {
   }
 
   runMigrations(db);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_webhook_logs_session_status ON webhook_logs(session_id, status, id DESC)');
 
   return db;
 }

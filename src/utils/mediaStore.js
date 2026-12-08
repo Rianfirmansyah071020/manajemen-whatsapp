@@ -214,14 +214,8 @@ function inferExtension(filename, mimetype) {
   return MIME_TO_EXT[cleanMime] || '.bin';
 }
 
-function decodeValidatedBase64(base64, safeMime, options = {}) {
-  if (!base64 || typeof base64 !== 'string') return { ok: false, error: 'Base64 media kosong' };
-  const cleanBase64 = base64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
-  if (!cleanBase64 || cleanBase64.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleanBase64)) {
-    return { ok: false, error: 'Format base64 lampiran tidak valid' };
-  }
-  const buf = Buffer.from(cleanBase64, 'base64');
-  if (buf.length === 0) {
+function validateBufferMediaSecurity(buf, safeMime, options = {}) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) {
     return { ok: false, error: 'File media lampiran kosong atau tidak valid' };
   }
   if (!isAllowedMediaMime(safeMime)) {
@@ -231,6 +225,16 @@ function decodeValidatedBase64(base64, safeMime, options = {}) {
     return { ok: false, error: `Konten biner file tidak sesuai dengan tipe "${safeMime}"` };
   }
   return { ok: true, buf };
+}
+
+function decodeValidatedBase64(base64, safeMime, options = {}) {
+  if (!base64 || typeof base64 !== 'string') return { ok: false, error: 'Base64 media kosong' };
+  const cleanBase64 = base64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  if (!cleanBase64 || cleanBase64.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleanBase64)) {
+    return { ok: false, error: 'Format base64 lampiran tidak valid' };
+  }
+  const buf = Buffer.from(cleanBase64, 'base64');
+  return validateBufferMediaSecurity(buf, safeMime, options);
 }
 
 async function writeMediaBufferAsync({ buf, safeMime, safeFilename, storedName, folder, sha }) {
@@ -414,7 +418,7 @@ async function resolveOutboundMediaItems(body = {}, options = {}) {
     const legacyRef = body?.mediaRef;
     const legacyMime = body?.mimetype;
     const legacyFilename = body?.filename;
-    if (legacyUrl || legacyRef || (legacyBase64 && legacyMime)) {
+    if (legacyUrl || legacyRef || legacyBase64) {
       rawList = [
         {
           mediaUrl: legacyUrl || undefined,
@@ -514,8 +518,66 @@ async function resolveOutboundMediaItems(body = {}, options = {}) {
       continue;
     }
 
-    if (rawBase64 && mime) {
-      const decoded = decodeValidatedBase64(String(rawBase64), mime);
+    const rawBuffer = Buffer.isBuffer(raw.mediaBuffer) ? raw.mediaBuffer : null;
+    if (rawBuffer) {
+      const effectiveBufMime =
+        mime || (fname ? inferMimeFromFilename(fname, 'application/octet-stream') : 'application/octet-stream');
+      const checked = validateBufferMediaSecurity(rawBuffer, effectiveBufMime);
+      if (!checked.ok) {
+        return { ok: false, code: 400, error: checked.error || 'File media lampiran tidak valid' };
+      }
+      if (rawBuffer.length > maxFileBytes) {
+        return {
+          ok: false,
+          code: 413,
+          error: `Ukuran satu lampiran melebihi batas (${Math.round(maxFileBytes / (1024 * 1024))} MB per file)`,
+        };
+      }
+      totalBytes += rawBuffer.length;
+      if (totalBytes > maxTotalBytes) {
+        return {
+          ok: false,
+          code: 413,
+          error: `Total ukuran seluruh lampiran melebihi batas (${Math.round(maxTotalBytes / (1024 * 1024))} MB)`,
+        };
+      }
+      const safeName = sanitizeFilename(
+        fname || 'attachment',
+        `attachment${inferExtension(fname, effectiveBufMime)}`
+      );
+      const ext = inferExtension(safeName, effectiveBufMime);
+      const sha = crypto.createHash('sha256').update(rawBuffer).digest('hex').slice(0, 32);
+      prepared.push({
+        kind: 'base64',
+        buf: rawBuffer,
+        sha,
+        storedName: `${sha}${ext}`,
+        mimetype: sanitizeMimeType(effectiveBufMime),
+        filename: safeName,
+        ...(itemCaption !== undefined ? { caption: itemCaption } : {}),
+      });
+      continue;
+    }
+
+    if (rawBase64) {
+      let effectiveBase64Mime = mime;
+      if (!effectiveBase64Mime) {
+        const dataUriMatch = String(rawBase64).trim().match(/^data:([^;,]+);base64,/i);
+        if (dataUriMatch?.[1]) {
+          effectiveBase64Mime = sanitizeMimeType(dataUriMatch[1], '');
+        }
+      }
+      if (!effectiveBase64Mime && fname) {
+        effectiveBase64Mime = inferMimeFromFilename(fname, '');
+      }
+      if (!effectiveBase64Mime) {
+        return {
+          ok: false,
+          code: 400,
+          error: 'Tipe MIME (mimetype) wajib diisi untuk lampiran base64 (atau sertakan data URI / filename)',
+        };
+      }
+      const decoded = decodeValidatedBase64(String(rawBase64), effectiveBase64Mime);
       if (!decoded.ok) {
         return { ok: false, code: 400, error: decoded.error || 'File media lampiran tidak valid' };
       }
@@ -535,15 +597,18 @@ async function resolveOutboundMediaItems(body = {}, options = {}) {
           error: `Total ukuran seluruh lampiran melebihi batas (${Math.round(maxTotalBytes / (1024 * 1024))} MB)`,
         };
       }
-      const safeName = sanitizeFilename(fname || 'attachment', `attachment${inferExtension(fname, mime)}`);
-      const ext = inferExtension(safeName, mime);
+      const safeName = sanitizeFilename(
+        fname || 'attachment',
+        `attachment${inferExtension(fname, effectiveBase64Mime)}`
+      );
+      const ext = inferExtension(safeName, effectiveBase64Mime);
       const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32);
       prepared.push({
         kind: 'base64',
         buf,
         sha,
         storedName: `${sha}${ext}`,
-        mimetype: sanitizeMimeType(mime),
+        mimetype: sanitizeMimeType(effectiveBase64Mime),
         filename: safeName,
         ...(itemCaption !== undefined ? { caption: itemCaption } : {}),
       });
@@ -607,6 +672,32 @@ async function resolveOutboundMediaItems(body = {}, options = {}) {
   };
 }
 
+let cachedDiskMetricsSnapshot = null;
+
+function invalidateDiskMetricsCache() {
+  cachedDiskMetricsSnapshot = null;
+}
+
+function getAuthStorageDir() {
+  return process.env.WA_AUTH_PATH || process.env.WWEBJS_AUTH_PATH || path.join(process.cwd(), '.wwebjs_auth');
+}
+
+function getWwebjsCacheDir() {
+  return process.env.WWEBJS_CACHE_PATH || path.join(process.cwd(), '.wwebjs_cache');
+}
+
+function getLogStorageDir() {
+  return process.env.LOG_DIR || process.env.FILE_LOG_DIR || path.join(process.cwd(), 'logs');
+}
+
+function getGeoCacheStorageDir() {
+  return process.env.GEO_CACHE_DIR || path.join(process.cwd(), 'data', 'geo_cache');
+}
+
+function getBackupStorageDir() {
+  return process.env.AUTO_BACKUP_DIR || process.env.BACKUP_DIR || path.join(process.cwd(), 'data', 'backups');
+}
+
 function getDirectoryDiskUsage(dirPath) {
   const result = { totalBytes: 0, fileCount: 0 };
   if (!dirPath) return result;
@@ -639,23 +730,213 @@ function getDirectoryDiskUsage(dirPath) {
   return result;
 }
 
-function getGatewayDiskMetrics() {
-  const mediaStat = getDirectoryDiskUsage(getMediaBaseDir());
-  const authDir = process.env.WA_AUTH_PATH || process.env.WWEBJS_AUTH_PATH || path.join(process.cwd(), '.wwebjs_auth');
-  const cacheDir = process.env.WWEBJS_CACHE_PATH || path.join(process.cwd(), '.wwebjs_cache');
-  const logDir = process.env.LOG_DIR || process.env.FILE_LOG_DIR || path.join(process.cwd(), 'logs');
-  const authStat = getDirectoryDiskUsage(authDir);
-  const cacheStat = getDirectoryDiskUsage(cacheDir);
-  const logStat = getDirectoryDiskUsage(logDir);
+async function getDirectoryDiskUsageAsync(dirPath) {
+  const result = { totalBytes: 0, fileCount: 0 };
+  if (!dirPath) return result;
+  const resolved = path.resolve(dirPath);
+  try {
+    const rootStat = await fs.promises.lstat(resolved);
+    if (!rootStat.isDirectory()) return result;
+  } catch {
+    return result;
+  }
+
+  const queue = [resolved];
+  const statConcurrency = 12;
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    let entries;
+    try {
+      entries = await fs.promises.readdir(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const files = [];
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = path.join(cur, entry.name);
+      if (entry.isDirectory()) {
+        queue.push(fullPath);
+      } else if (entry.isFile()) {
+        files.push(fullPath);
+      }
+    }
+    for (let i = 0; i < files.length; i += statConcurrency) {
+      const slice = files.slice(i, i + statConcurrency);
+      await Promise.all(
+        slice.map(async (fp) => {
+          try {
+            const st = await fs.promises.stat(fp);
+            result.totalBytes += st.size || 0;
+            result.fileCount += 1;
+          } catch {
+            // Ignore deleted/inaccessible file
+          }
+        })
+      );
+    }
+  }
+  return result;
+}
+
+function buildDiskMetricsPayload(mediaStat, authStat, cacheStat, logStat, backupStat, geoStat) {
   return {
     mediaBytes: mediaStat.totalBytes,
     mediaFileCount: mediaStat.fileCount,
     authBytes: authStat.totalBytes,
     cacheBytes: cacheStat.totalBytes,
     logBytes: logStat.totalBytes,
+    backupBytes: backupStat.totalBytes,
+    geoCacheBytes: geoStat.totalBytes,
     totalNonDbBytes:
-      mediaStat.totalBytes + authStat.totalBytes + cacheStat.totalBytes + logStat.totalBytes,
+      mediaStat.totalBytes +
+      authStat.totalBytes +
+      cacheStat.totalBytes +
+      logStat.totalBytes +
+      backupStat.totalBytes +
+      geoStat.totalBytes,
   };
+}
+
+function getGatewayDiskMetrics() {
+  const mediaStat = getDirectoryDiskUsage(getMediaBaseDir());
+  const authStat = getDirectoryDiskUsage(getAuthStorageDir());
+  const cacheStat = getDirectoryDiskUsage(getWwebjsCacheDir());
+  const logStat = getDirectoryDiskUsage(getLogStorageDir());
+  const backupStat = getDirectoryDiskUsage(getBackupStorageDir());
+  const geoStat = getDirectoryDiskUsage(getGeoCacheStorageDir());
+  const payload = buildDiskMetricsPayload(mediaStat, authStat, cacheStat, logStat, backupStat, geoStat);
+  cachedDiskMetricsSnapshot = { ts: Date.now(), data: payload };
+  return payload;
+}
+
+async function getGatewayDiskMetricsAsync({ force = false, maxAgeMs = 60_000 } = {}) {
+  if (
+    !force &&
+    cachedDiskMetricsSnapshot &&
+    Date.now() - cachedDiskMetricsSnapshot.ts <= Math.max(1000, Number(maxAgeMs) || 60_000)
+  ) {
+    return cachedDiskMetricsSnapshot.data;
+  }
+  const [mediaStat, authStat, cacheStat, logStat, backupStat, geoStat] = await Promise.all([
+    getDirectoryDiskUsageAsync(getMediaBaseDir()),
+    getDirectoryDiskUsageAsync(getAuthStorageDir()),
+    getDirectoryDiskUsageAsync(getWwebjsCacheDir()),
+    getDirectoryDiskUsageAsync(getLogStorageDir()),
+    getDirectoryDiskUsageAsync(getBackupStorageDir()),
+    getDirectoryDiskUsageAsync(getGeoCacheStorageDir()),
+  ]);
+  const payload = buildDiskMetricsPayload(mediaStat, authStat, cacheStat, logStat, backupStat, geoStat);
+  cachedDiskMetricsSnapshot = { ts: Date.now(), data: payload };
+  return payload;
+}
+
+const CHROMIUM_DISPOSABLE_CACHE_SUBDIRS = [
+  ['Default', 'Cache'],
+  ['Default', 'Code Cache'],
+  ['Default', 'GPUCache'],
+  ['Default', 'DawnCache'],
+  ['Default', 'DawnGraphiteCache'],
+  ['Default', 'DawnWebGPUCache'],
+  ['Default', 'Service Worker', 'CacheStorage'],
+  ['Default', 'Service Worker', 'ScriptCache'],
+  ['ShaderCache'],
+  ['GrShaderCache'],
+  ['GraphiteDawnCache'],
+  ['Crashpad', 'reports'],
+];
+
+async function clearDirectoryContentsAsync(targetDir, { maxAgeMs = 0 } = {}) {
+  let removedFiles = 0;
+  let freedBytes = 0;
+  let entries;
+  try {
+    entries = await fs.promises.readdir(targetDir, { withFileTypes: true });
+  } catch {
+    return { removedFiles, freedBytes };
+  }
+  const now = Date.now();
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const fullPath = path.join(targetDir, entry.name);
+    if (entry.isDirectory()) {
+      const sub = await clearDirectoryContentsAsync(fullPath, { maxAgeMs });
+      removedFiles += sub.removedFiles;
+      freedBytes += sub.freedBytes;
+      if (maxAgeMs === 0) {
+        await fs.promises.rmdir(fullPath).catch(() => {});
+      }
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    try {
+      const st = await fs.promises.stat(fullPath);
+      if (maxAgeMs > 0 && now - st.mtimeMs < maxAgeMs) continue;
+      await fs.promises.unlink(fullPath);
+      removedFiles += 1;
+      freedBytes += st.size || 0;
+    } catch {
+      // Ignore active file lock on Windows Chromium cache files
+    }
+  }
+  return { removedFiles, freedBytes };
+}
+
+async function pruneChromiumAndGeoCachesAsync({
+  activeSessionIds = null,
+  pruneChromiumCaches = true,
+  wwebjsCacheMaxAgeMs = 14 * 24 * 60 * 60 * 1000,
+  geoTileMaxAgeMs = 30 * 24 * 60 * 60 * 1000,
+} = {}) {
+  let removedFiles = 0;
+  let freedBytes = 0;
+  const activeSet = activeSessionIds instanceof Set ? activeSessionIds : null;
+
+  if (pruneChromiumCaches) {
+    const authRoot = path.resolve(getAuthStorageDir());
+    try {
+      const profileEntries = await fs.promises.readdir(authRoot, { withFileTypes: true });
+      for (const entry of profileEntries) {
+        if (!entry.isDirectory() || !entry.name.startsWith('session-')) continue;
+        const sid = entry.name.slice('session-'.length);
+        // Only prune inside non-busy sessions or disposable cache subdirectories strictly safe while idle/running.
+        const skipActiveLock = activeSet && activeSet.has(sid);
+        const profilePath = path.join(authRoot, entry.name);
+        for (const parts of CHROMIUM_DISPOSABLE_CACHE_SUBDIRS) {
+          const cacheSubDir = path.join(profilePath, ...parts);
+          const subRes = await clearDirectoryContentsAsync(cacheSubDir, {
+            // While Chromium is open on Windows, keep very fresh (< 2h) cache files to avoid lock noise.
+            maxAgeMs: skipActiveLock ? 2 * 3600 * 1000 : 0,
+          });
+          removedFiles += subRes.removedFiles;
+          freedBytes += subRes.freedBytes;
+        }
+      }
+    } catch {
+      // Ignore missing .wwebjs_auth
+    }
+  }
+
+  const wwebjsCacheDir = path.resolve(getWwebjsCacheDir());
+  try {
+    const cacheRes = await clearDirectoryContentsAsync(wwebjsCacheDir, { maxAgeMs: wwebjsCacheMaxAgeMs });
+    removedFiles += cacheRes.removedFiles;
+    freedBytes += cacheRes.freedBytes;
+  } catch {
+    // Ignore missing .wwebjs_cache
+  }
+
+  const geoDir = path.resolve(getGeoCacheStorageDir());
+  try {
+    const geoRes = await clearDirectoryContentsAsync(geoDir, { maxAgeMs: geoTileMaxAgeMs });
+    removedFiles += geoRes.removedFiles;
+    freedBytes += geoRes.freedBytes;
+  } catch {
+    // Ignore missing geo_cache
+  }
+
+  invalidateDiskMetricsCache();
+  return { removedFiles, freedBytes };
 }
 
 function enforceMediaDiskLimit(maxMb = 0, protectedRefs = new Set(), options = {}) {
@@ -744,6 +1025,10 @@ module.exports = {
   pruneOldMediaFiles,
   resolveOutboundMediaItems,
   getDirectoryDiskUsage,
+  getDirectoryDiskUsageAsync,
   getGatewayDiskMetrics,
+  getGatewayDiskMetricsAsync,
+  invalidateDiskMetricsCache,
+  pruneChromiumAndGeoCachesAsync,
   enforceMediaDiskLimit,
 };

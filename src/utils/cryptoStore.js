@@ -35,30 +35,37 @@ function resolveMasterSecretInput() {
   return 'wa-multi-gateway-dev-fallback-key-v1';
 }
 
-function deriveAesKey(secretOverride = null) {
+const keyDerivationCache = new Map();
+const MAX_KEY_DERIVATION_CACHE = 32;
+
+function getOrDeriveKey(purpose, salt, info, secretOverride = null) {
   const input = secretOverride ? String(secretOverride) : resolveMasterSecretInput();
-  return Buffer.from(
+  const cacheKey = `${purpose}:${input}`;
+  const existing = keyDerivationCache.get(cacheKey);
+  if (existing) return existing;
+
+  const derived = Buffer.from(
     crypto.hkdfSync(
       'sha256',
       Buffer.from(input, 'utf8'),
-      Buffer.from('wa-gw-enc-salt-v1', 'utf8'),
-      Buffer.from('wa-gw-aes-256-gcm', 'utf8'),
+      Buffer.from(salt, 'utf8'),
+      Buffer.from(info, 'utf8'),
       32
     )
   );
+  if (keyDerivationCache.size >= MAX_KEY_DERIVATION_CACHE) {
+    keyDerivationCache.clear();
+  }
+  keyDerivationCache.set(cacheKey, derived);
+  return derived;
+}
+
+function deriveAesKey(secretOverride = null) {
+  return getOrDeriveKey('aes', 'wa-gw-enc-salt-v1', 'wa-gw-aes-256-gcm', secretOverride);
 }
 
 function deriveHmacLookupKey(secretOverride = null) {
-  const input = secretOverride ? String(secretOverride) : resolveMasterSecretInput();
-  return Buffer.from(
-    crypto.hkdfSync(
-      'sha256',
-      Buffer.from(input, 'utf8'),
-      Buffer.from('wa-gw-hmac-salt-v1', 'utf8'),
-      Buffer.from('wa-gw-api-key-lookup', 'utf8'),
-      32
-    )
-  );
+  return getOrDeriveKey('hmac', 'wa-gw-hmac-salt-v1', 'wa-gw-api-key-lookup', secretOverride);
 }
 
 function isEncryptedSecret(val) {

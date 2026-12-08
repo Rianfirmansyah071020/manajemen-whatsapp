@@ -298,23 +298,46 @@ function getWebhookLogById(id) {
 }
 
 
+const WEBHOOK_LOG_SUMMARY_COLUMNS = `
+  id, session_id, endpoint_id, delivery_id, event, target_url,
+  http_status, response_snippet, success, attempt, max_attempts,
+  status, next_retry_at, error_message, status_reason, created_at, updated_at,
+  CASE WHEN payload_json IS NOT NULL OR payload_gzip_b64 IS NOT NULL THEN 1 ELSE 0 END AS has_payload
+`;
+
+function mapWebhookLogSummaryRow(r) {
+  return {
+    ...r,
+    success: Boolean(r.success),
+    has_payload: Boolean(r.has_payload),
+  };
+}
+
 function listWebhookLogs({ session_id, limit = 50 } = {}) {
   const db = getDb();
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 500);
   if (session_id) {
     return db
-      .prepare('SELECT * FROM webhook_logs WHERE session_id = ? ORDER BY id DESC LIMIT ?')
+      .prepare(`SELECT ${WEBHOOK_LOG_SUMMARY_COLUMNS} FROM webhook_logs WHERE session_id = ? ORDER BY id DESC LIMIT ?`)
       .all(session_id, safeLimit)
-      .map((r) => ({ ...r, success: Boolean(r.success) }));
+      .map(mapWebhookLogSummaryRow);
   }
   return db
-    .prepare('SELECT * FROM webhook_logs ORDER BY id DESC LIMIT ?')
+    .prepare(`SELECT ${WEBHOOK_LOG_SUMMARY_COLUMNS} FROM webhook_logs ORDER BY id DESC LIMIT ?`)
     .all(safeLimit)
-    .map((r) => ({ ...r, success: Boolean(r.success) }));
+    .map(mapWebhookLogSummaryRow);
 }
 
 
-function queryWebhookLogs({ session_id, success, event = '', page = 1, limit = 25 } = {}) {
+function queryWebhookLogs({
+  session_id,
+  success,
+  status = '',
+  endpoint_id = null,
+  event = '',
+  page = 1,
+  limit = 25,
+} = {}) {
   const db = getDb();
   const clauses = [];
   const params = {};
@@ -329,6 +352,14 @@ function queryWebhookLogs({ session_id, success, event = '', page = 1, limit = 2
       params.success = parsedBool ? 1 : 0;
     }
   }
+  if (status && ['delivered', 'retrying', 'queued', 'dead_letter', 'failed', 'skipped'].includes(String(status).trim())) {
+    clauses.push('status = @status');
+    params.status = String(status).trim();
+  }
+  if (endpoint_id !== undefined && endpoint_id !== '' && endpoint_id !== null && Number.isFinite(Number(endpoint_id))) {
+    clauses.push('endpoint_id = @endpoint_id');
+    params.endpoint_id = Number(endpoint_id);
+  }
   if (event && String(event).trim()) {
     clauses.push("event LIKE @event ESCAPE '\\'");
     params.event = `%${escapeLikePattern(String(event).trim())}%`;
@@ -337,9 +368,13 @@ function queryWebhookLogs({ session_id, success, event = '', page = 1, limit = 2
   const total = db.prepare(`SELECT COUNT(*) AS cnt FROM webhook_logs ${whereSql}`).get(params).cnt;
   const pg = buildPaginationMeta(total, page, limit, 200);
   const rows = db
-    .prepare(`SELECT * FROM webhook_logs ${whereSql} ORDER BY id DESC LIMIT @limit OFFSET @offset`)
+    .prepare(
+      `SELECT ${WEBHOOK_LOG_SUMMARY_COLUMNS}
+       FROM webhook_logs ${whereSql}
+       ORDER BY id DESC LIMIT @limit OFFSET @offset`
+    )
     .all({ ...params, limit: pg.limit, offset: pg.offset })
-    .map((r) => ({ ...r, success: Boolean(r.success) }));
+    .map(mapWebhookLogSummaryRow);
   return { rows, total: pg.total, page: pg.page, limit: pg.limit, totalPages: pg.totalPages };
 }
 
@@ -743,20 +778,51 @@ function deleteBackupHistoryById(id) {
 function pruneBackupHistoryRecords(keepCount = 14) {
   const db = getDb();
   const safeKeep = Math.max(1, Math.floor(Number(keepCount) || 14));
-  const stale = db
+  const staleRegular = db
     .prepare(
       `SELECT id, filename, file_path FROM backup_history
-       WHERE status = 'completed'
+       WHERE status = 'completed' AND trigger_type != 'pre_restore'
        ORDER BY id DESC LIMIT -1 OFFSET ?`
     )
     .all(safeKeep);
+  const stalePreRestore = db
+    .prepare(
+      `SELECT id, filename, file_path FROM backup_history
+       WHERE status = 'completed' AND trigger_type = 'pre_restore'
+       ORDER BY id DESC LIMIT -1 OFFSET 5`
+    )
+    .all();
+  const staleFailed = db
+    .prepare(
+      `SELECT id, filename, file_path FROM backup_history
+       WHERE status = 'failed' AND created_at < datetime('now', '-7 days')`
+    )
+    .all();
+  const stale = [...staleRegular, ...stalePreRestore, ...staleFailed];
   if (stale.length > 0) {
     const delStmt = db.prepare('DELETE FROM backup_history WHERE id = ?');
-    for (const r of stale) {
-      delStmt.run(r.id);
-    }
+    const tx = db.transaction((rows) => {
+      for (const r of rows) {
+        delStmt.run(r.id);
+      }
+    });
+    tx(stale);
   }
   return stale;
+}
+
+
+function vacuumDatabase() {
+  const db = getDb();
+  const before = core.getDbStatsMeta();
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } catch {
+    // Ignore wal checkpoint issues on in-memory DBs
+  }
+  db.exec('VACUUM');
+  const after = core.getDbStatsMeta();
+  return { before, after };
 }
 
 

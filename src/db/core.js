@@ -86,6 +86,34 @@ function invalidateMessageTokenCache() {
 }
 
 
+let cacheInvalidationPublisher = null;
+
+function setCacheInvalidationPublisher(fn) {
+  cacheInvalidationPublisher = typeof fn === 'function' ? fn : null;
+}
+
+function publishRuntimeCacheInvalidation(scope = 'all') {
+  if (cacheInvalidationPublisher) {
+    try {
+      cacheInvalidationPublisher(scope);
+    } catch {}
+  }
+}
+
+function invalidateRuntimeCaches(scope = 'all') {
+  if (scope === 'all' || scope === 'summary' || scope === 'analytics') {
+    invalidateGatewaySummaryStatsCache();
+  }
+  if (scope === 'all' || scope === 'tokens') {
+    invalidateMessageTokenCache();
+  }
+  if (scope === 'all' || scope === 'settings') {
+    state.settingsCache.clear();
+    state.settingsCacheLoaded = false;
+  }
+}
+
+
 function parseStrictBoolean(val, fallback = undefined) {
   if (val === undefined || val === null || val === '') return fallback;
   if (typeof val === 'boolean') return val;
@@ -259,6 +287,7 @@ function setGatewaySettings(entries = {}) {
   for (const [k, strVal] of pendingCacheUpdates) {
     state.settingsCache.set(k, strVal);
   }
+  publishRuntimeCacheInvalidation('settings');
   return getAllGatewaySettings();
 }
 
@@ -295,6 +324,9 @@ module.exports = {
   SUMMARY_STATS_TTL_MS,
   invalidateGatewaySummaryStatsCache,
   invalidateMessageTokenCache,
+  invalidateRuntimeCaches,
+  setCacheInvalidationPublisher,
+  publishRuntimeCacheInvalidation,
   parseStrictBoolean,
   normalizeSqliteDateStr,
   buildPaginationMeta,

@@ -6,7 +6,14 @@ const { VALID_API_SCOPES, resolveApiKeyCredential, resolveAuthFromRequest } = re
 const { sendServerError } = require('../utils/errorSanitizer');
 
 const loginLimiter = new AuthService.LoginRateLimiter();
-const registerLimiter = new AuthService.SlidingRateLimiter(10, 10 * 60 * 1000);
+const loginIpLimiter = new AuthService.SlidingRateLimiter(
+  Math.max(0, Number(process.env.LOGIN_IP_RATE_LIMIT_MAX ?? 40) || 0),
+  5 * 60 * 1000
+);
+const registerLimiter = new AuthService.SlidingRateLimiter(
+  Math.max(0, Number(process.env.REGISTER_IP_RATE_LIMIT_MAX ?? 25) || 0),
+  10 * 60 * 1000
+);
 
 function getPublicRegistrationConfig() {
   const enabled = db.getGatewaySetting('allow_public_registration', 'true') !== 'false';
@@ -82,7 +89,7 @@ async function loginWithApiKey(req, res) {
     }
     const clientIp = req.ip || req.socket?.remoteAddress || null;
     const rateKey = `key:${clientIp || 'local'}`;
-    if (!loginLimiter.check(rateKey).allowed) {
+    if (!(await loginLimiter.checkAsync(rateKey)).allowed) {
       return res.status(429).json({
         success: false,
         error: 'Terlalu banyak percobaan login API key gagal. Tunggu 5 menit.',
@@ -90,13 +97,13 @@ async function loginWithApiKey(req, res) {
     }
     const resolved = resolveApiKeyCredential(rawKey, clientIp);
     if (!resolved || !resolved.ok) {
-      loginLimiter.recordFailure(rateKey);
+      await loginLimiter.recordFailureAsync(rateKey);
       return res.status(401).json({
         success: false,
         error: resolved?.error || 'API Key tidak valid atau ditolak',
       });
     }
-    loginLimiter.clear(rateKey);
+    await loginLimiter.clearAsync(rateKey);
     const keyDigest = cryptoStore.hmacSha256Hex(rawKey);
     const { token, expiresInSeconds, expiresAt } = AuthService.signApiKeyToken(resolved.auth, keyDigest);
     setAuthCookie(req, res, token, expiresInSeconds);
@@ -134,7 +141,7 @@ function verifyUserTotpOrRecovery(userRow, rawCode) {
   return { ok: false, usedRecovery: false };
 }
 
-function issueUserLoginSuccess(req, res, userRow) {
+async function issueUserLoginSuccess(req, res, userRow) {
   const safeUser = db.getUserById(userRow.id);
   const { token, jti, expiresInSeconds, expiresAt } = AuthService.signToken(safeUser);
   db.createAuthSession({
@@ -146,7 +153,7 @@ function issueUserLoginSuccess(req, res, userRow) {
   });
   setAuthCookie(req, res, token, expiresInSeconds);
   const usingDefaultPassword =
-    userRow.role === 'admin' && AuthService.isDefaultAdminPasswordHash(userRow.password_hash);
+    userRow.role === 'admin' && (await AuthService.isDefaultAdminPasswordHashAsync(userRow.password_hash));
 
   return res.json({
     success: true,
@@ -175,7 +182,7 @@ async function completeLoginAfterTotpCheck(req, res, userRow, rateKey, supplied2
     }
     const totpCheck = verifyUserTotpOrRecovery(userRow, supplied2faCode);
     if (!totpCheck.ok) {
-      loginLimiter.recordFailure(rateKey);
+      await loginLimiter.recordFailureAsync(rateKey);
       db.recordFailedLogin(userRow.id, {
         maxAttempts: AuthService.MAX_LOGIN_FAILURES,
         lockMinutes: AuthService.ACCOUNT_LOCK_MINUTES,
@@ -193,7 +200,7 @@ async function completeLoginAfterTotpCheck(req, res, userRow, rateKey, supplied2
       });
     }
   }
-  loginLimiter.clear(rateKey);
+  await loginLimiter.clearAsync(rateKey);
   db.touchUserLogin(userRow.id);
   db.createAuditLog({
     actor: `user:${userRow.username}`,
@@ -224,8 +231,17 @@ async function login(req, res) {
       });
     }
 
+    const ipRate = await loginIpLimiter.checkAndHitAsync(`loginip:${req.ip || 'local'}`);
+    if (!ipRate.allowed) {
+      res.setHeader('Retry-After', String(ipRate.retryAfterSeconds));
+      return res.status(429).json({
+        success: false,
+        error: `Terlalu banyak permintaan login dari IP ini. Coba lagi dalam ${ipRate.retryAfterSeconds} detik.`,
+      });
+    }
+
     const rateKey = `${req.ip || 'local'}:${username.toLowerCase()}`;
-    const check = loginLimiter.check(rateKey);
+    const check = await loginLimiter.checkAsync(rateKey);
     if (!check.allowed) {
       res.setHeader('Retry-After', String(check.retryAfterSeconds));
       return res.status(429).json({
@@ -251,7 +267,7 @@ async function login(req, res) {
       ? await AuthService.verifyPasswordAsync(password, userRow.password_hash)
       : await AuthService.verifyDummyPasswordAsync(password);
     if (!userRow || !passwordMatches) {
-      loginLimiter.recordFailure(rateKey);
+      await loginLimiter.recordFailureAsync(rateKey);
       if (userRow) {
         db.recordFailedLogin(userRow.id, {
           maxAttempts: AuthService.MAX_LOGIN_FAILURES,
@@ -296,7 +312,7 @@ async function register(req, res) {
     }
 
     const rateKey = `reg:${req.ip || 'local'}`;
-    const rate = registerLimiter.checkAndHit(rateKey);
+    const rate = await registerLimiter.checkAndHitAsync(rateKey);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(rate.retryAfterSeconds));
       return res.status(429).json({
@@ -674,7 +690,7 @@ async function status(req, res) {
       });
     }
     const usingDefaultPassword =
-      user.role === 'admin' && AuthService.isDefaultAdminPasswordHash(userAuth.password_hash);
+      user.role === 'admin' && (await AuthService.isDefaultAdminPasswordHashAsync(userAuth.password_hash));
     return res.json({
       success: true,
       authenticated: true,
@@ -709,7 +725,7 @@ async function me(req, res) {
       return res.status(401).json({ success: false, error: 'Akun tidak ditemukan' });
     }
     const usingDefaultPassword =
-      user.role === 'admin' && AuthService.isDefaultAdminPasswordHash(userAuth.password_hash);
+      user.role === 'admin' && (await AuthService.isDefaultAdminPasswordHashAsync(userAuth.password_hash));
     return res.json({
       success: true,
       data: {
@@ -881,7 +897,7 @@ async function verify2faLogin(req, res) {
       }
     }
     const rateKey = `${req.ip || 'local'}:2fa:${userRow.username.toLowerCase()}`;
-    const check = loginLimiter.check(rateKey);
+    const check = await loginLimiter.checkAsync(rateKey);
     if (!check.allowed) {
       res.setHeader('Retry-After', String(check.retryAfterSeconds));
       return res.status(429).json({
@@ -891,7 +907,7 @@ async function verify2faLogin(req, res) {
     }
     const verified = verifyUserTotpOrRecovery(userRow, code);
     if (!verified.ok) {
-      loginLimiter.recordFailure(rateKey);
+      await loginLimiter.recordFailureAsync(rateKey);
       db.recordFailedLogin(userRow.id, {
         maxAttempts: AuthService.MAX_LOGIN_FAILURES,
         lockMinutes: AuthService.ACCOUNT_LOCK_MINUTES,
@@ -905,7 +921,7 @@ async function verify2faLogin(req, res) {
       });
       return res.status(401).json({ success: false, error: 'Kode Authenticator atau recovery code salah' });
     }
-    loginLimiter.clear(rateKey);
+    await loginLimiter.clearAsync(rateKey);
     db.touchUserLogin(userRow.id);
     db.createAuditLog({
       actor: `user:${userRow.username}`,
@@ -914,7 +930,7 @@ async function verify2faLogin(req, res) {
       detail: verified.usedRecovery ? 'Login 2FA via recovery code' : 'Login 2FA via TOTP',
       ip_address: req.ip || null,
     });
-    return issueUserLoginSuccess(req, res, userRow);
+    return await issueUserLoginSuccess(req, res, userRow);
   } catch (err) {
     return sendServerError(res, err);
   }

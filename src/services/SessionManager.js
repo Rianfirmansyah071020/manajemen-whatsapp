@@ -11,6 +11,7 @@ const AutoReplySmartEngine = require('./AutoReplySmartEngine');
 const FlowEngineService = require('./FlowEngineService');
 const { appendFileLog } = require('../utils/logger');
 const mediaStore = require('../utils/mediaStore');
+const { buildVcardText } = require('../utils/richPayload');
 const { WwebjsDriver } = require('./drivers/WwebjsDriver');
 const { CloudApiDriver } = require('./drivers/CloudApiDriver');
 const { getDriverCapabilities } = require('./drivers/WaTransportAdapter');
@@ -40,6 +41,8 @@ class SessionManager {
     this.wakeLocks = new Map();
     this.sessionGenerations = new Map();
     this.reconnectTimers = new Map();
+    this.authReadyTimers = new Map();
+    this.initWatchdogTimers = new Map();
     this.autoReplyCooldowns = new Map();
     this.callReplyCooldowns = new Map();
     this.numberIdCache = new Map();
@@ -90,7 +93,7 @@ class SessionManager {
   }
 
   getAuthBasePath() {
-    return path.resolve(process.env.WA_AUTH_PATH || './.wwebjs_auth');
+    return path.resolve(process.env.WA_AUTH_PATH || process.env.WWEBJS_AUTH_PATH || './.wwebjs_auth');
   }
 
   getState(sessionId) {
@@ -155,6 +158,165 @@ class SessionManager {
       clearTimeout(timer);
       this.reconnectTimers.delete(sessionId);
     }
+  }
+
+  _clearInitWatchdogTimer(sessionId) {
+    const timer = this.initWatchdogTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.initWatchdogTimers.delete(sessionId);
+    }
+  }
+
+  _clearAuthReadyTimers(sessionId) {
+    const entry = this.authReadyTimers.get(sessionId);
+    if (entry) {
+      if (entry.probeTimer) clearTimeout(entry.probeTimer);
+      if (entry.timeoutTimer) clearTimeout(entry.timeoutTimer);
+      this.authReadyTimers.delete(sessionId);
+    }
+  }
+
+  _handleSessionReady(sessionId, client, expectedGen, onBindExtra = null) {
+    if (
+      !this._isCurrentGeneration(sessionId, expectedGen) ||
+      (typeof db.isDbOpen === 'function' && !db.isDbOpen())
+    ) {
+      return false;
+    }
+    const existingState = this.getState(sessionId);
+    if (existingState.status === 'connected' && this.clients.get(sessionId) === client) {
+      this._clearInitWatchdogTimer(sessionId);
+      this._clearAuthReadyTimers(sessionId);
+      return false;
+    }
+
+    this._clearInitWatchdogTimer(sessionId);
+    this._clearAuthReadyTimers(sessionId);
+    const phoneNumber = client.info?.wid?.user || null;
+    const pushname = client.info?.pushname || null;
+    const platform = client.info?.platform || null;
+
+    this._setState(sessionId, {
+      status: 'connected',
+      qrDataUrl: null,
+      qrExpiresAt: null,
+      loadingPercent: 100,
+      qrRetries: 0,
+      reconnectAttempts: 0,
+      lastError: null,
+      manualStop: false,
+    });
+
+    const session = db.updateSessionStatus(sessionId, 'connected', {
+      phone_number: phoneNumber,
+      device_platform: platform,
+      device_pushname: pushname,
+      touchLastActive: true,
+    });
+
+    QueueService.ensureSessionQueue(sessionId);
+    QueueService.resumeSessionQueue(sessionId, { onlyIfAutoPaused: true }).catch(() => {});
+    if (typeof onBindExtra === 'function') {
+      onBindExtra();
+    }
+    this._emit('session:ready', {
+      session_id: sessionId,
+      phone_number: phoneNumber,
+      pushname,
+      platform,
+    });
+    this._emitStatus(sessionId, 'connected', {
+      phone_number: phoneNumber || session?.phone_number || null,
+      pushname,
+      platform,
+    });
+    this._emitLog(sessionId, 'success', `Terhubung sebagai ${phoneNumber || sessionId}`);
+    WebhookService.dispatch(session, 'session.ready', {
+      phone_number: phoneNumber,
+      pushname,
+      platform,
+    }).catch(() => {});
+
+    if (String(process.env.DISABLE_AUTO_HISTORY_SYNC || '').toLowerCase() !== 'true') {
+      this.syncSessionHistory(sessionId, { chatLimit: 12, messagesPerChat: 15, silent: true }).catch(() => {});
+    }
+    return true;
+  }
+
+  _scheduleAuthReadyWatchdog(sessionId, client, expectedGen, onBindExtra = null) {
+    this._clearAuthReadyTimers(sessionId);
+    const probeMs = Math.max(5000, Number(process.env.SESSION_AUTH_READY_PROBE_MS ?? 45000) || 45000);
+    const timeoutMs = Math.max(probeMs + 5000, Number(process.env.SESSION_AUTH_READY_TIMEOUT_MS ?? 240000) || 240000);
+
+    const probeTimer = setTimeout(async () => {
+      if (
+        this.shuttingDown ||
+        !this._isCurrentGeneration(sessionId, expectedGen) ||
+        this.clients.get(sessionId) !== client ||
+        this.getState(sessionId).status !== 'authenticated'
+      ) {
+        return;
+      }
+      try {
+        const waState =
+          typeof client.getState === 'function'
+            ? await Promise.race([client.getState(), sleep(5000).then(() => null)])
+            : null;
+        if (
+          !this._isCurrentGeneration(sessionId, expectedGen) ||
+          this.clients.get(sessionId) !== client ||
+          this.getState(sessionId).status !== 'authenticated'
+        ) {
+          return;
+        }
+        if (waState === 'CONNECTED' && client.info?.wid?.user) {
+          this._emitLog(sessionId, 'info', 'WhatsApp Web terdeteksi CONNECTED, menyinkronkan status terhubung');
+          this._handleSessionReady(sessionId, client, expectedGen, onBindExtra);
+        }
+      } catch {
+        // Ignore transient probe failures; full timeout watchdog handles persistent hangs.
+      }
+    }, probeMs);
+    probeTimer.unref?.();
+
+    const timeoutTimer = setTimeout(async () => {
+      const entry = this.authReadyTimers.get(sessionId);
+      if (entry?.timeoutTimer === timeoutTimer) {
+        this.authReadyTimers.delete(sessionId);
+      }
+      if (
+        this.shuttingDown ||
+        !this._isCurrentGeneration(sessionId, expectedGen) ||
+        this.clients.get(sessionId) !== client
+      ) {
+        return;
+      }
+      const st = this.getState(sessionId);
+      if (st.status !== 'authenticated' || st.manualStop) {
+        return;
+      }
+      this._emitLog(
+        sessionId,
+        'warn',
+        `Sesi tertahan pada sinkronisasi setelah autentikasi melebihi ${Math.round(timeoutMs / 1000)} detik; memulihkan ulang`
+      );
+      this._setState(sessionId, {
+        status: 'disconnected',
+        lastError: 'Sinkronisasi setelah autentikasi melewati batas waktu',
+      });
+      if (typeof db.isDbOpen !== 'function' || db.isDbOpen()) {
+        db.updateSessionStatus(sessionId, 'disconnected');
+      }
+      this._emitStatus(sessionId, 'disconnected');
+      await this._destroyClientInstance(sessionId, client);
+      if (!this.shuttingDown && this._isCurrentGeneration(sessionId, expectedGen)) {
+        this._scheduleReconnect(sessionId, expectedGen);
+      }
+    }, timeoutMs);
+    timeoutTimer.unref?.();
+
+    this.authReadyTimers.set(sessionId, { probeTimer, timeoutTimer });
   }
 
   async _buildMessageMedia(spec = {}) {
@@ -226,6 +388,8 @@ class SessionManager {
   }
 
   async _destroyClientInstance(sessionId, targetClient = null) {
+    this._clearInitWatchdogTimer(sessionId);
+    this._clearAuthReadyTimers(sessionId);
     const client = targetClient || this.clients.get(sessionId);
     if (!client) return;
 
@@ -277,7 +441,7 @@ class SessionManager {
     if (!fs.existsSync(sessionDir)) return 0;
 
     let cleaned = 0;
-    const lockNames = ['SingletonLock', 'SingletonCookie', 'SingletonSocket'];
+    const lockNames = ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'DevToolsActivePort', 'lockfile'];
     for (const dir of [sessionDir, path.join(sessionDir, 'Default')]) {
       if (!fs.existsSync(dir)) continue;
       for (const lockName of lockNames) {
@@ -436,6 +600,7 @@ class SessionManager {
       if (!this._isCurrentGeneration(sessionId, gen) || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
         return;
       }
+      this._clearInitWatchdogTimer(sessionId);
       bindPupDisconnect();
       const state = this.getState(sessionId);
       const nextRetries = (state.qrRetries || 0) + 1;
@@ -455,6 +620,11 @@ class SessionManager {
           'warn',
           'Batas refresh QR tercapai. Browser dihentikan untuk menghemat memori.'
         );
+        WebhookService.dispatchAdminAlert('admin.session_qr_timeout', {
+          severity: 'warning',
+          session_id: sessionId,
+          reason: 'QR_TIMEOUT',
+        }).catch(() => {});
         await this._destroyClientInstance(sessionId, client);
         return;
       }
@@ -512,6 +682,7 @@ class SessionManager {
       if (!this._isCurrentGeneration(sessionId, gen) || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
         return;
       }
+      this._clearInitWatchdogTimer(sessionId);
       bindPupDisconnect();
       this.wwebjsDriver.attachProxyAuthentication(client).catch(() => {});
       this._setState(sessionId, {
@@ -524,12 +695,14 @@ class SessionManager {
       this._emitStatus(sessionId, 'authenticated');
       this._emitLog(sessionId, 'info', 'Autentikasi berhasil, sinkronisasi sesi dimulai');
       WebhookService.dispatch(session, 'session.authenticated', {}).catch(() => {});
+      this._scheduleAuthReadyWatchdog(sessionId, client, gen, bindPupDisconnect);
     });
 
     client.on('auth_failure', async (msg) => {
       if (!this._isCurrentGeneration(sessionId, gen) || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
         return;
       }
+      this._clearAuthReadyTimers(sessionId);
       const reason = msg || 'Autentikasi gagal';
       this._setState(sessionId, {
         status: 'auth_failed',
@@ -550,51 +723,7 @@ class SessionManager {
     });
 
     client.on('ready', () => {
-      if (!this._isCurrentGeneration(sessionId, gen) || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
-        return;
-      }
-      const phoneNumber = client.info?.wid?.user || null;
-      const pushname = client.info?.pushname || null;
-      const platform = client.info?.platform || null;
-
-      this._setState(sessionId, {
-        status: 'connected',
-        qrDataUrl: null,
-        qrExpiresAt: null,
-        loadingPercent: 100,
-        qrRetries: 0,
-        reconnectAttempts: 0,
-        lastError: null,
-        manualStop: false,
-      });
-
-      const session = db.updateSessionStatus(sessionId, 'connected', {
-        phone_number: phoneNumber,
-        device_platform: platform,
-        device_pushname: pushname,
-        touchLastActive: true,
-      });
-
-      QueueService.ensureSessionQueue(sessionId);
-      QueueService.resumeSessionQueue(sessionId, { onlyIfAutoPaused: true }).catch(() => {});
-      bindPupDisconnect();
-      this._emit('session:ready', {
-        session_id: sessionId,
-        phone_number: phoneNumber,
-        pushname,
-        platform,
-      });
-      this._emitStatus(sessionId, 'connected', { pushname, platform });
-      this._emitLog(sessionId, 'success', `Terhubung sebagai ${phoneNumber || sessionId}`);
-      WebhookService.dispatch(session, 'session.ready', {
-        phone_number: phoneNumber,
-        pushname,
-        platform,
-      }).catch(() => {});
-
-      if (String(process.env.DISABLE_AUTO_HISTORY_SYNC || '').toLowerCase() !== 'true') {
-        this.syncSessionHistory(sessionId, { chatLimit: 12, messagesPerChat: 15, silent: true }).catch(() => {});
-      }
+      this._handleSessionReady(sessionId, client, gen, bindPupDisconnect);
     });
 
     client.on('message', async (msg) => {
@@ -1000,6 +1129,13 @@ class SessionManager {
 
       if (!isTerminal && (state.reconnectAttempts || 0) < maxReconnectRetries) {
         this._scheduleReconnect(sessionId, gen, maxReconnectRetries);
+      } else if (!isTerminal && (state.reconnectAttempts || 0) >= maxReconnectRetries) {
+        WebhookService.dispatchAdminAlert('admin.session_reconnect_exhausted', {
+          severity: 'error',
+          session_id: sessionId,
+          reason: reasonStr,
+          attempts: state.reconnectAttempts || 0,
+        }).catch(() => {});
       }
     });
   }
@@ -1833,6 +1969,44 @@ class SessionManager {
       this.clients.set(sessionId, client);
       this._bindClientEvents(sessionId, client, expectedGen);
 
+      const initTimeoutMs = Number(process.env.SESSION_INIT_TIMEOUT_MS ?? 90000);
+      if (Number.isFinite(initTimeoutMs) && initTimeoutMs > 0) {
+        this._clearInitWatchdogTimer(sessionId);
+        const initWatchTimer = setTimeout(async () => {
+          if (this.initWatchdogTimers.get(sessionId) === initWatchTimer) {
+            this.initWatchdogTimers.delete(sessionId);
+          }
+          if (
+            this.shuttingDown ||
+            !this._isCurrentGeneration(sessionId, expectedGen) ||
+            this.clients.get(sessionId) !== client
+          ) {
+            return;
+          }
+          const stNow = this.getState(sessionId);
+          if (stNow.status !== 'connecting' || stNow.manualStop) return;
+          this._emitLog(
+            sessionId,
+            'warn',
+            `Inisialisasi browser tertahan pada status connecting melebihi ${Math.round(initTimeoutMs / 1000)} detik; memulihkan ulang`
+          );
+          this._setState(sessionId, {
+            status: 'disconnected',
+            lastError: 'Inisialisasi browser melewati batas waktu',
+          });
+          if (typeof db.isDbOpen !== 'function' || db.isDbOpen()) {
+            db.updateSessionStatus(sessionId, 'disconnected');
+          }
+          this._emitStatus(sessionId, 'disconnected');
+          await this._destroyClientInstance(sessionId, client);
+          if (!this.shuttingDown && this._isCurrentGeneration(sessionId, expectedGen)) {
+            this._scheduleReconnect(sessionId, expectedGen);
+          }
+        }, initTimeoutMs);
+        initWatchTimer.unref?.();
+        this.initWatchdogTimers.set(sessionId, initWatchTimer);
+      }
+
       const launchPromise = client
         .initialize()
         .then(async () => {
@@ -1973,17 +2147,49 @@ class SessionManager {
       return { hibernated: [] };
     }
     const sessions = db.getAllSessions();
+    const maxBrowserMb = Number(
+      db.getGatewaySetting('max_browser_rss_mb', process.env.MAX_BROWSER_RSS_MB || '0')
+    ) || 0;
     const hibernated = [];
     const now = Date.now();
     for (const s of sessions) {
       if (this.shuttingDown) break;
       const idleMin = Number(s.idle_hibernate_minutes || 0);
-      if (!idleMin || idleMin <= 0) continue;
       if ((s.driver_type || 'wwebjs') === 'cloud_api') continue;
       const runtime = this.getState(s.session_id);
       if (s.status !== 'connected' && runtime.status !== 'connected') continue;
       if (!this.clients.has(s.session_id)) continue;
       if ((this.activeOutboundSends.get(s.session_id) || 0) > 0) continue;
+
+      if (maxBrowserMb > 0) {
+        const client = this.clients.get(s.session_id);
+        try {
+          if (typeof client?.pupPage?.metrics === 'function') {
+            const pageMetrics = await Promise.race([
+              client.pupPage.metrics(),
+              sleep(2500).then(() => null),
+            ]);
+            const jsHeapMb = Number(pageMetrics?.JSHeapUsedSize || 0) / (1024 * 1024);
+            if (jsHeapMb > maxBrowserMb) {
+              const qStatsMem = await QueueService.getStats(s.session_id).catch(() => null);
+              const qDataMem = qStatsMem?.queues?.[s.session_id];
+              if (!qDataMem || (qDataMem.waiting === 0 && qDataMem.active === 0)) {
+                this._emitLog(
+                  s.session_id,
+                  'warn',
+                  `Memori JS browser (${Math.round(jsHeapMb)} MB) melebihi batas ${maxBrowserMb} MB; mendaur ulang instance browser`
+                );
+                await this.restartSession(s.session_id).catch(() => {});
+                continue;
+              }
+            }
+          }
+        } catch {
+          // Ignore transient CDP metric probe errors
+        }
+      }
+
+      if (!idleMin || idleMin <= 0) continue;
 
       const lastRaw = s.last_activity_at || s.last_active || s.updated_at || s.created_at;
       const lastMs = lastRaw ? Date.parse(`${String(lastRaw).replace(' ', 'T')}Z`) : NaN;
@@ -2013,14 +2219,15 @@ class SessionManager {
     let processedMessages = 0;
 
     for (const st of normalized.statuses) {
-      const updated = db.updateMessageLogByWaId(st.waMessageId, st.status, sessionId);
+      const errSummary = Array.isArray(st.errors) && st.errors.length > 0
+        ? st.errors
+            .map((e) => e?.message || e?.title || (e?.code ? `Cloud API Error ${e.code}` : ''))
+            .filter(Boolean)
+            .join('; ')
+        : null;
+      const updated = db.updateMessageLogByWaId(st.waMessageId, st.status, sessionId, errSummary);
       if (updated) {
         this._emit('message:status', updated);
-        if (updated.campaign_id && typeof db.syncCampaignDeliveryCounters === 'function') {
-          try {
-            db.syncCampaignDeliveryCounters(updated.campaign_id);
-          } catch {}
-        }
       }
       WebhookService.dispatch(session, 'message.ack', {
         id: st.waMessageId,
@@ -2042,13 +2249,42 @@ class SessionManager {
       }
       this.inFlightInboundWaIds.add(flightKey);
       try {
+        let savedInboundMedia = null;
+        if (msg.hasMedia && msg.mediaId) {
+          try {
+            const dl = await this.cloudApiDriver.downloadMedia(session, msg.mediaId);
+            if (dl?.buffer?.length > 0) {
+              const effectiveMime = dl.mimetype || msg.mediaMime || 'application/octet-stream';
+              if (mediaStore.isAllowedMediaMime(effectiveMime)) {
+                const stored = await mediaStore.storeBase64MediaAsync({
+                  base64: dl.buffer.toString('base64'),
+                  mimetype: effectiveMime,
+                  filename:
+                    msg.mediaFilename ||
+                    `cloud-${msg.mediaId}${mediaStore.inferExtension('', effectiveMime)}`,
+                  subdir: 'inbound',
+                });
+                savedInboundMedia = stored;
+              }
+            }
+          } catch (mediaErr) {
+            this._emitLog(sessionId, 'warn', `Gagal mengunduh media inbound Cloud API (${msg.mediaId}): ${mediaErr.message}`);
+          }
+        }
+
         const logEntry = db.createMessageLog({
           session_id: sessionId,
           direction: 'inbound',
           target_number: msg.fromDigits || msg.from,
           sender_jid: msg.from,
-          message_type: msg.messageType || 'text',
+          message_type: savedInboundMedia ? msg.messageType || 'media' : msg.messageType || 'text',
           content: msg.body || '',
+          media_url: savedInboundMedia?.mediaRef || null,
+          media_mime: savedInboundMedia?.mimetype || msg.mediaMime || null,
+          media_filename: savedInboundMedia?.filename || msg.mediaFilename || null,
+          media_items: savedInboundMedia
+            ? [{ url: savedInboundMedia.mediaRef, mimetype: savedInboundMedia.mimetype, filename: savedInboundMedia.filename }]
+            : [],
           quoted_message_id: msg.quotedMessageId || null,
           status: 'received',
           wa_message_id: waMessageId,
@@ -2071,7 +2307,9 @@ class SessionManager {
           body: msg.body || '',
           preview: msg.body || '',
           type: msg.messageType || 'text',
-          hasMedia: false,
+          hasMedia: Boolean(savedInboundMedia),
+          mediaUrl: savedInboundMedia?.mediaRef || null,
+          mimetype: savedInboundMedia?.mimetype || msg.mediaMime || null,
           timestamp: msg.timestamp,
         }).catch(() => {});
 
@@ -2301,7 +2539,8 @@ class SessionManager {
 
   async sendMessage(sessionId, payload) {
     const sessionRecord =
-      typeof db.isDbOpen !== 'function' || db.isDbOpen() ? db.getSessionById(sessionId) : null;
+      payload._sessionRecord ||
+      (typeof db.isDbOpen !== 'function' || db.isDbOpen() ? db.getSessionById(sessionId) : null);
     if ((sessionRecord?.driver_type || 'wwebjs') === 'cloud_api') {
       const state = this.getState(sessionId);
       if (state.status !== 'connected' && sessionRecord.status !== 'connected') {
@@ -2316,7 +2555,9 @@ class SessionManager {
         for (const wid of result.waMessageIds || []) {
           this._trackGatewaySentWaId(wid);
         }
-        db.touchSessionActivity(sessionId);
+        if (!payload._skipSessionTouch) {
+          db.touchSessionActivity(sessionId);
+        }
         const digits = normalizePhoneDigits(String(result.to || '').split('@')[0]);
         if (digits) {
           try {
@@ -2464,18 +2705,11 @@ class SessionManager {
         payload.contact &&
         (payload.contact.vcard || (payload.contact.name && payload.contact.phone))
       ) {
-        let vcardText = String(payload.contact.vcard || '').trim();
-        if (!vcardText) {
-          const cleanName = String(payload.contact.name).replace(/[\r\n]/g, ' ').trim();
-          const cleanPhone = normalizePhoneDigits(payload.contact.phone);
-          vcardText = [
-            'BEGIN:VCARD',
-            'VERSION:3.0',
-            `FN:${cleanName}`,
-            `TEL;type=CELL;type=VOICE;waid=${cleanPhone}:+${cleanPhone}`,
-            'END:VCARD',
-          ].join('\n');
-        }
+        const cleanPhone = payload.contact.phone ? normalizePhoneDigits(payload.contact.phone) : '';
+        const vcardText = buildVcardText({
+          ...payload.contact,
+          ...(cleanPhone ? { phone: cleanPhone } : {}),
+        });
         const msgRes = await client.sendMessage(chatId, vcardText, {
           ...baseSendOptions,
           parseVCards: true,
@@ -2584,7 +2818,9 @@ class SessionManager {
         } catch {}
       }
     }
-    db.touchSessionActivity(sessionId);
+    if (!payload._skipSessionTouch) {
+      db.touchSessionActivity(sessionId);
+    }
 
     return {
       waMessageId: sentIds[0] || sentMsg?.id?._serialized || null,
@@ -2594,16 +2830,53 @@ class SessionManager {
     };
   }
 
+  async _resolveClientMessageForAction(sessionId, client, waMessageId) {
+    if (!client || !waMessageId) return null;
+    if (typeof client.getMessageById === 'function') {
+      const direct = await client.getMessageById(waMessageId).catch(() => null);
+      if (direct) return direct;
+    }
+    if (typeof db.getMessageLogByWaId === 'function' && typeof client.getChatById === 'function') {
+      const logRow = db.getMessageLogByWaId(waMessageId, sessionId);
+      const rawPeer = logRow?.sender_jid || logRow?.target_number || '';
+      const jid = this._resolveChatJid(rawPeer);
+      if (jid) {
+        const chat = await client.getChatById(jid).catch(() => null);
+        if (chat && typeof chat.fetchMessages === 'function') {
+          const msgs = await chat.fetchMessages({ limit: 50 }).catch(() => []);
+          const found = msgs.find((m) => m?.id?._serialized === waMessageId);
+          if (found) return found;
+        }
+      }
+    }
+    return null;
+  }
+
   async reactToMessage(sessionId, waMessageId, emoji = '') {
+    const sessionRecord =
+      typeof db.isDbOpen !== 'function' || db.isDbOpen() ? db.getSessionById(sessionId) : null;
+    if ((sessionRecord?.driver_type || 'wwebjs') === 'cloud_api') {
+      const logRow = typeof db.getMessageLogByWaId === 'function' ? db.getMessageLogByWaId(waMessageId, sessionId) : null;
+      const target = logRow?.target_number || logRow?.sender_jid;
+      if (!target) {
+        throw new Error('Log pesan target tidak ditemukan untuk reaksi Cloud API');
+      }
+      return this.cloudApiDriver.sendReaction(sessionRecord, {
+        to: target,
+        waMessageId,
+        emoji,
+      });
+    }
+
     const client = this.clients.get(sessionId);
     const state = this.getState(sessionId);
     if (!client || state.status !== 'connected') {
       throw new Error(`Session "${sessionId}" belum terhubung`);
     }
-    if (typeof client.getMessageById !== 'function') {
+    if (typeof client.getMessageById !== 'function' && typeof client.getChatById !== 'function') {
       throw new Error('Fitur reaksi pesan tidak didukung versi WhatsApp client ini');
     }
-    const msg = await client.getMessageById(waMessageId);
+    const msg = await this._resolveClientMessageForAction(sessionId, client, waMessageId);
     if (!msg || typeof msg.react !== 'function') {
       throw new Error('Pesan WhatsApp tidak ditemukan di cache sesi');
     }
@@ -2617,10 +2890,10 @@ class SessionManager {
     if (!client || state.status !== 'connected') {
       throw new Error(`Session "${sessionId}" belum terhubung`);
     }
-    if (typeof client.getMessageById !== 'function') {
+    if (typeof client.getMessageById !== 'function' && typeof client.getChatById !== 'function') {
       throw new Error('Fitur tarik pesan tidak didukung versi WhatsApp client ini');
     }
-    const msg = await client.getMessageById(waMessageId);
+    const msg = await this._resolveClientMessageForAction(sessionId, client, waMessageId);
     if (!msg || typeof msg.delete !== 'function') {
       throw new Error('Pesan WhatsApp tidak ditemukan di cache sesi');
     }
@@ -2862,14 +3135,14 @@ class SessionManager {
     if (!client || state.status !== 'connected') {
       throw new Error(`Session "${sessionId}" belum terhubung`);
     }
-    if (typeof client.getMessageById !== 'function') {
+    if (typeof client.getMessageById !== 'function' && typeof client.getChatById !== 'function') {
       throw new Error('Fitur edit pesan tidak didukung versi WhatsApp client ini');
     }
     const cleanText = String(newContent || '').trim();
     if (!cleanText) {
       throw new Error('Isi pesan baru tidak boleh kosong');
     }
-    const msg = await client.getMessageById(waMessageId);
+    const msg = await this._resolveClientMessageForAction(sessionId, client, waMessageId);
     if (!msg || typeof msg.edit !== 'function') {
       throw new Error('Pesan WhatsApp tidak ditemukan atau tidak mendukung pengeditan');
     }
@@ -2897,10 +3170,10 @@ class SessionManager {
     if (!client || state.status !== 'connected') {
       throw new Error(`Session "${sessionId}" belum terhubung`);
     }
-    if (typeof client.getMessageById !== 'function') {
+    if (typeof client.getMessageById !== 'function' && typeof client.getChatById !== 'function') {
       throw new Error('Fitur teruskan pesan tidak didukung versi WhatsApp client ini');
     }
-    const msg = await client.getMessageById(waMessageId);
+    const msg = await this._resolveClientMessageForAction(sessionId, client, waMessageId);
     if (!msg || typeof msg.forward !== 'function') {
       throw new Error('Pesan WhatsApp tidak ditemukan di cache sesi');
     }
@@ -3138,6 +3411,25 @@ class SessionManager {
   }
 
   async markPeerSeen(sessionId, rawPeer) {
+    const sessionRecord =
+      typeof db.isDbOpen !== 'function' || db.isDbOpen() ? db.getSessionById(sessionId) : null;
+    if ((sessionRecord?.driver_type || 'wwebjs') === 'cloud_api') {
+      try {
+        const cleanPeer = String(rawPeer || '').trim();
+        const digits = normalizePhoneDigits(cleanPeer.split('@')[0]);
+        if (digits && typeof db.queryPeerThreadMessages === 'function') {
+          const thread = db.queryPeerThreadMessages(sessionId, digits, { direction: 'inbound', limit: 1 });
+          const latestWaId = thread?.rows?.[0]?.wa_message_id;
+          if (latestWaId) {
+            return await this.cloudApiDriver.markMessageRead(sessionRecord, latestWaId);
+          }
+        }
+      } catch {
+        // best-effort
+      }
+      return false;
+    }
+
     const client = this.clients.get(sessionId);
     if (!client || this.getState(sessionId).status !== 'connected' || typeof client.getChatById !== 'function') {
       return false;
@@ -3607,6 +3899,11 @@ class SessionManager {
       clearTimeout(timer);
     }
     this.reconnectTimers.clear();
+    for (const entry of this.authReadyTimers.values()) {
+      if (entry.probeTimer) clearTimeout(entry.probeTimer);
+      if (entry.timeoutTimer) clearTimeout(entry.timeoutTimer);
+    }
+    this.authReadyTimers.clear();
     this.numberIdCache.clear();
     this.lidPhoneCache.clear();
     this.callReplyCooldowns.clear();

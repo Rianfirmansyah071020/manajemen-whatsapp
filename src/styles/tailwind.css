@@ -520,6 +520,85 @@
     background-color: var(--bg-hover);
   }
 
+  .app-content-type-pill {
+    min-height: 40px;
+    padding: 0.375rem 0.75rem;
+    border-radius: 0.75rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) ease,
+      border-color var(--dur-fast) ease,
+      color var(--dur-fast) ease,
+      transform 120ms var(--ease-snappy);
+  }
+
+  .app-content-type-pill:hover:not(.is-active):not(:disabled) {
+    background-color: var(--bg-hover);
+    border-color: var(--border-control);
+    color: var(--text-primary);
+  }
+
+  .app-content-type-pill.is-active {
+    background-color: var(--brand-surface);
+    border-color: var(--brand-primary);
+    color: var(--brand-surface-text);
+  }
+
+  .app-map-canvas {
+    min-height: 290px;
+    height: 40vh;
+    max-height: 440px;
+    width: 100%;
+    border-radius: 1rem;
+    border: 1px solid var(--border-control);
+    overflow: hidden;
+    background-color: var(--bg-subtle);
+    background-image: radial-gradient(var(--border-subtle) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+
+  html.dark .app-map-canvas .leaflet-tile-pane {
+    filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.92);
+  }
+
+  .app-format-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--border-control);
+    border-bottom: 0;
+    border-radius: 0.75rem 0.75rem 0 0;
+    background-color: var(--bg-subtle);
+  }
+
+  .app-textarea-with-toolbar {
+    border-top-left-radius: 0 !important;
+    border-top-right-radius: 0 !important;
+  }
+
+  .app-dropzone {
+    border: 1.5px dashed var(--border-control);
+    border-radius: 0.875rem;
+    background-color: var(--bg-subtle);
+    padding: 0.875rem;
+    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  }
+
+  .app-dropzone.is-dragover {
+    border-color: var(--brand-primary);
+    background-color: var(--brand-surface);
+  }
+
   .app-nav-item {
     position: relative;
     width: 100%;

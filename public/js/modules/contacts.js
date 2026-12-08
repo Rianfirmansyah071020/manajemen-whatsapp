@@ -13,11 +13,14 @@ import {
 import { apiFetch, copyToClipboard, downloadAuthorizedFile } from './api.js';
 import { applySinglePickedTarget, loadBulkTagsForSession, loadCampaignSessionTargets } from './messaging.js';
 import { switchView, syncDashboardHash } from './router.js';
+import { parseTabularFile, openColumnMapperModal, applyColumnMappingToRecords } from './tabularImport.js';
 
 const { debounce, escapeHtml, promptDialogValue } = window.GwUtils;
 
 const contactsTracker = createRequestTracker();
 const groupsTracker = createRequestTracker();
+let pendingContactTabularImport = null;
+let lastInvalidImportCsv = '';
 
 export function switchKontakEditorSubtab(tab) {
   state.activeKontakEditorSubtab = tab === 'import' ? 'import' : 'manual';
@@ -385,21 +388,70 @@ export async function refreshTargetPickersIfSessionMatches(sid) {
 }
 
 export function switchKontakSubtab(subtab) {
-  state.activeKontakSubtab = subtab === 'groups' ? 'groups' : 'contacts';
+  const cleanSub = ['groups', 'blocked'].includes(subtab) ? subtab : 'contacts';
+  state.activeKontakSubtab = cleanSub;
   if (state.activeView === 'kontak') syncDashboardHash('kontak', state.activeKontakSubtab);
-  const isGroups = state.activeKontakSubtab === 'groups';
   const contactsPanel = byId('kontakContactsPanel');
   const groupsPanel = byId('kontakGroupsPanel');
+  const blockedPanel = byId('kontakBlockedPanel');
   const cWasHidden = contactsPanel?.classList.contains('hidden');
   const gWasHidden = groupsPanel?.classList.contains('hidden');
-  contactsPanel?.classList.toggle('hidden', isGroups);
-  groupsPanel?.classList.toggle('hidden', !isGroups);
-  if (!isGroups && cWasHidden) animatePanelEntrance(contactsPanel);
-  if (isGroups && gWasHidden) animatePanelEntrance(groupsPanel);
+  const bWasHidden = blockedPanel?.classList.contains('hidden');
+  contactsPanel?.classList.toggle('hidden', cleanSub !== 'contacts');
+  groupsPanel?.classList.toggle('hidden', cleanSub !== 'groups');
+  blockedPanel?.classList.toggle('hidden', cleanSub !== 'blocked');
+  if (cleanSub === 'contacts' && cWasHidden) animatePanelEntrance(contactsPanel);
+  if (cleanSub === 'groups' && gWasHidden) animatePanelEntrance(groupsPanel);
+  if (cleanSub === 'blocked' && bWasHidden) animatePanelEntrance(blockedPanel);
   const tabMain = byId('tabKontakMain');
   const tabGroups = byId('tabKontakGroups');
-  if (tabMain && tabGroups) setTabActive([tabMain, tabGroups], (b) => (isGroups ? b === tabGroups : b === tabMain));
-  if (isGroups) loadSyncedGroupsDirectory(1);
+  const tabBlocked = byId('tabKontakBlocked');
+  const activeTabEl = cleanSub === 'groups' ? tabGroups : cleanSub === 'blocked' ? tabBlocked : tabMain;
+  setTabActive([tabMain, tabGroups, tabBlocked].filter(Boolean), (b) => b === activeTabEl);
+  if (cleanSub === 'groups') loadSyncedGroupsDirectory(1);
+  if (cleanSub === 'blocked') loadBlockedContactsList();
+}
+
+export async function loadBlockedContactsList() {
+  const sid = byId('contactsSessionSelect')?.value || state.sessions[0]?.session_id || '';
+  const container = byId('blockedContactsListContainer');
+  const countBadge = byId('blockedContactsTabCount');
+  if (!container) return;
+  if (!sid) {
+    container.innerHTML = '<p class="text-xs app-text-muted py-4">Belum ada akun WhatsApp tersedia.</p>';
+    if (countBadge) countBadge.textContent = '0';
+    return;
+  }
+  try {
+    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/blocked`);
+    const rows = Array.isArray(res.data) ? res.data : [];
+    if (countBadge) countBadge.textContent = String(rows.length);
+    if (rows.length === 0) {
+      container.innerHTML =
+        '<p class="text-xs app-text-muted py-6 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Tidak ada kontak Opt-Out atau diblokir pada sesi ini.</p>';
+      return;
+    }
+    container.innerHTML = `
+      <div class="app-table-wrap app-scroll-thin">
+        <table class="app-table">
+          <thead><tr><th>Nama</th><th>Nomor WA</th><th>Sumber</th><th>Aksi</th></tr></thead>
+          <tbody>
+            ${rows
+              .map(
+                (r) => `<tr>
+                  <td class="font-semibold app-text-primary">${escapeHtml(r.name || '-')}</td>
+                  <td class="font-mono text-xs">${escapeHtml(r.phone_number || r.id || '-')}</td>
+                  <td><span class="app-badge app-badge-amber text-[11px]">${escapeHtml(r.source || 'opt_out')}</span></td>
+                  <td><button type="button" data-unblock-contact="${escapeHtml(r.phone_number || '')}" data-contact-id="${Number(r.id || 0)}" class="app-btn app-btn-xs app-btn-secondary">Aktifkan / Buka Blokir</button></td>
+                </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>`;
+  } catch (err) {
+    container.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-4">${escapeHtml(err.message)}</p>`;
+  }
 }
 
 export async function loadContactsViewData(page = 1) {
@@ -481,6 +533,35 @@ export function bindContactEvents() {
 
   byId('tabKontakMain')?.addEventListener('click', () => switchKontakSubtab('contacts'));
   byId('tabKontakGroups')?.addEventListener('click', () => switchKontakSubtab('groups'));
+  byId('tabKontakBlocked')?.addEventListener('click', () => switchKontakSubtab('blocked'));
+  byId('btnRefreshBlockedContacts')?.addEventListener('click', loadBlockedContactsList);
+  byId('blockedContactsListContainer')?.addEventListener('click', async (e) => {
+    const unblockBtn = e.target.closest('button[data-unblock-contact]');
+    if (!unblockBtn) return;
+    const sid = byId('contactsSessionSelect')?.value;
+    const peer = unblockBtn.dataset.unblockContact;
+    const contactId = Number(unblockBtn.dataset.contactId || 0);
+    if (!sid || !peer) return;
+    unblockBtn.disabled = true;
+    try {
+      await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/block`, {
+        method: 'POST',
+        body: JSON.stringify({ peer, block: false }),
+      }).catch(() => null);
+      if (contactId > 0) {
+        await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/${contactId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ is_opted_out: false }),
+        }).catch(() => null);
+      }
+      showToast(`Kontak ${peer} diaktifkan kembali`, 'success');
+      await loadBlockedContactsList();
+      await loadContactsViewData(state.contactsPagination.page);
+    } catch (err) {
+      showToast(err.message, 'error');
+      unblockBtn.disabled = false;
+    }
+  });
   byId('tabContactEditorManual')?.addEventListener('click', () => switchKontakEditorSubtab('manual'));
   byId('tabContactEditorImport')?.addEventListener('click', () => switchKontakEditorSubtab('import'));
 
@@ -489,11 +570,14 @@ export function bindContactEvents() {
     state.selectedGroupJidsManage.clear();
     resetContactForm();
     loadContactsViewData(1);
+    if (state.activeKontakSubtab === 'blocked') loadBlockedContactsList();
   });
 
   byId('btnSyncWaContacts')?.addEventListener('click', async () => {
+    const btn = byId('btnSyncWaContacts');
     const sid = byId('contactsSessionSelect').value;
     if (!sid) return showToast('Pilih akun WhatsApp terlebih dahulu', 'warn');
+    if (btn) btn.disabled = true;
     try {
       const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/sync`, { method: 'POST' });
       showToast(`Sinkronisasi ${res.data.syncedCount} kontak WhatsApp selesai`, 'success');
@@ -501,6 +585,8 @@ export function bindContactEvents() {
       await refreshTargetPickersIfSessionMatches(sid);
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
@@ -562,7 +648,7 @@ export function bindContactEvents() {
           singleSess.value = sid;
           window.LiveSelect?.syncSelect(singleSess);
         } else {
-          showToast('Sesi ini sedang tidak terhubung untuk mengirim pesan', 'warning');
+          showToast('Sesi ini sedang tidak terhubung untuk mengirim pesan', 'warn');
           return;
         }
       }
@@ -674,22 +760,60 @@ export function bindContactEvents() {
       const sid = byId('contactsSessionSelect').value;
       const tagId = editBtn.dataset.editTag;
       const prevName = editBtn.dataset.tagName || '';
+      const prevColor = safeHexColor(editBtn.dataset.tagColor || '#0f766e');
       if (!sid || !tagId) return;
-      const prompted = await promptDialogValue({
-        title: 'Ubah Nama Tag Segmen',
-        inputLabel: 'Nama tag baru',
-        inputValue: prevName,
-        confirmButtonText: 'Simpan',
-      });
-      if (prompted === null) return;
-      const nextName = prompted.trim();
+      let nextName = '';
+      let nextColor = prevColor;
+      if (window.Swal && typeof window.Swal.fire === 'function') {
+        const res = await window.Swal.fire({
+          title: 'Ubah Nama &amp; Warna Tag Segmen',
+          html: `
+            <div class="space-y-3 text-left text-xs">
+              <div>
+                <label for="swalTagNameInput" class="app-label">Nama Tag</label>
+                <input id="swalTagNameInput" type="text" value="${escapeHtml(prevName)}" class="app-input text-xs" />
+              </div>
+              <div>
+                <label for="swalTagColorInput" class="app-label">Warna Badge</label>
+                <input id="swalTagColorInput" type="color" value="${escapeHtml(prevColor)}" class="w-16 h-10 p-1 rounded-lg border border-[var(--border-control)]" />
+              </div>
+            </div>`,
+          showCancelButton: true,
+          confirmButtonText: 'Simpan',
+          cancelButtonText: 'Batal',
+          buttonsStyling: false,
+          customClass: {
+            popup: 'app-swal-popup',
+            title: 'app-swal-title',
+            actions: 'app-swal-actions',
+            confirmButton: 'app-btn app-btn-primary text-xs',
+            cancelButton: 'app-btn app-btn-secondary text-xs',
+          },
+          preConfirm: () => ({
+            name: document.getElementById('swalTagNameInput')?.value.trim() || '',
+            color: document.getElementById('swalTagColorInput')?.value || prevColor,
+          }),
+        });
+        if (!res?.isConfirmed) return;
+        nextName = res.value?.name || '';
+        nextColor = safeHexColor(res.value?.color || prevColor, prevColor);
+      } else {
+        const prompted = await promptDialogValue({
+          title: 'Ubah Nama Tag Segmen',
+          inputLabel: 'Nama tag baru',
+          inputValue: prevName,
+          confirmButtonText: 'Simpan',
+        });
+        if (prompted === null) return;
+        nextName = prompted.trim();
+      }
       if (!nextName) return showToast('Nama tag tidak boleh kosong', 'warn');
       try {
         await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/tags/${tagId}`, {
           method: 'PATCH',
-          body: JSON.stringify({ name: nextName }),
+          body: JSON.stringify({ name: nextName, color: nextColor }),
         });
-        showToast('Nama tag diperbarui', 'success');
+        showToast('Tag segmen diperbarui', 'success');
         await loadContactsViewData(state.contactsPagination.page);
       } catch (err) {
         showToast(err.message, 'error');
@@ -768,20 +892,72 @@ export function bindContactEvents() {
     }
   });
 
-  byId('contactImportCsvFile')?.addEventListener('change', (e) => {
+  byId('contactImportCsvFile')?.addEventListener('change', async (e) => {
     const input = e.target;
     const file = input.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      byId('contactImportTextarea').value = String(reader.result || '').trim();
+    const badge = byId('contactXlsxBadge');
+    try {
+      const parsed = await parseTabularFile(file);
+      const mapping = await openColumnMapperModal(parsed, { mode: 'contacts' });
+      if (!mapping) {
+        input.value = '';
+        return;
+      }
+      if (parsed.kind === 'xlsx' && parsed.xlsxBase64) {
+        pendingContactTabularImport = {
+          xlsxBase64: parsed.xlsxBase64,
+          columnMap: mapping,
+          fileName: parsed.fileName,
+          count: parsed.records?.length || 0,
+        };
+        const previewLines = applyColumnMappingToRecords((parsed.records || []).slice(0, 20), mapping)
+          .map((r) => `${r.phone_number},${r.name},${r.notes}`)
+          .join('\n');
+        byId('contactImportTextarea').value = `nomor,nama,keterangan\n${previewLines}`;
+        if (badge) {
+          badge.textContent = `Excel siap: ${parsed.fileName} (${parsed.records?.length || 0} baris via Mapper)`;
+          badge.classList.remove('hidden');
+        }
+        showToast(`File Excel "${parsed.fileName}" dipetakan (${parsed.records?.length || 0} baris)`, 'success');
+      } else {
+        pendingContactTabularImport = null;
+        if (badge) badge.classList.add('hidden');
+        const mappedRows = applyColumnMappingToRecords(parsed.records || [], mapping);
+        if (mappedRows.length > 0) {
+          const escCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+          const customKeys = Array.from(
+            new Set(mappedRows.flatMap((r) => Object.keys(r.custom_fields || {})))
+          );
+          const headerCols = ['nomor', 'nama', 'keterangan', ...customKeys];
+          const csvLines = [headerCols.join(',')];
+          mappedRows.forEach((r) => {
+            csvLines.push(
+              [r.phone_number, r.name, r.notes, ...customKeys.map((k) => r.custom_fields?.[k] || '')]
+                .map(escCell)
+                .join(',')
+            );
+          });
+          byId('contactImportTextarea').value = csvLines.join('\n');
+        } else {
+          byId('contactImportTextarea').value = String(parsed.rawText || '').trim();
+        }
+        showToast(`CSV "${parsed.fileName}" dipetakan (${mappedRows.length} baris)`, 'success');
+      }
+    } catch (err) {
+      pendingContactTabularImport = null;
+      if (badge) badge.classList.add('hidden');
+      showToast(`Gagal membaca file: ${err.message}`, 'error');
+    } finally {
       input.value = '';
-    };
-    reader.onerror = () => {
-      showToast('Gagal membaca file CSV kontak', 'error');
-      input.value = '';
-    };
-    reader.readAsText(file);
+    }
+  });
+
+  byId('contactImportTextarea')?.addEventListener('input', () => {
+    if (pendingContactTabularImport) {
+      pendingContactTabularImport = null;
+      byId('contactXlsxBadge')?.classList.add('hidden');
+    }
   });
 
   byId('btnDownloadContactCsvSample')?.addEventListener('click', () => {
@@ -797,34 +973,66 @@ export function bindContactEvents() {
     URL.revokeObjectURL(url);
   });
 
+  const downloadInvalidRowsReportCsv = () => {
+    if (!lastInvalidImportCsv) return;
+    const blob = new Blob([lastInvalidImportCsv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'kontak-baris-gagal.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  byId('contactDryRunResultBox')?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-download-invalid-csv]')) {
+      downloadInvalidRowsReportCsv();
+    }
+  });
+
   byId('btnDryRunContactImport')?.addEventListener('click', async () => {
     const sid = byId('contactsSessionSelect')?.value;
     const csvText = byId('contactImportTextarea')?.value || '';
     const box = byId('contactDryRunResultBox');
     if (!sid) return showToast('Pilih akun WhatsApp dahulu', 'warn');
-    if (!csvText.trim()) return showToast('Masukkan data CSV untuk diuji terlebih dahulu.', 'warn');
+    if (!pendingContactTabularImport && !csvText.trim()) {
+      return showToast('Masukkan data CSV atau pilih file Excel untuk diuji.', 'warn');
+    }
     const btn = byId('btnDryRunContactImport');
     if (btn) btn.disabled = true;
     try {
+      const reqPayload = pendingContactTabularImport
+        ? {
+            xlsxBase64: pendingContactTabularImport.xlsxBase64,
+            columnMap: pendingContactTabularImport.columnMap,
+          }
+        : { csvText };
       const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/import-dry-run`, {
         method: 'POST',
-        body: JSON.stringify({ csvText }),
+        body: JSON.stringify(reqPayload),
       });
       const d = res.data || {};
+      lastInvalidImportCsv = d.invalidRowsCsv || '';
       if (box) {
         const sampleErrs = Array.isArray(d.invalidRows) && d.invalidRows.length > 0
           ? `<ul class="list-disc pl-4 space-y-0.5 text-[var(--danger-text)]">${d.invalidRows
-              .slice(0, 3)
+              .slice(0, 5)
               .map((errItem) => `<li>Baris ${escapeHtml(String(errItem.line || errItem.row || '?'))} (${escapeHtml(errItem.raw || '-')}): ${escapeHtml(errItem.reason || 'Format tidak valid')}</li>`)
               .join('')}</ul>`
           : '';
+        const errDownloadBtn = lastInvalidImportCsv
+          ? `<button type="button" data-download-invalid-csv="1" class="app-btn app-btn-xs app-btn-secondary mt-1">Unduh CSV Baris Gagal (${Number(d.invalidCount || 0)})</button>`
+          : '';
         box.innerHTML =
-          `<p class="font-semibold app-text-primary tabular-nums">Dry-Run: ${Number(d.validCount || 0)} valid dari ${Number(d.totalRows || 0)} baris</p>` +
-          `<p class="app-text-secondary tabular-nums">Duplikat di CSV: ${Number(d.duplicateCount || 0)} | Baris dilewati/tidak valid: ${Number(d.invalidCount || 0)}</p>` +
-          sampleErrs;
+          `<p class="font-semibold app-text-primary tabular-nums">Dry-Run: ${Number(d.validCount || 0)} valid dari ${Number(d.totalRows || 0)} baris${d.sheetName ? ` (Sheet: ${escapeHtml(d.sheetName)})` : ''}</p>` +
+          `<p class="app-text-secondary tabular-nums">Duplikat di file: ${Number(d.duplicateCount || 0)} | Baris dilewati/tidak valid: ${Number(d.invalidCount || 0)}</p>` +
+          sampleErrs +
+          errDownloadBtn;
         box.classList.remove('hidden');
       }
-      showToast('Simulasi dry-run CSV selesai', 'info');
+      showToast('Simulasi dry-run selesai', 'info');
     } catch (err) {
       if (box) box.classList.add('hidden');
       showToast(err.message, 'error');
@@ -842,17 +1050,34 @@ export function bindContactEvents() {
     const submitBtn = e.submitter || e.target.querySelector('button[type="submit"]');
     if (submitBtn) submitBtn.disabled = true;
     try {
+      const importPayload = {
+        ...(pendingContactTabularImport
+          ? {
+              xlsxBase64: pendingContactTabularImport.xlsxBase64,
+              columnMap: pendingContactTabularImport.columnMap,
+            }
+          : { csvText: byId('contactImportTextarea').value }),
+        ...(selectedTagId ? { tagId: Number(selectedTagId) } : {}),
+        ...(!selectedTagId && customTagName ? { tagName: customTagName } : {}),
+      };
       const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/import`, {
         method: 'POST',
-        body: JSON.stringify({
-          csvText: byId('contactImportTextarea').value,
-          ...(selectedTagId ? { tagId: Number(selectedTagId) } : {}),
-          ...(!selectedTagId && customTagName ? { tagName: customTagName } : {}),
-        }),
+        body: JSON.stringify(importPayload),
       });
+      pendingContactTabularImport = null;
+      lastInvalidImportCsv = res.data?.invalidRowsCsv || '';
+      byId('contactXlsxBadge')?.classList.add('hidden');
       byId('contactImportTextarea').value = '';
       byId('contactImportTagInput').value = '';
-      byId('contactDryRunResultBox')?.classList.add('hidden');
+      if (!lastInvalidImportCsv) {
+        byId('contactDryRunResultBox')?.classList.add('hidden');
+      } else {
+        const box = byId('contactDryRunResultBox');
+        if (box) {
+          box.innerHTML = `<p class="font-semibold app-text-primary">${Number(res.data?.importedCount || 0)} kontak diimpor, ${Number(res.data?.skippedInvalidCount || 0)} baris gagal.</p><button type="button" data-download-invalid-csv="1" class="app-btn app-btn-xs app-btn-secondary mt-1">Unduh CSV Baris Gagal</button>`;
+          box.classList.remove('hidden');
+        }
+      }
       if (byId('contactImportTagIdSelect')) byId('contactImportTagIdSelect').value = '';
       if (byId('contactImportCsvFile')) byId('contactImportCsvFile').value = '';
       showToast(`${res.data.importedCount} kontak diimpor ke akun ${sid}`, 'success');

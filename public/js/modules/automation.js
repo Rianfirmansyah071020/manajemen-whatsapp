@@ -2,9 +2,11 @@ import { state } from './state.js';
 import {
   animatePanelEntrance,
   byId,
+  closeModal,
   createRequestTracker,
   initPaginationBar,
   openConfirmModal,
+  openModal,
   readFilesIntoMediaSlot,
   refreshIcons,
   renderMediaPreviewBox,
@@ -15,7 +17,7 @@ import {
 import { apiFetch } from './api.js';
 import { isAdminRole, switchView, syncDashboardHash } from './router.js';
 
-const { debounce, escapeHtml, parseVariantsInput } = window.GwUtils;
+const { debounce, escapeHtml, formatTime, parseVariantsInput } = window.GwUtils;
 
 const templatesTracker = createRequestTracker();
 const autoRepliesTracker = createRequestTracker();
@@ -226,6 +228,7 @@ export function renderTokenChipBars() {
   renderSingleTokenChipBar('singleTokensChipBar', 'data-insert-single-token', byId('singleSessionSelect')?.value || '');
   renderSingleTokenChipBar('bulkTokensChipBar', 'data-insert-bulk-token', byId('bulkSessionSelect')?.value || '');
   renderSingleTokenChipBar('campTokensChipBar', 'data-insert-camp-token', byId('campSessionSelect')?.value || '');
+  renderSingleTokenChipBar('schedTokensChipBar', 'data-insert-sched-token', byId('schedSessionSelect')?.value || '');
 }
 
 let inflightTokenOptionsPromise = null;
@@ -642,19 +645,25 @@ export function startEditAutoReply(ruleId) {
   if (byId('arClearMediaCheck')) byId('arClearMediaCheck').checked = false;
   if (isLocalMedia) {
     if (arKeepNote) {
-      arKeepNote.textContent = 'Lampiran file lokal tersimpan tetap dipakai kecuali Anda unggah file baru atau centang hapus lampiran.';
+      const isMissing = rule.media_available === false;
+      arKeepNote.textContent = isMissing
+        ? 'Perhatian: File lampiran lokal tersimpan sudah kedaluwarsa atau dihapus dari server. Unggah file baru atau centang hapus lampiran.'
+        : 'Lampiran file lokal tersimpan tetap dipakai kecuali Anda unggah file baru atau centang hapus lampiran.';
+      arKeepNote.classList.toggle('text-[var(--danger-text)]', isMissing);
       arKeepNote.classList.remove('hidden');
     }
     byId('arClearMediaWrap')?.classList.remove('hidden');
   } else if (rule.media_url) {
     if (arKeepNote) {
       arKeepNote.textContent = '';
+      arKeepNote.classList.remove('text-[var(--danger-text)]');
       arKeepNote.classList.add('hidden');
     }
     byId('arClearMediaWrap')?.classList.remove('hidden');
   } else {
     if (arKeepNote) {
       arKeepNote.textContent = '';
+      arKeepNote.classList.remove('text-[var(--danger-text)]');
       arKeepNote.classList.add('hidden');
     }
     byId('arClearMediaWrap')?.classList.add('hidden');
@@ -706,7 +715,7 @@ export function renderAutoReplies() {
       if (Number(r.cooldown_seconds || 0) > 0) {
         metaBadges.push(`Cooldown ${Number(r.cooldown_seconds)} dtk`);
       }
-      if (r.media_url) metaBadges.push('Lampiran Media');
+      if (r.media_url) metaBadges.push(r.media_available === false ? 'Lampiran Hilang' : 'Lampiran Media');
 
       const matchMeta = AUTO_REPLY_MATCH_META[r.match_type] || { label: r.match_type };
       const matchBadgeCls = r.match_type === 'smart' ? 'app-badge-emerald' : 'app-badge-neutral';
@@ -725,7 +734,7 @@ export function renderAutoReplies() {
           ${
             metaBadges.length > 0
               ? `<div class="flex flex-wrap gap-1.5 text-[11px] font-mono">${metaBadges
-                  .map((b) => `<span class="app-badge app-badge-neutral text-[11px]">${b}</span>`)
+                  .map((b) => `<span class="app-badge ${b === 'Lampiran Hilang' ? 'app-badge-danger' : 'app-badge-neutral'} text-[11px]">${b}</span>`)
                   .join('')}</div>`
               : ''
           }
@@ -865,6 +874,7 @@ export function bindAutomationEvents() {
     ['singleTokensChipBar', 'data-insert-single-token', 'singleMessageBody'],
     ['bulkTokensChipBar', 'data-insert-bulk-token', 'bulkMessageBody'],
     ['campTokensChipBar', 'data-insert-camp-token', 'campMessageBody'],
+    ['schedTokensChipBar', 'data-insert-sched-token', 'schedMessageBody'],
   ];
   tokenBarBindings.forEach(([barId, attrName, textareaId]) => {
     byId(barId)?.addEventListener('click', (e) => {
@@ -1381,6 +1391,494 @@ function resetTemplateFormFields() {
     }
   });
 
+  const syncFlowJsonToVisual = (silent = true) => {
+    const jsonEl = byId('flowStepsJsonInput');
+    const listEl = byId('flowVisualStepsList');
+    if (!listEl) return [];
+    let steps = [];
+    try {
+      const raw = String(jsonEl?.value || '').trim();
+      steps = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(steps)) steps = [];
+    } catch (err) {
+      if (!silent) showToast(`JSON flow tidak valid: ${err.message}`, 'warn');
+      return [];
+    }
+
+    const stepIdOptions = steps.map((s) => String(s?.id || '').trim()).filter(Boolean);
+    const buildNextSelect = (curVal, attrName, attrIdx, branchIdx = '') => {
+      const opts = ['<option value="">-- Akhiri Flow --</option>'];
+      stepIdOptions.forEach((sid) => {
+        opts.push(`<option value="${escapeHtml(sid)}" ${curVal === sid ? 'selected' : ''}>${escapeHtml(sid)}</option>`);
+      });
+      if (curVal && !stepIdOptions.includes(curVal)) {
+        opts.push(`<option value="${escapeHtml(curVal)}" selected>${escapeHtml(curVal)}</option>`);
+      }
+      return `<select ${attrName}="${attrIdx}" ${branchIdx !== '' ? `data-branch-idx="${branchIdx}"` : ''} aria-label="Langkah berikutnya" class="app-input text-xs">${opts.join('')}</select>`;
+    };
+
+    if (steps.length === 0) {
+      listEl.innerHTML =
+        '<p class="text-xs app-text-muted py-3 text-center rounded-xl border border-dashed border-[var(--border-subtle)]">Belum ada langkah. Klik tombol "+ Tanya", "+ Menu", atau "+ API SIMRS" di atas.</p>';
+      return [];
+    }
+
+    listEl.innerHTML = steps
+      .map((s, idx) => {
+        const type = String(s.type || 'message');
+        const idVal = String(s.id || `step_${idx + 1}`);
+        const branches = Array.isArray(s.branches) ? s.branches : [];
+        return `
+        <div class="app-surface-elevated border border-[var(--border-subtle)] rounded-xl p-2.5 space-y-2 text-xs" data-flow-step-card="${idx}">
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <div class="flex items-center gap-1.5">
+              <span class="app-badge app-badge-neutral font-mono">#${idx + 1}</span>
+              <input type="text" data-step-field="id" data-step-idx="${idx}" value="${escapeHtml(idVal)}" aria-label="ID langkah ke ${idx + 1}" class="app-input font-mono text-xs w-28" placeholder="step_id" />
+              <select data-step-field="type" data-step-idx="${idx}" aria-label="Tipe langkah ke ${idx + 1}" class="app-input text-xs w-28">
+                <option value="question" ${type === 'question' ? 'selected' : ''}>question</option>
+                <option value="menu" ${type === 'menu' ? 'selected' : ''}>menu</option>
+                <option value="message" ${type === 'message' ? 'selected' : ''}>message</option>
+                <option value="http_lookup" ${type === 'http_lookup' ? 'selected' : ''}>http_lookup</option>
+                <option value="handoff" ${type === 'handoff' ? 'selected' : ''}>handoff</option>
+              </select>
+            </div>
+            <div class="flex items-center gap-1">
+              <button type="button" data-step-move="-1" data-step-idx="${idx}" class="app-btn app-btn-xs app-btn-secondary" title="Geser naik" ${idx === 0 ? 'disabled' : ''}>Naik</button>
+              <button type="button" data-step-move="1" data-step-idx="${idx}" class="app-btn app-btn-xs app-btn-secondary" title="Geser turun" ${idx === steps.length - 1 ? 'disabled' : ''}>Turun</button>
+              <button type="button" data-step-remove="${idx}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>
+            </div>
+          </div>
+          ${
+            type === 'http_lookup'
+              ? `
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div class="sm:col-span-3">
+                <select data-step-http="method" data-step-idx="${idx}" aria-label="Metode HTTP" class="app-input text-xs">
+                  <option value="GET" ${(s.http?.method || 'GET').toUpperCase() === 'GET' ? 'selected' : ''}>GET</option>
+                  <option value="POST" ${(s.http?.method || 'GET').toUpperCase() === 'POST' ? 'selected' : ''}>POST</option>
+                </select>
+              </div>
+              <div class="sm:col-span-6">
+                <input type="text" data-step-http="urlTemplate" data-step-idx="${idx}" value="${escapeHtml(s.http?.urlTemplate || '')}" aria-label="URL Template API" placeholder="https://simrs.internal.local/api?rm={{rm}}" class="app-input font-mono text-xs" />
+              </div>
+              <div class="sm:col-span-3">
+                <input type="text" data-step-http="resultVar" data-step-idx="${idx}" value="${escapeHtml(s.http?.resultVar || 'api')}" aria-label="Nama variabel hasil" placeholder="resultVar" class="app-input font-mono text-xs" />
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <span class="block text-[11px] app-text-muted mb-0.5">Jika Sukses Ke:</span>
+                ${buildNextSelect(String(s.next || ''), 'data-step-field="next" data-step-idx', idx)}
+              </div>
+              <div>
+                <span class="block text-[11px] app-text-muted mb-0.5">Jika Gagal Ke:</span>
+                ${buildNextSelect(String(s.errorNext || ''), 'data-step-field="errorNext" data-step-idx', idx)}
+              </div>
+            </div>`
+              : `
+            <textarea rows="2" data-step-field="prompt" data-step-idx="${idx}" aria-label="Teks balasan langkah ${idx + 1}" placeholder="Tulis pesan / pertanyaan langkah ini..." class="app-textarea text-xs">${escapeHtml(s.prompt || '')}</textarea>`
+          }
+          ${
+            type === 'question'
+              ? `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input type="text" data-step-field="variable" data-step-idx="${idx}" value="${escapeHtml(s.variable || '')}" aria-label="Simpan jawaban ke variabel" placeholder="Nama variabel (mis. rm)" class="app-input font-mono text-xs" />
+              ${buildNextSelect(String(s.next || ''), 'data-step-field="next" data-step-idx', idx)}
+            </div>`
+              : ''
+          }
+          ${
+            type === 'message'
+              ? `<div><span class="block text-[11px] app-text-muted mb-0.5">Lanjut Ke Langkah:</span>${buildNextSelect(String(s.next || ''), 'data-step-field="next" data-step-idx', idx)}</div>`
+              : ''
+          }
+          ${
+            type === 'handoff'
+              ? `<div><span class="block text-[11px] app-text-muted mb-0.5">Durasi Pause Bot (menit)</span><input type="number" min="1" max="1440" data-step-field="handoffMinutes" data-step-idx="${idx}" value="${Number(s.handoffMinutes || 60)}" aria-label="Durasi eskalasi petugas" class="app-input font-mono text-xs w-32" /></div>`
+              : ''
+          }
+          ${
+            type === 'menu'
+              ? `
+            <div class="space-y-1.5 pt-1 border-t border-[var(--border-subtle)]">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-semibold app-text-secondary">Cabang Pilihan Menu</span>
+                <button type="button" data-add-branch="${idx}" class="app-btn app-btn-xs app-btn-secondary">+ Cabang</button>
+              </div>
+              ${branches
+                .map(
+                  (br, bIdx) => `
+                <div class="flex items-center gap-1.5">
+                  <input type="text" data-branch-match="${idx}" data-branch-idx="${bIdx}" value="${escapeHtml(br.match ?? '')}" aria-label="Input pemicu cabang" placeholder="1 / ya" class="app-input font-mono text-xs w-20" />
+                  ${buildNextSelect(String(br.next || ''), 'data-branch-next', idx, bIdx)}
+                  <button type="button" data-del-branch="${idx}" data-branch-idx="${bIdx}" class="app-btn app-btn-xs app-btn-danger shrink-0">x</button>
+                </div>`
+                )
+                .join('')}
+              <input type="text" data-step-field="invalidPrompt" data-step-idx="${idx}" value="${escapeHtml(s.invalidPrompt || '')}" aria-label="Pesan pilihan tidak dikenali" placeholder="Pesan jika input tidak cocok (opsional)" class="app-input text-xs" />
+            </div>`
+              : ''
+          }
+        </div>`;
+      })
+      .join('');
+    return steps;
+  };
+
+  const readFlowStepsFromJsonSafe = () => {
+    try {
+      const raw = String(byId('flowStepsJsonInput')?.value || '').trim();
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const writeFlowStepsToJsonAndRender = (steps, { renderVisual = true } = {}) => {
+    if (byId('flowStepsJsonInput')) {
+      byId('flowStepsJsonInput').value = JSON.stringify(steps, null, 2);
+    }
+    if (renderVisual) syncFlowJsonToVisual(true);
+  };
+
+  const setFlowEditorMode = (mode = 'visual') => {
+    const isJson = mode === 'json';
+    byId('flowVisualBuilderPanel')?.classList.toggle('hidden', isJson);
+    byId('flowJsonEditorWrap')?.classList.toggle('hidden', !isJson);
+    byId('btnFlowModeVisual')?.classList.toggle('app-btn-primary', !isJson);
+    byId('btnFlowModeVisual')?.classList.toggle('app-btn-secondary', isJson);
+    byId('btnFlowModeJson')?.classList.toggle('app-btn-primary', isJson);
+    byId('btnFlowModeJson')?.classList.toggle('app-btn-secondary', !isJson);
+    if (!isJson) syncFlowJsonToVisual(true);
+  };
+
+  byId('btnFlowModeVisual')?.addEventListener('click', () => setFlowEditorMode('visual'));
+  byId('btnFlowModeJson')?.addEventListener('click', () => setFlowEditorMode('json'));
+  byId('flowStepsJsonInput')?.addEventListener('input', debounce(() => syncFlowJsonToVisual(true), 250));
+
+  byId('flowVisualBuilderPanel')?.addEventListener('click', (e) => {
+    const addBtn = e.target.closest('[data-add-flow-step]');
+    if (addBtn) {
+      const type = addBtn.dataset.addFlowStep;
+      const steps = readFlowStepsFromJsonSafe();
+      const idx = steps.length + 1;
+      const id = `${type === 'http_lookup' ? 'api' : type}_${idx}`;
+      const template =
+        type === 'question'
+          ? { id, type: 'question', variable: `var_${idx}`, prompt: 'Silakan ketik jawaban Anda:', next: '' }
+          : type === 'menu'
+            ? { id, type: 'menu', prompt: 'Pilih layanan:\n1. Layanan A\n2. Petugas', branches: [{ match: '1', next: '' }] }
+            : type === 'http_lookup'
+              ? { id, type: 'http_lookup', http: { urlTemplate: 'https://simrs.internal.local/api?q={{input}}', method: 'GET', resultVar: 'simrs' }, next: '', errorNext: '' }
+              : type === 'handoff'
+                ? { id, type: 'handoff', handoffMinutes: 60, prompt: 'Percakapan diteruskan ke petugas kami.' }
+                : { id, type: 'message', prompt: 'Informasi layanan kami...' };
+      steps.push(template);
+      writeFlowStepsToJsonAndRender(steps);
+      return;
+    }
+
+    const moveBtn = e.target.closest('[data-step-move]');
+    if (moveBtn) {
+      const idx = Number(moveBtn.dataset.stepIdx);
+      const delta = Number(moveBtn.dataset.stepMove);
+      const steps = readFlowStepsFromJsonSafe();
+      const nextIdx = idx + delta;
+      if (idx >= 0 && nextIdx >= 0 && nextIdx < steps.length) {
+        const tmp = steps[idx];
+        steps[idx] = steps[nextIdx];
+        steps[nextIdx] = tmp;
+        writeFlowStepsToJsonAndRender(steps);
+      }
+      return;
+    }
+
+    const delBtn = e.target.closest('[data-step-remove]');
+    if (delBtn) {
+      const idx = Number(delBtn.dataset.stepRemove);
+      const steps = readFlowStepsFromJsonSafe();
+      steps.splice(idx, 1);
+      writeFlowStepsToJsonAndRender(steps);
+      return;
+    }
+
+    const addBrBtn = e.target.closest('[data-add-branch]');
+    if (addBrBtn) {
+      const idx = Number(addBrBtn.dataset.addBranch);
+      const steps = readFlowStepsFromJsonSafe();
+      if (steps[idx]) {
+        if (!Array.isArray(steps[idx].branches)) steps[idx].branches = [];
+        steps[idx].branches.push({ match: String(steps[idx].branches.length + 1), next: '' });
+        writeFlowStepsToJsonAndRender(steps);
+      }
+      return;
+    }
+
+    const delBrBtn = e.target.closest('[data-del-branch]');
+    if (delBrBtn) {
+      const idx = Number(delBrBtn.dataset.delBranch);
+      const bIdx = Number(delBrBtn.dataset.branchIdx);
+      const steps = readFlowStepsFromJsonSafe();
+      if (steps[idx] && Array.isArray(steps[idx].branches)) {
+        steps[idx].branches.splice(bIdx, 1);
+        writeFlowStepsToJsonAndRender(steps);
+      }
+    }
+  });
+
+  const handleVisualStepFieldChange = (e) => {
+    const target = e.target;
+    const steps = readFlowStepsFromJsonSafe();
+    if (target.dataset.stepField) {
+      const idx = Number(target.dataset.stepIdx);
+      const field = target.dataset.stepField;
+      if (!steps[idx]) return;
+      if (field === 'handoffMinutes') steps[idx][field] = Math.max(1, Number(target.value || 60));
+      else steps[idx][field] = target.value;
+      if (field === 'type') {
+        if (target.value === 'menu' && !Array.isArray(steps[idx].branches)) steps[idx].branches = [{ match: '1', next: '' }];
+        if (target.value === 'http_lookup' && !steps[idx].http) steps[idx].http = { urlTemplate: '', method: 'GET', resultVar: 'simrs' };
+        writeFlowStepsToJsonAndRender(steps, { renderVisual: true });
+      } else {
+        writeFlowStepsToJsonAndRender(steps, { renderVisual: field === 'id' });
+      }
+      return;
+    }
+    if (target.dataset.stepHttp) {
+      const idx = Number(target.dataset.stepIdx);
+      const key = target.dataset.stepHttp;
+      if (!steps[idx]) return;
+      steps[idx].http = steps[idx].http || { method: 'GET', urlTemplate: '', resultVar: 'simrs' };
+      steps[idx].http[key] = target.value;
+      writeFlowStepsToJsonAndRender(steps, { renderVisual: false });
+      return;
+    }
+    if (target.dataset.branchMatch !== undefined) {
+      const idx = Number(target.dataset.branchMatch);
+      const bIdx = Number(target.dataset.branchIdx);
+      if (steps[idx]?.branches?.[bIdx]) {
+        steps[idx].branches[bIdx].match = target.value;
+        writeFlowStepsToJsonAndRender(steps, { renderVisual: false });
+      }
+      return;
+    }
+    if (target.dataset.branchNext !== undefined) {
+      const idx = Number(target.dataset.branchNext);
+      const bIdx = Number(target.dataset.branchIdx);
+      if (steps[idx]?.branches?.[bIdx]) {
+        steps[idx].branches[bIdx].next = target.value;
+        writeFlowStepsToJsonAndRender(steps, { renderVisual: false });
+      }
+    }
+  };
+  byId('flowVisualBuilderPanel')?.addEventListener('change', handleVisualStepFieldChange);
+  byId('flowVisualBuilderPanel')?.addEventListener('input', (e) => {
+    if (e.target.tagName !== 'SELECT' && e.target.dataset.stepField !== 'id') {
+      handleVisualStepFieldChange(e);
+    }
+  });
+
+  const flowSimState = {
+    flowId: null,
+    draftFlow: null,
+    currentStepId: null,
+    context: {},
+    logs: [],
+  };
+
+  const renderFlowSimulatorModal = () => {
+    const transcriptEl = byId('flowSimTranscript');
+    const ctxPre = byId('flowSimContextPre');
+    if (ctxPre) {
+      ctxPre.textContent = JSON.stringify(
+        {
+          currentStepId: flowSimState.currentStepId || '(awal / trigger)',
+          context: flowSimState.context,
+        },
+        null,
+        2
+      );
+    }
+    if (!transcriptEl) return;
+    if (flowSimState.logs.length === 0) {
+      transcriptEl.innerHTML =
+        '<p class="app-text-muted text-center py-4">Masukkan kata kunci pemicu flow untuk memulai simulasi percakapan.</p>';
+      return;
+    }
+    transcriptEl.innerHTML = flowSimState.logs
+      .map((item) =>
+        item.role === 'user'
+          ? `<div class="flex justify-end"><div class="app-bubble-outbound rounded-xl px-3 py-1.5 max-w-[85%] break-words">${escapeHtml(item.text)}</div></div>`
+          : `<div class="flex justify-start"><div class="app-bubble-inbound rounded-xl px-3 py-1.5 max-w-[85%] whitespace-pre-wrap break-words">${escapeHtml(item.text)}</div></div>`
+      )
+      .join('');
+    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  };
+
+  const openFlowSimulator = ({ flowId = null, title = 'Simulasi Draft Flow', draftFlow = null }) => {
+    flowSimState.flowId = flowId;
+    flowSimState.draftFlow = draftFlow;
+    flowSimState.currentStepId = null;
+    flowSimState.context = {};
+    flowSimState.logs = [];
+    if (byId('flowSimTitle')) byId('flowSimTitle').textContent = `Simulasi: ${title}`;
+    if (byId('flowSimMeta')) {
+      byId('flowSimMeta').textContent = flowId
+        ? `Menguji Flow #${flowId} pada mode dry-run (tanpa mutasi DB & tanpa kirim WA).`
+        : 'Menguji susunan langkah draft pada form saat ini (dry-run).';
+    }
+    if (byId('flowSimMessageInput')) {
+      const kw = String(draftFlow?.trigger_keyword || '').split(',')[0]?.trim();
+      byId('flowSimMessageInput').value = kw || 'halo';
+    }
+    renderFlowSimulatorModal();
+    openModal('flowSimModal');
+  };
+
+  byId('btnFlowSimReset')?.addEventListener('click', () => {
+    flowSimState.currentStepId = null;
+    flowSimState.context = {};
+    flowSimState.logs = [];
+    renderFlowSimulatorModal();
+  });
+
+  byId('flowSimForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const inputEl = byId('flowSimMessageInput');
+    const message = inputEl?.value.trim() || '';
+    if (!message) return showToast('Ketik pesan simulasi terlebih dahulu', 'warn');
+    flowSimState.logs.push({ role: 'user', text: message });
+    if (inputEl) inputEl.value = '';
+    renderFlowSimulatorModal();
+
+    const btn = byId('btnFlowSimSend');
+    if (btn) btn.disabled = true;
+    try {
+      const body = flowSimState.flowId
+        ? {
+            flow_id: flowSimState.flowId,
+            message,
+            current_step_id: flowSimState.currentStepId,
+            context: flowSimState.context,
+          }
+        : {
+            ...(flowSimState.draftFlow || {}),
+            message,
+            current_step_id: flowSimState.currentStepId,
+            context: flowSimState.context,
+          };
+      const res = await apiFetch('/api/flows/test', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      const data = res.data || {};
+      const replies = Array.isArray(data.replies) ? data.replies : [];
+      if (replies.length > 0) {
+        replies.forEach((r) => flowSimState.logs.push({ role: 'bot', text: r }));
+      } else {
+        flowSimState.logs.push({ role: 'bot', text: '[Tidak ada balasan / Flow selesai]' });
+      }
+      if (data.handoff) {
+        flowSimState.logs.push({ role: 'bot', text: `[Eskalasi Human Handoff aktif ${data.handoff.minutes || 60} menit]` });
+      }
+      flowSimState.currentStepId = data.waitingStepId || null;
+      flowSimState.context = data.context || {};
+      renderFlowSimulatorModal();
+    } catch (err) {
+      flowSimState.logs.push({ role: 'bot', text: `Error simulasi: ${err.message}` });
+      renderFlowSimulatorModal();
+      showToast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  let activeStatesFlowId = null;
+  const loadFlowStatesIntoModal = async (flowId, flowName = '') => {
+    activeStatesFlowId = flowId;
+    if (byId('flowStatesTitle')) byId('flowStatesTitle').textContent = `State Aktif: ${flowName || `Flow #${flowId}`}`;
+    const listEl = byId('flowStatesList');
+    if (listEl) listEl.innerHTML = '<p class="app-text-muted py-4 text-center">Memuat state aktif...</p>';
+    openModal('flowStatesModal');
+    try {
+      const res = await apiFetch(`/api/flows/${encodeURIComponent(flowId)}/states`);
+      const rows = Array.isArray(res.data) ? res.data : [];
+      if (!listEl) return;
+      if (rows.length === 0) {
+        listEl.innerHTML = '<p class="app-text-muted py-4 text-center rounded-xl border border-dashed border-[var(--border-subtle)]">Tidak ada percakapan user yang sedang berjalan pada flow ini.</p>';
+        return;
+      }
+      listEl.innerHTML = rows
+        .map(
+          (st) => `
+          <div class="app-subcard p-3 flex items-start justify-between gap-2">
+            <div class="min-w-0 space-y-1">
+              <p class="font-mono font-bold app-text-primary">${escapeHtml(st.peer_key)} <span class="app-badge app-badge-amber text-[11px] ml-1">${escapeHtml(st.current_step_id)}</span></p>
+              <p class="text-[11px] app-text-muted">Kedaluwarsa: ${escapeHtml(formatTime(st.expires_at))}</p>
+              <pre class="app-code-block p-1.5 text-[11px] max-h-20 overflow-auto">${escapeHtml(JSON.stringify(st.context || {}))}</pre>
+            </div>
+            <button type="button" data-reset-flow-peer="${escapeHtml(st.peer_key)}" class="app-btn app-btn-xs app-btn-danger shrink-0">Reset</button>
+          </div>`
+        )
+        .join('');
+    } catch (err) {
+      if (listEl) listEl.innerHTML = `<p class="text-xs text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+    }
+  };
+
+  byId('flowStatesList')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-reset-flow-peer]');
+    if (!btn || !activeStatesFlowId) return;
+    try {
+      await apiFetch(`/api/flows/${encodeURIComponent(activeStatesFlowId)}/states?peer=${encodeURIComponent(btn.dataset.resetFlowPeer)}`, {
+        method: 'DELETE',
+      });
+      showToast('State percakapan direset', 'info');
+      await loadFlowStatesIntoModal(activeStatesFlowId);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  byId('btnClearAllFlowStates')?.addEventListener('click', () => {
+    if (!activeStatesFlowId) return;
+    openConfirmModal('Reset Semua State Flow', 'Hapus seluruh sesi aktif pengguna pada flow ini?', async () => {
+      try {
+        await apiFetch(`/api/flows/${encodeURIComponent(activeStatesFlowId)}/states`, { method: 'DELETE' });
+        showToast('Semua state flow direset', 'info');
+        await loadFlowStatesIntoModal(activeStatesFlowId);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  byId('btnTestDraftFlow')?.addEventListener('click', () => {
+    let steps = [];
+    try {
+      steps = JSON.parse(byId('flowStepsJsonInput')?.value || '[]');
+    } catch (err) {
+      return showToast(`JSON langkah flow tidak valid: ${err.message}`, 'warn');
+    }
+    if (!Array.isArray(steps) || steps.length === 0) {
+      return showToast('Tambahkan minimal 1 langkah flow terlebih dahulu.', 'warn');
+    }
+    openFlowSimulator({
+      title: byId('flowNameInput')?.value.trim() || 'Draft Flow',
+      draftFlow: {
+        session_id: byId('flowSessionSelect')?.value || '',
+        name: byId('flowNameInput')?.value.trim() || 'Draft Flow',
+        trigger_type: byId('flowTriggerTypeSelect')?.value || 'keyword',
+        trigger_keyword: byId('flowTriggerKeywordInput')?.value.trim() || '',
+        timeout_minutes: Math.max(1, Number(byId('flowTimeoutInput')?.value || 30)),
+        steps,
+      },
+    });
+  });
+
+  syncFlowJsonToVisual(true);
+
   byId('btnFlowPresetMenu')?.addEventListener('click', () => {
     if (byId('flowNameInput') && !byId('flowNameInput').value.trim()) {
       byId('flowNameInput').value = 'Menu Layanan RSUD';
@@ -1406,6 +1904,7 @@ function resetTemplateFormFields() {
         null,
         2
       );
+      syncFlowJsonToVisual(true);
     }
   });
 
@@ -1439,6 +1938,7 @@ function resetTemplateFormFields() {
         null,
         2
       );
+      syncFlowJsonToVisual(true);
     }
   });
 
@@ -1450,6 +1950,7 @@ function resetTemplateFormFields() {
     if (byId('flowIsActiveCheck')) byId('flowIsActiveCheck').checked = true;
     if (byId('flowStepsJsonInput')) byId('flowStepsJsonInput').value = '';
     if (byId('btnFlowSubmit')) byId('btnFlowSubmit').textContent = 'Simpan Flow';
+    syncFlowJsonToVisual(true);
   });
 
   byId('btnRefreshFlows')?.addEventListener('click', () => loadFlows());
@@ -1492,6 +1993,18 @@ function resetTemplateFormFields() {
   });
 
   byId('flowsListContainer')?.addEventListener('click', async (e) => {
+    const testBtn = e.target.closest('button[data-flow-test]');
+    if (testBtn) {
+      const f = (state.flows || []).find((x) => String(x.id) === String(testBtn.dataset.flowTest));
+      if (f) openFlowSimulator({ flowId: f.id, title: f.name, draftFlow: f });
+      return;
+    }
+    const statesBtn = e.target.closest('button[data-flow-states]');
+    if (statesBtn) {
+      const f = (state.flows || []).find((x) => String(x.id) === String(statesBtn.dataset.flowStates));
+      loadFlowStatesIntoModal(statesBtn.dataset.flowStates, f?.name || '');
+      return;
+    }
     const editBtn = e.target.closest('button[data-flow-edit]');
     if (editBtn) {
       const f = (state.flows || []).find((x) => String(x.id) === String(editBtn.dataset.flowEdit));
@@ -1505,6 +2018,7 @@ function resetTemplateFormFields() {
       if (byId('flowIsActiveCheck')) byId('flowIsActiveCheck').checked = Boolean(f.is_active);
       if (byId('flowStepsJsonInput')) byId('flowStepsJsonInput').value = JSON.stringify(f.steps || [], null, 2);
       if (byId('btnFlowSubmit')) byId('btnFlowSubmit').textContent = 'Simpan Perubahan Flow';
+      syncFlowJsonToVisual(true);
       return;
     }
     const delBtn = e.target.closest('button[data-flow-del]');
@@ -1522,20 +2036,39 @@ function resetTemplateFormFields() {
     }
   });
 
+  const resetSynonymForm = () => {
+    if (byId('synFormId')) byId('synFormId').value = '';
+    if (byId('synCanonicalInput')) byId('synCanonicalInput').value = '';
+    if (byId('synWordsInput')) byId('synWordsInput').value = '';
+    if (byId('synSessionSelect')) byId('synSessionSelect').value = '';
+    window.LiveSelect?.syncSelect(byId('synSessionSelect'));
+    byId('btnCancelEditSynonym')?.classList.add('hidden');
+    if (byId('btnSynSubmit')) byId('btnSynSubmit').textContent = 'Simpan Sinonim Cerdas';
+  };
+  byId('btnCancelEditSynonym')?.addEventListener('click', resetSynonymForm);
+
   byId('synonymForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const editId = byId('synFormId')?.value.trim() || '';
     const session_id = byId('synSessionSelect')?.value || null;
     const canonical_key = byId('synCanonicalInput')?.value.trim() || '';
     const synonyms = byId('synWordsInput')?.value.trim() || '';
     if (!canonical_key || !synonyms) return showToast('Kunci kanonik dan daftar sinonim wajib diisi', 'warn');
     try {
-      await apiFetch('/api/smart-synonyms', {
-        method: 'POST',
-        body: JSON.stringify({ session_id, canonical_key, synonyms }),
-      });
-      if (byId('synCanonicalInput')) byId('synCanonicalInput').value = '';
-      if (byId('synWordsInput')) byId('synWordsInput').value = '';
-      showToast('Kamus sinonim ditambahkan', 'success');
+      if (editId) {
+        await apiFetch(`/api/smart-synonyms/${encodeURIComponent(editId)}`, {
+          method: 'PUT',
+          body: JSON.stringify({ session_id, canonical_key, synonyms }),
+        });
+        showToast('Kamus sinonim diperbarui', 'success');
+      } else {
+        await apiFetch('/api/smart-synonyms', {
+          method: 'POST',
+          body: JSON.stringify({ session_id, canonical_key, synonyms }),
+        });
+        showToast('Kamus sinonim ditambahkan', 'success');
+      }
+      resetSynonymForm();
       await loadSmartSynonyms();
     } catch (err) {
       showToast(err.message, 'error');
@@ -1543,6 +2076,22 @@ function resetTemplateFormFields() {
   });
 
   byId('synonymsListContainer')?.addEventListener('click', async (e) => {
+    const editBtn = e.target.closest('button[data-syn-edit]');
+    if (editBtn) {
+      const item = (state.smartSynonyms || []).find((x) => String(x.id) === String(editBtn.dataset.synEdit));
+      if (!item) return;
+      if (byId('synFormId')) byId('synFormId').value = String(item.id);
+      if (byId('synSessionSelect')) {
+        byId('synSessionSelect').value = item.session_id || '';
+        window.LiveSelect?.syncSelect(byId('synSessionSelect'));
+      }
+      if (byId('synCanonicalInput')) byId('synCanonicalInput').value = item.canonical_key || '';
+      if (byId('synWordsInput')) byId('synWordsInput').value = (item.synonyms || []).join(', ');
+      byId('btnCancelEditSynonym')?.classList.remove('hidden');
+      if (byId('btnSynSubmit')) byId('btnSynSubmit').textContent = 'Simpan Perubahan';
+      byId('synonymForm')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
     const delBtn = e.target.closest('button[data-syn-del]');
     if (!delBtn) return;
     try {
@@ -1578,7 +2127,9 @@ export async function loadFlows() {
             </div>
             <p class="font-mono text-[11px] app-text-muted">Pemicu (${escapeHtml(f.trigger_type)}): ${escapeHtml(f.trigger_keyword || 'fallback')} | ${(f.steps || []).length} langkah | Hit: ${Number(f.hit_count || 0)}</p>
           </div>
-          <div class="flex gap-1.5 shrink-0">
+          <div class="flex flex-wrap gap-1.5 shrink-0">
+            <button type="button" data-flow-test="${f.id}" class="app-btn app-btn-xs app-btn-primary">Simulasi</button>
+            <button type="button" data-flow-states="${f.id}" class="app-btn app-btn-xs app-btn-secondary">State Aktif</button>
             <button type="button" data-flow-edit="${f.id}" class="app-btn app-btn-xs app-btn-secondary">Ubah</button>
             <button type="button" data-flow-del="${f.id}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>
           </div>
@@ -1609,7 +2160,10 @@ export async function loadSmartSynonyms() {
             <p class="font-mono font-bold app-text-primary">${escapeHtml(r.canonical_key)} <span class="app-badge app-badge-neutral text-[11px] ml-1">${escapeHtml(r.session_id || 'Global')}</span></p>
             <p class="text-[11px] app-text-muted truncate">${escapeHtml((r.synonyms || []).join(', '))}</p>
           </div>
-          <button type="button" data-syn-del="${r.id}" class="app-btn app-btn-xs app-btn-danger shrink-0">Hapus</button>
+          <div class="flex gap-1.5 shrink-0">
+            <button type="button" data-syn-edit="${r.id}" class="app-btn app-btn-xs app-btn-secondary">Ubah</button>
+            <button type="button" data-syn-del="${r.id}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>
+          </div>
         </div>`
       )
       .join('');

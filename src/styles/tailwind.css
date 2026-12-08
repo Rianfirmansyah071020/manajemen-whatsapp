@@ -461,6 +461,12 @@
     color: var(--text-primary);
   }
 
+  .app-tab-compact {
+    min-height: 38px;
+    padding: 0.4375rem 0.8125rem;
+    font-size: 0.75rem;
+  }
+
   .app-chip {
     min-height: 44px;
     padding: 0.5rem 1rem;

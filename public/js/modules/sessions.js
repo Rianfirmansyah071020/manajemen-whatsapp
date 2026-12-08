@@ -14,12 +14,13 @@ import {
   showToast,
   syncPaginationBar,
 } from './ui.js';
-import { apiFetch, copyToClipboard } from './api.js';
+import { apiFetch, copyToClipboard, downloadAuthorizedFile } from './api.js';
 import { canCreateSession, isAdminRole, switchView, updateAuthChrome } from './router.js';
 
 const { debounce, escapeHtml, formatTime, formatUptime } = window.GwUtils;
 
 const groupsModalTracker = createRequestTracker();
+const analyticsTracker = createRequestTracker();
 
 let callbacks = {};
 let cardMenuPortalEl = null;
@@ -162,11 +163,13 @@ export function renderSessionSelects() {
   const arFilterEl = byId('arSessionFilter');
   const synSessEl = byId('synSessionSelect');
   const schedFilterEl = byId('schedSessionFilter');
+  const campFilterEl = byId('campSessionFilter');
   const analyticsFilterEl = byId('analyticsSessionFilter');
   const prevLog = logFilterEl?.value || '';
   const prevHist = histSessionEl?.value || '';
   const prevArFilter = arFilterEl?.value || '';
   const prevSchedFilter = schedFilterEl?.value || '';
+  const prevCampFilter = campFilterEl?.value || '';
   const prevAnalyticsFilter = analyticsFilterEl?.value || '';
   const allOptions =
     '<option value="">Semua Sesi</option>' +
@@ -205,9 +208,27 @@ export function renderSessionSelects() {
     schedFilterEl.innerHTML = allOptions;
     if (state.sessions.some((s) => s.session_id === prevSchedFilter)) schedFilterEl.value = prevSchedFilter;
   }
+  if (campFilterEl) {
+    campFilterEl.innerHTML = allOptions;
+    if (state.sessions.some((s) => s.session_id === prevCampFilter)) campFilterEl.value = prevCampFilter;
+    window.LiveSelect?.syncSelect(campFilterEl);
+  }
   if (analyticsFilterEl) {
     analyticsFilterEl.innerHTML = allOptions;
     if (state.sessions.some((s) => s.session_id === prevAnalyticsFilter)) analyticsFilterEl.value = prevAnalyticsFilter;
+  }
+  const waAlertSessEl = byId('setAdminAlertWaSessionId');
+  if (waAlertSessEl) {
+    const prevWaAlertSess = waAlertSessEl.value || state.systemSettings?.admin_alert_wa_session_id || '';
+    waAlertSessEl.innerHTML =
+      '<option value="">Otomatis (sesi terhubung)</option>' +
+      state.sessions
+        .map(
+          (s) =>
+            `<option value="${escapeHtml(s.session_id)}">${escapeHtml(s.account_name)} (${escapeHtml(s.session_id)})</option>`
+        )
+        .join('');
+    if (state.sessions.some((s) => s.session_id === prevWaAlertSess)) waAlertSessEl.value = prevWaAlertSess;
   }
 
   if (state.activeView === 'kirim') {
@@ -1160,24 +1181,28 @@ export function updateQrModalView(sessionId, status, qrDataUrl, loadingPercent =
     spinner?.classList.add('hidden');
     stopQrCountdownTimer();
     img.classList.add('hidden');
+    img.removeAttribute('src');
     statusEl.textContent = 'Akun sudah terhubung.';
     subEl.textContent = 'Sesi siap digunakan untuk mengirim dan menerima pesan.';
   } else if (status === 'authenticated') {
     spinner?.classList.remove('hidden');
     stopQrCountdownTimer();
     img.classList.add('hidden');
+    img.removeAttribute('src');
     statusEl.textContent = `Autentikasi berhasil (${loadingPercent}%).`;
     subEl.textContent = 'Sedang menyinkronkan data sesi WhatsApp.';
   } else if (['qr_timeout', 'error', 'auth_failed'].includes(status)) {
     spinner?.classList.add('hidden');
     stopQrCountdownTimer();
     img.classList.add('hidden');
+    img.removeAttribute('src');
     statusEl.textContent = lastError || 'Sesi tidak aktif atau QR kedaluwarsa.';
     subEl.textContent = 'Klik tombol Generate Ulang QR di bawah untuk memulai ulang.';
   } else {
     spinner?.classList.remove('hidden');
     stopQrCountdownTimer();
     img.classList.add('hidden');
+    img.removeAttribute('src');
     statusEl.textContent = 'Menyiapkan instance browser WhatsApp...';
     subEl.textContent = 'QR Code akan muncul otomatis dalam beberapa detik.';
   }
@@ -1523,11 +1548,25 @@ export async function openWaStatusProfileModal(sessionId) {
   await loadWaStatusList(sessionId);
 }
 
+function updateCloudCallbackUrlPreview() {
+  const urlEl = byId('inputCloudCallbackUrl');
+  if (!urlEl) return;
+  const sid = byId('inputSessionId')?.value.trim() || '<session_id>';
+  const origin = window.location?.origin || '';
+  urlEl.value = `${origin}/api/webhooks/meta-cloud/${sid}`;
+}
+
 function syncSessionDriverFields(driverType = 'wwebjs') {
   const isCloud = driverType === 'cloud_api';
+  const mode = byId('sessionFormMode')?.value || 'create';
   byId('sessionDriverWwebjsWrap')?.classList.toggle('hidden', isCloud);
   byId('sessionDriverCloudWrap')?.classList.toggle('hidden', !isCloud);
   byId('sessionIdleHibernateWrap')?.classList.toggle('hidden', isCloud);
+  byId('cloudActionsRow')?.classList.toggle('hidden', !(isCloud && mode === 'edit'));
+  if (isCloud) updateCloudCallbackUrlPreview();
+  if (mode === 'create' && byId('btnSessionFormSubmit')) {
+    byId('btnSessionFormSubmit').textContent = isCloud ? 'Simpan & Aktifkan Cloud API' : 'Simpan & Mulai QR';
+  }
 }
 
 export function openCreateSessionModal() {
@@ -1548,9 +1587,12 @@ export function openCreateSessionModal() {
   if (byId('inputIdleHibernateMinutes')) byId('inputIdleHibernateMinutes').value = '0';
   if (byId('inputProxyUrl')) byId('inputProxyUrl').value = '';
   if (byId('inputCloudPhoneId')) byId('inputCloudPhoneId').value = '';
+  if (byId('inputCloudWabaId')) byId('inputCloudWabaId').value = '';
   if (byId('inputCloudVerifyToken')) byId('inputCloudVerifyToken').value = '';
+  if (byId('inputCloudGraphVersion')) byId('inputCloudGraphVersion').value = 'v21.0';
   if (byId('inputCloudAccessToken')) byId('inputCloudAccessToken').value = '';
   if (byId('inputCloudAppSecret')) byId('inputCloudAppSecret').value = '';
+  byId('cloudVerifyResultBox')?.classList.add('hidden');
   syncSessionDriverFields('wwebjs');
   byId('inputWebhookUrl').value = '';
   if (byId('inputWebhookSecret')) byId('inputWebhookSecret').value = '';
@@ -1598,9 +1640,12 @@ export function openEditSessionModal(sessionId) {
   }
   if (byId('inputProxyUrl')) byId('inputProxyUrl').value = drvCfg.proxyUrl || '';
   if (byId('inputCloudPhoneId')) byId('inputCloudPhoneId').value = drvCfg.cloudPhoneNumberId || '';
+  if (byId('inputCloudWabaId')) byId('inputCloudWabaId').value = drvCfg.cloudWabaId || '';
   if (byId('inputCloudVerifyToken')) byId('inputCloudVerifyToken').value = '';
+  if (byId('inputCloudGraphVersion')) byId('inputCloudGraphVersion').value = drvCfg.cloudGraphVersion || 'v21.0';
   if (byId('inputCloudAccessToken')) byId('inputCloudAccessToken').value = '';
   if (byId('inputCloudAppSecret')) byId('inputCloudAppSecret').value = '';
+  byId('cloudVerifyResultBox')?.classList.add('hidden');
   syncSessionDriverFields(drvType);
   byId('inputWebhookUrl').value = target.webhook_url || '';
   if (byId('inputWebhookSecret')) byId('inputWebhookSecret').value = '';
@@ -2051,6 +2096,7 @@ export async function loadDashboardAnalytics() {
     return;
   }
 
+  const token = analyticsTracker.next();
   try {
     const sid = byId('analyticsSessionFilter')?.value || '';
     const days = byId('analyticsDaysSelect')?.value || '7';
@@ -2061,7 +2107,10 @@ export async function loadDashboardAnalytics() {
 
     const params = new URLSearchParams({ days });
     if (sid) params.set('session_id', sid);
-    const res = await apiFetch(`/api/messages/analytics?${params.toString()}`);
+    const res = await apiFetch(`/api/messages/analytics?${params.toString()}`, {
+      signal: analyticsTracker.signal(),
+    });
+    if (!analyticsTracker.isLatest(token)) return;
     const d = res.data || {};
     const f = d.funnel || {};
 
@@ -2355,8 +2404,54 @@ export async function loadDashboardAnalytics() {
           .join('')}
       </div>
     `;
+
+    const slaBox = byId('analyticsOperatorSlaBox');
+    if (slaBox) {
+      const sla = d.operatorSla || {};
+      const avgSec = sla.avgFirstResponseSec;
+      const avgLabel = avgSec === null || avgSec === undefined ? '-' : avgSec >= 60 ? `${Math.round(avgSec / 60)} mnt` : `${avgSec} dtk`;
+      const ops = Array.isArray(sla.operators) ? sla.operators : [];
+      slaBox.innerHTML = `
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-3">
+          <div class="app-subcard p-3">
+            <p class="text-[11px] app-text-muted">Rata-Rata Respon Pertama</p>
+            <p class="text-lg font-bold app-text-primary tabular-nums mt-0.5">${escapeHtml(avgLabel)}</p>
+          </div>
+          <div class="app-subcard p-3">
+            <p class="text-[11px] app-text-muted">Percakapan Terjawab</p>
+            <p class="text-lg font-bold text-[var(--emerald-text)] tabular-nums mt-0.5">${Number(sla.answeredCount || 0)}</p>
+          </div>
+          <div class="app-subcard p-3">
+            <p class="text-[11px] app-text-muted">Menunggu Balasan</p>
+            <p class="text-lg font-bold app-text-primary tabular-nums mt-0.5">${Number(sla.unansweredCount || 0)}</p>
+          </div>
+          <div class="app-subcard p-3">
+            <p class="text-[11px] app-text-muted">Overdue &gt;15 Menit</p>
+            <p class="text-lg font-bold ${Number(sla.overdueOpenCount || 0) > 0 ? 'text-[var(--danger-text)]' : 'app-text-primary'} tabular-nums mt-0.5">${Number(sla.overdueOpenCount || 0)}</p>
+          </div>
+        </div>
+        ${
+          ops.length > 0
+            ? `<div class="app-table-wrap app-scroll-thin"><table class="app-table"><thead><tr><th>Operator</th><th>Ditugaskan</th><th>Open</th><th>Selesai</th><th>Overdue &gt;15m</th><th>Pesan Manual</th></tr></thead><tbody>${ops
+                .map(
+                  (op) => `
+                  <tr class="tabular-nums">
+                    <td class="font-semibold app-text-primary">${escapeHtml(op.full_name || op.username)} <span class="font-mono text-[11px] app-text-muted">@${escapeHtml(op.username)}</span></td>
+                    <td>${Number(op.assignedTotal || 0)}</td>
+                    <td>${Number(op.openCount || 0)}</td>
+                    <td>${Number(op.resolvedCount || 0)}</td>
+                    <td>${Number(op.overdueCount || 0) > 0 ? `<span class="app-badge app-badge-danger">${op.overdueCount}</span>` : '0'}</td>
+                    <td>${Number(op.manualSentCount || 0)}</td>
+                  </tr>`
+                )
+                .join('')}</tbody></table></div>`
+            : '<p class="text-[11px] app-text-muted">Belum ada penugasan percakapan operator pada periode ini.</p>'
+        }
+      `;
+    }
   } catch (err) {
     if (err?.isAborted) return;
+    if (err?.name === 'AbortError' || !analyticsTracker.isLatest(token)) return;
     funnelBox.innerHTML = `<p class="text-[11px] text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
   }
 }
@@ -2396,6 +2491,17 @@ export function bindSessionEvents() {
   byId('analyticsSessionFilter')?.addEventListener('change', loadDashboardAnalytics);
   byId('analyticsDaysSelect')?.addEventListener('change', loadDashboardAnalytics);
   byId('btnRefreshAnalytics')?.addEventListener('click', loadDashboardAnalytics);
+  const triggerAnalyticsExport = (format = 'csv') => {
+    const params = new URLSearchParams({
+      days: byId('analyticsDaysSelect')?.value || '7',
+      format,
+    });
+    const sid = byId('analyticsSessionFilter')?.value || '';
+    if (sid) params.set('session_id', sid);
+    downloadAuthorizedFile(`/api/messages/analytics/export?${params.toString()}`, `analytics-${sid || 'all'}.${format}`);
+  };
+  byId('btnExportAnalyticsCsv')?.addEventListener('click', () => triggerAnalyticsExport('csv'));
+  byId('btnExportAnalyticsJson')?.addEventListener('click', () => triggerAnalyticsExport('json'));
   byId('btnProfileModal')?.addEventListener('click', openProfileModal);
   byId('btnBannerChangePassword')?.addEventListener('click', openProfileModal);
   byId('btnDismissPasswordBanner')?.addEventListener('click', () => {
@@ -2586,7 +2692,7 @@ export function bindSessionEvents() {
       if (targetSid && singleSelect) {
         const hasConnectedOpt = Array.from(singleSelect.options).some((o) => o.value === targetSid);
         if (!hasConnectedOpt) {
-          showToast('Sesi grup ini sedang tidak terhubung untuk mengirim pesan.', 'warning');
+          showToast('Sesi grup ini sedang tidak terhubung untuk mengirim pesan.', 'warn');
           return;
         }
         singleSelect.value = targetSid;
@@ -3020,6 +3126,73 @@ export function bindSessionEvents() {
   byId('inputDriverType')?.addEventListener('change', (e) => {
     syncSessionDriverFields(e.target.value || 'wwebjs');
   });
+  byId('inputSessionId')?.addEventListener('input', updateCloudCallbackUrlPreview);
+  byId('btnCopyCloudCallback')?.addEventListener('click', () => {
+    copyToClipboard(byId('inputCloudCallbackUrl')?.value || '', 'URL Callback Webhook Meta');
+  });
+
+  byId('btnVerifyCloudSession')?.addEventListener('click', async () => {
+    const sid = byId('inputSessionId')?.value.trim() || '';
+    const box = byId('cloudVerifyResultBox');
+    const btn = byId('btnVerifyCloudSession');
+    if (!sid || !box) return;
+    btn.disabled = true;
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/cloud/verify`, { method: 'POST' });
+      const d = res.data || {};
+      box.classList.remove('hidden');
+      box.innerHTML = `
+        <p class="font-bold text-[var(--emerald-text)]">Kredensial Cloud API Valid</p>
+        <p>Nomor: <span class="font-mono">${escapeHtml(d.display_phone_number || d.id || '-')}</span> | Nama Terverifikasi: ${escapeHtml(d.verified_name || '-')}</p>
+        ${d.quality_rating ? `<p>Kualitas Meta: <span class="font-mono">${escapeHtml(d.quality_rating)}</span></p>` : ''}
+      `;
+      showToast('Kredensial Cloud API terverifikasi aktif', 'success');
+    } catch (err) {
+      box.classList.remove('hidden');
+      box.innerHTML = `<p class="font-semibold text-[var(--danger-text)]">Verifikasi gagal: ${escapeHtml(err.message)}</p>`;
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  byId('btnListCloudTemplates')?.addEventListener('click', async () => {
+    const sid = byId('inputSessionId')?.value.trim() || '';
+    const listEl = byId('cloudTemplatesList');
+    const subEl = byId('cloudTemplatesSubtitle');
+    if (!sid || !listEl) return;
+    if (subEl) subEl.textContent = `Template WABA HSM untuk sesi ${sid}`;
+    listEl.innerHTML = '<p class="app-text-muted py-4 text-center">Mengambil daftar template dari Meta Graph API...</p>';
+    openModal('cloudTemplatesModal');
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/cloud/templates?limit=50`);
+      const items = Array.isArray(res.data) ? res.data : [];
+      if (items.length === 0) {
+        listEl.innerHTML = '<p class="app-text-muted py-4 text-center rounded-xl border border-dashed border-[var(--border-subtle)]">Tidak ada template HSM ditemukan pada WABA ID ini.</p>';
+        return;
+      }
+      listEl.innerHTML = items
+        .map((t) => {
+          const stCls = t.status === 'APPROVED' ? 'app-badge-emerald' : t.status === 'REJECTED' ? 'app-badge-danger' : 'app-badge-amber';
+          const bodyComp = (t.components || []).find((c) => c.type === 'BODY');
+          return `
+            <div class="app-subcard p-3 space-y-1">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-mono font-bold app-text-primary">${escapeHtml(t.name)}</span>
+                <div class="flex gap-1.5">
+                  <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(t.language || 'id')}</span>
+                  <span class="app-badge ${stCls} text-[11px]">${escapeHtml(t.status || '-')}</span>
+                </div>
+              </div>
+              <p class="text-[11px] app-text-muted">Kategori: ${escapeHtml(t.category || '-')}</p>
+              ${bodyComp?.text ? `<p class="app-text-secondary whitespace-pre-wrap break-words">${escapeHtml(bodyComp.text)}</p>` : ''}
+            </div>`;
+        })
+        .join('');
+    } catch (err) {
+      listEl.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-3">${escapeHtml(err.message)}</p>`;
+    }
+  });
 
   byId('sessionForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -3036,13 +3209,17 @@ export function bindSessionEvents() {
     const idle_hibernate_minutes = Math.max(0, Number(byId('inputIdleHibernateMinutes')?.value || 0));
     const proxyUrl = byId('inputProxyUrl')?.value.trim() || '';
     const cloudPhoneNumberId = byId('inputCloudPhoneId')?.value.trim() || '';
+    const cloudWabaId = byId('inputCloudWabaId')?.value.trim() || '';
     const cloudVerifyToken = byId('inputCloudVerifyToken')?.value.trim() || '';
+    const cloudGraphVersion = byId('inputCloudGraphVersion')?.value.trim() || 'v21.0';
     const cloudAccessToken = byId('inputCloudAccessToken')?.value.trim() || '';
     const cloudAppSecret = byId('inputCloudAppSecret')?.value.trim() || '';
     const driver_config = {};
     if (driver_type === 'cloud_api') {
       if (cloudPhoneNumberId) driver_config.cloudPhoneNumberId = cloudPhoneNumberId;
+      if (cloudWabaId) driver_config.cloudWabaId = cloudWabaId;
       if (cloudVerifyToken) driver_config.cloudVerifyToken = cloudVerifyToken;
+      if (cloudGraphVersion) driver_config.cloudGraphVersion = cloudGraphVersion;
       if (cloudAccessToken) driver_config.cloudAccessToken = cloudAccessToken;
       if (cloudAppSecret) driver_config.cloudAppSecret = cloudAppSecret;
     } else if (proxyUrl) {
@@ -3120,9 +3297,13 @@ export function bindSessionEvents() {
           body: JSON.stringify({ session_id, ...configPayload, autoStart: true }),
         });
         closeModal('sessionModal');
-        showToast(`Akun ${session_id} dibuat, menyiapkan QR Code`, 'success');
         await loadSessions({ silent: true });
-        await openQrModal(session_id);
+        if (driver_type === 'cloud_api') {
+          showToast(`Akun Cloud API ${session_id} dibuat & aktif (tanpa QR)`, 'success');
+        } else {
+          showToast(`Akun ${session_id} dibuat, menyiapkan QR Code`, 'success');
+          await openQrModal(session_id);
+        }
       } else {
         await apiFetch(`/api/sessions/${encodeURIComponent(session_id)}`, {
           method: 'PATCH',

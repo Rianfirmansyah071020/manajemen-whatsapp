@@ -1465,10 +1465,10 @@ function listChatbotStates({ flowId = null, sessionId = null, limit = 100 } = {}
   params.push(safeLimit);
   return db
     .prepare(
-      `SELECT id, session_id, peer_key, flow_id, current_step_id, context_json, expires_at, updated_at
+      `SELECT session_id, peer_key, flow_id, current_step_id, context_json, expires_at, updated_at
        FROM chatbot_states
        WHERE ${clauses.join(' AND ')}
-       ORDER BY updated_at DESC, id DESC
+       ORDER BY updated_at DESC, peer_key ASC
        LIMIT ?`
     )
     .all(...params)

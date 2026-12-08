@@ -127,12 +127,31 @@ export async function apiFetch(url, options = {}) {
 }
 
 export async function downloadAuthorizedFile(url, defaultFilename) {
+  let status = 0;
   try {
     const res = await fetch(url, {
       headers: state.apiKey ? { 'X-API-Key': state.apiKey } : {},
       credentials: 'same-origin',
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    status = res.status;
+    if (!res.ok) {
+      let serverMsg = '';
+      try {
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const payload = await res.json();
+          serverMsg = String(payload?.error || payload?.message || '').trim();
+        }
+      } catch {
+        serverMsg = '';
+      }
+      const errMsg =
+        serverMsg ||
+        (res.status === 404 || res.status === 410
+          ? 'File sudah kedaluwarsa atau dihapus dari server (404)'
+          : `HTTP ${res.status}`);
+      throw new Error(errMsg);
+    }
     const disp = res.headers.get('Content-Disposition') || '';
     const utf8Match = disp.match(/filename\*=UTF-8''([^;\r\n]+)/i);
     let filename = '';
@@ -156,8 +175,10 @@ export async function downloadAuthorizedFile(url, defaultFilename) {
     a.click();
     a.remove();
     URL.revokeObjectURL(objUrl);
+    return { ok: true, status };
   } catch (err) {
     showToast(`Gagal mengunduh file: ${err.message}`, 'error');
+    return { ok: false, status, error: err.message };
   }
 }
 

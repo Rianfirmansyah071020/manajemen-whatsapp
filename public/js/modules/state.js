@@ -3,6 +3,7 @@ const GwPicker = window.GwTargetPicker;
 export const STORAGE_KEY_API = 'wa_gateway_api_key';
 export const STORAGE_KEY_THEME = 'wa_gateway_theme';
 export const STORAGE_KEY_SESSIONS_VIEW = 'wa_gateway_sessions_view';
+export const STORAGE_KEY_SNIPPET_LANG = 'wa_gateway_snippet_lang';
 export const VALID_ROUTES = new Set(['/', '/login', '/register', '/dashboard']);
 
 export function createDefaultPagination(limit = 25) {
@@ -101,7 +102,7 @@ export const state = {
   quota: null,
   activeView: 'dasbor',
   activeSendTab: 'single',
-  activeSnippetLang: 'curl',
+  activeSnippetLang: localStorage.getItem(STORAGE_KEY_SNIPPET_LANG) || 'curl',
   activeIntegContentType: 'text',
   activeIntegFileMode: 'multipart',
   integTesterFiles: [],
@@ -179,6 +180,8 @@ export const state = {
   webhookLogsPagination: createDefaultPagination(25),
   auditLogs: [],
   auditLogsPagination: createDefaultPagination(25),
+  blocklistPagination: createDefaultPagination(25),
+  systemBackups: [],
   systemSettings: null,
   queueMode: 'memory',
   statusFilter: 'all',
@@ -195,6 +198,7 @@ export const state = {
     sched: new Map(),
   },
   mediaObjectUrls: new Map(),
+  missingMediaKeys: new Set(),
   activeRiwayatSubtab: 'main',
   inboxConversations: [],
   inboxConvPagination: createDefaultPagination(25),
@@ -204,12 +208,17 @@ export const state = {
   inboxMobileThreadOpen: false,
   inboxUnreadMap: new Map(),
   inboxSessionUnreadTotals: new Map(),
+  totalMessageCount: 0,
   inboxFilter: { unreadOnly: false, q: '', assigned: 'all', ticketStatus: '', archived: 'exclude', slaFilter: 'all' },
   inboxNotes: [],
   inboxAgents: [],
   inboxPresenceMap: new Map(),
   inboxQuoteTarget: null,
   inboxNotifyEnabled: localStorage.getItem('wa_gateway_inbox_notify') === 'true',
+  inboxChimeEnabled: localStorage.getItem('wa_gateway_inbox_chime') === 'true',
+  inboxStarredOnly: false,
+  inboxBulkMode: false,
+  inboxSelectedPeers: new Set(),
   liveLogFilter: { level: 'all', q: '' },
   qrTimer: { sessionId: null, expiresAt: 0, timerId: null },
   openApiSpec: null,

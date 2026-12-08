@@ -1,9 +1,11 @@
-import { state } from './state.js';
+import { STORAGE_KEY_SNIPPET_LANG, state } from './state.js';
 import {
   byId,
+  closeModal,
   createRequestTracker,
   initPaginationBar,
   openConfirmModal,
+  openModal,
   refreshIcons,
   setTabActive,
   showToast,
@@ -13,6 +15,7 @@ import { apiFetch, copyToClipboard, downloadAuthorizedFile } from './api.js';
 import { loadSessions } from './sessions.js';
 import { openInteractiveMapPicker } from './map-picker.js';
 import { openVcardContactPicker } from './rich-composer.js';
+import { VALID_SNIPPET_LANG_IDS, generateApiCodeSnippet, getSnippetLanguageMeta } from './codeSnippets.js';
 
 const { debounce, escapeHtml, formatTime } = window.GwUtils;
 
@@ -44,54 +47,6 @@ function toIsoDateTimeOrRaw(raw) {
   if (!clean) return '';
   const dt = new Date(clean);
   return Number.isNaN(dt.getTime()) ? clean : dt.toISOString();
-}
-
-function escapeSingleQuotedShell(str) {
-  return String(str ?? '').replace(/'/g, "'\"'\"'");
-}
-
-function escapePhpSingleQuote(str) {
-  return String(str ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-}
-
-function escapeJsSingleQuote(str) {
-  return String(str ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, '\\n');
-}
-
-function toPythonRepr(value, indent = 0) {
-  const pad = ' '.repeat(indent);
-  const nextPad = ' '.repeat(indent + 2);
-  if (value === null || value === undefined) return 'None';
-  if (typeof value === 'boolean') return value ? 'True' : 'False';
-  if (typeof value === 'number') return String(value);
-  if (typeof value === 'string') return JSON.stringify(value);
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '[]';
-    const items = value.map((v) => `${nextPad}${toPythonRepr(v, indent + 2)}`).join(',\n');
-    return `[\n${items},\n${pad}]`;
-  }
-  const entries = Object.entries(value);
-  if (entries.length === 0) return '{}';
-  const rows = entries.map(([k, v]) => `${nextPad}${JSON.stringify(k)}: ${toPythonRepr(v, indent + 2)}`).join(',\n');
-  return `{\n${rows},\n${pad}}`;
-}
-
-function toPhpArrayRepr(value, indent = 0) {
-  const pad = ' '.repeat(indent);
-  const nextPad = ' '.repeat(indent + 2);
-  if (value === null || value === undefined) return 'null';
-  if (typeof value === 'boolean') return value ? 'true' : 'false';
-  if (typeof value === 'number') return String(value);
-  if (typeof value === 'string') return `'${escapePhpSingleQuote(value)}'`;
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '[]';
-    const items = value.map((v) => `${nextPad}${toPhpArrayRepr(v, indent + 2)}`).join(",\n");
-    return `[\n${items},\n${pad}]`;
-  }
-  const entries = Object.entries(value);
-  if (entries.length === 0) return '[]';
-  const rows = entries.map(([k, v]) => `${nextPad}'${escapePhpSingleQuote(k)}' => ${toPhpArrayRepr(v, indent + 2)}`).join(",\n");
-  return `[\n${rows},\n${pad}]`;
 }
 
 function readFileAsBase64Pure(file) {
@@ -372,96 +327,14 @@ function buildIntegPayloadState() {
   };
 }
 
-function buildMultipartSnippet(lang, origin, key, spec) {
-  const fields = spec.multipartFields || {};
-  const files = spec.snippetFiles || [];
-  const fieldName = files.length > 1 ? 'files' : 'file';
-
-  if (lang === 'node') {
-    const appends = Object.entries(fields)
-      .map(([k, v]) => `form.append('${escapeJsSingleQuote(k)}', '${escapeJsSingleQuote(v)}');`)
-      .join('\n');
-    const fileLines = files
-      .map((f) => `form.append('${fieldName}', await openAsBlob('./${escapeJsSingleQuote(f.name)}', { type: '${escapeJsSingleQuote(f.type || 'application/octet-stream')}' }), '${escapeJsSingleQuote(f.name)}');`)
-      .join('\n');
-    return `import { openAsBlob } from 'node:fs';
-
-const form = new FormData();
-${appends}
-${fileLines}
-
-const res = await fetch('${origin}/api/messages/send', {
-  method: 'POST',
-  headers: { 'X-API-Key': '${key}' },
-  body: form
-});
-console.log(await res.json());`;
-  }
-
-  if (lang === 'php') {
-    const rows = Object.entries(fields).map(
-      ([k, v]) => `  '${escapePhpSingleQuote(k)}' => '${escapePhpSingleQuote(v)}'`
-    );
-    files.forEach((f, idx) => {
-      const phpKey = files.length > 1 ? `${fieldName}[${idx}]` : fieldName;
-      rows.push(`  '${escapePhpSingleQuote(phpKey)}' => new CURLFile('${escapePhpSingleQuote(f.name)}', '${escapePhpSingleQuote(f.type || 'application/octet-stream')}', '${escapePhpSingleQuote(f.name)}')`);
-    });
-    return `$ch = curl_init('${origin}/api/messages/send');
-curl_setopt_array($ch, [
-  CURLOPT_POST => true,
-  CURLOPT_RETURNTRANSFER => true,
-  CURLOPT_HTTPHEADER => ['X-API-Key: ${escapePhpSingleQuote(key)}'],
-  CURLOPT_POSTFIELDS => [
-${rows.join(",\n")}
-  ]
-]);
-$response = curl_exec($ch);`;
-  }
-
-  if (lang === 'python') {
-    const dataRows = Object.entries(fields)
-      .map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(String(v))}`)
-      .join(',\n');
-    const fileRows = files
-      .map(
-        (f) =>
-          `  (${JSON.stringify(fieldName)}, (${JSON.stringify(f.name)}, open(${JSON.stringify('./' + f.name)}, "rb"), ${JSON.stringify(f.type || 'application/octet-stream')}))`
-      )
-      .join(',\n');
-    return `import requests
-
-res = requests.post(
-  ${JSON.stringify(`${origin}/api/messages/send`)},
-  headers={"X-API-Key": ${JSON.stringify(key)}},
-  data={
-${dataRows}
-  },
-  files=[
-${fileRows}
-  ],
-  timeout=30
-)
-print(res.json())`;
-  }
-
-  const fieldFlags = Object.entries(fields)
-    .map(([k, v]) => `  -F '${escapeSingleQuotedShell(`${k}=${v}`)}'`)
-    .join(' \\\n');
-  const fileFlags = files
-    .map((f) => {
-      const mimePart = f.type ? `;type=${f.type}` : '';
-      return `  -F '${escapeSingleQuotedShell(`${fieldName}=@./${f.name}${mimePart}`)}'`;
-    })
-    .join(' \\\n');
-  return `curl -X POST "${origin}/api/messages/send" \\\n  -H "X-API-Key: ${key}" \\\n${fieldFlags} \\\n${fileFlags}`;
-}
-
 export function renderApiSnippet(session) {
   const origin = window.location.origin;
   const key = session?.api_key || 'API_KEY_SESI';
   const box = byId('apiSnippetBox');
   const langLabel = byId('apiSnippetLangLabel');
+  const runtimeHint = byId('apiSnippetRuntimeHint');
   const ctBadge = byId('apiSnippetContentTypeBadge');
+  const panelEl = byId('apiSnippetPanel');
   if (!box) return;
 
   const spec = buildIntegPayloadState();
@@ -470,64 +343,18 @@ export function renderApiSnippet(session) {
     ctBadge.className = `app-badge font-mono text-[11px] ${spec.isMultipart ? 'app-badge-sky' : 'app-badge-indigo'}`;
   }
 
-  const lang = state.activeSnippetLang || 'curl';
-  if (lang === 'node') {
-    if (langLabel) langLabel.textContent = 'Node.js (Fetch)';
-    if (spec.isMultipart) {
-      box.textContent = buildMultipartSnippet('node', origin, key, spec);
-      return;
-    }
-    const jsonPretty = JSON.stringify(spec.bodyObj, null, 2).replace(/\n/g, '\n  ');
-    box.textContent = `const res = await fetch('${origin}/api/messages/send', {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'X-API-Key': '${key}'
-  },
-  body: JSON.stringify(${jsonPretty})
-});
-console.log(await res.json());`;
-  } else if (lang === 'php') {
-    if (langLabel) langLabel.textContent = 'PHP (cURL)';
-    if (spec.isMultipart) {
-      box.textContent = buildMultipartSnippet('php', origin, key, spec);
-      return;
-    }
-    box.textContent = `$ch = curl_init('${origin}/api/messages/send');
-curl_setopt_array($ch, [
-  CURLOPT_POST => true,
-  CURLOPT_RETURNTRANSFER => true,
-  CURLOPT_HTTPHEADER => [
-    'Content-Type: application/json',
-    'X-API-Key: ${escapePhpSingleQuote(key)}'
-  ],
-  CURLOPT_POSTFIELDS => json_encode(${toPhpArrayRepr(spec.bodyObj, 2)})
-]);
-$response = curl_exec($ch);`;
-  } else if (lang === 'python') {
-    if (langLabel) langLabel.textContent = 'Python (requests)';
-    if (spec.isMultipart) {
-      box.textContent = buildMultipartSnippet('python', origin, key, spec);
-      return;
-    }
-    box.textContent = `import requests
+  const activeLang = VALID_SNIPPET_LANG_IDS.has(state.activeSnippetLang) ? state.activeSnippetLang : 'curl';
+  const { meta, code } = generateApiCodeSnippet({
+    lang: activeLang,
+    origin,
+    apiKey: key,
+    spec,
+  });
 
-res = requests.post(
-  ${JSON.stringify(`${origin}/api/messages/send`)},
-  headers={"X-API-Key": ${JSON.stringify(key)}},
-  json=${toPythonRepr(spec.bodyObj, 2)},
-  timeout=30
-)
-print(res.json())`;
-  } else {
-    if (langLabel) langLabel.textContent = 'cURL';
-    if (spec.isMultipart) {
-      box.textContent = buildMultipartSnippet('curl', origin, key, spec);
-      return;
-    }
-    const compactJson = escapeSingleQuotedShell(JSON.stringify(spec.bodyObj));
-    box.textContent = `curl -X POST "${origin}/api/messages/send" \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${key}" \\\n  -d '${compactJson}'`;
-  }
+  if (langLabel) langLabel.textContent = meta.title;
+  if (runtimeHint) runtimeHint.textContent = meta.runtimeHint;
+  if (panelEl && meta.tabId) panelEl.setAttribute('aria-labelledby', meta.tabId);
+  box.textContent = code;
 }
 
 function refreshActiveIntegSnippet() {
@@ -555,6 +382,9 @@ export function renderWebhookLogs() {
     .map(
       (w) => `
         <tr>
+          <td class="whitespace-nowrap">
+            <input type="checkbox" data-wh-check="${w.id}" aria-label="Pilih log webhook #${w.id}" class="app-checkbox" />
+          </td>
           <td class="font-mono whitespace-nowrap">
             <div class="font-semibold app-text-primary">${escapeHtml(w.event)}</div>
             <div class="text-[11px] app-text-muted tabular-nums">HTTP ${w.http_status || '-'} (coba #${w.attempt || 1})</div>
@@ -562,6 +392,7 @@ export function renderWebhookLogs() {
           <td class="font-mono break-all min-w-[160px] max-w-xs">
             <div class="app-text-secondary">${escapeHtml(w.target_url)}</div>
             ${w.status_reason === 'circuit_open' ? '<span class="app-badge app-badge-amber text-[11px] mt-0.5">Circuit Breaker Terbuka</span>' : w.status_reason === 'webhook_queue_saturated' ? '<span class="app-badge app-badge-amber text-[11px] mt-0.5">Antrean Webhook Penuh</span>' : ''}
+            ${w.status === 'dead_letter' ? '<span class="app-badge app-badge-danger text-[11px] mt-0.5">Dead-Letter</span>' : ''}
             ${w.error_message ? `<div class="text-[11px] text-[var(--danger-text)] mt-0.5">${escapeHtml(w.error_message)}</div>` : ''}
             ${w.response_snippet ? `<div class="text-[11px] app-text-muted mt-0.5 break-all">Respon: ${escapeHtml(String(w.response_snippet).slice(0, 140))}</div>` : ''}
           </td>
@@ -586,6 +417,7 @@ export function renderWebhookLogs() {
       <table class="app-table">
         <thead>
           <tr>
+            <th class="w-8"><input type="checkbox" id="whCheckAll" aria-label="Pilih semua log webhook di halaman ini" class="app-checkbox" /></th>
             <th>Event &amp; HTTP</th>
             <th>URL Target</th>
             <th>Status</th>
@@ -612,7 +444,12 @@ export async function loadWebhookLogs(sessionId, page = 1) {
   const eventVal = byId('webhookEventFilter')?.value.trim() || '';
   const successVal = byId('webhookSuccessFilter')?.value ?? '';
   if (eventVal) params.set('event', eventVal);
-  if (successVal !== '') params.set('success', successVal);
+  if (successVal === 'dead_letter') {
+    params.set('status', 'dead_letter');
+    params.set('success', 'false');
+  } else if (successVal !== '') {
+    params.set('success', successVal);
+  }
 
   try {
     const res = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/webhook-logs?${params.toString()}`, {
@@ -710,12 +547,19 @@ async function loadMultiWebhookEndpoints(sessionId) {
     listEl.innerHTML = rows
       .map(
         (ep) => `
-        <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]">
-          <div class="min-w-0">
-            <p class="font-mono app-text-primary truncate">${escapeHtml(ep.url)}</p>
-            <p class="app-text-muted">${ep.secret_configured ? 'Secret HMAC khusus' : 'Secret default sesi'}</p>
+        <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px]">
+          <div class="min-w-0 space-y-0.5">
+            <div class="flex items-center gap-1.5">
+              <span class="font-bold app-text-primary truncate">${escapeHtml(ep.name || 'Webhook Tambahan')}</span>
+              <span class="app-badge ${ep.is_active !== false ? 'app-badge-emerald' : 'app-badge-neutral'} text-[11px]">${ep.is_active !== false ? 'Aktif' : 'Nonaktif'}</span>
+            </div>
+            <p class="font-mono app-text-secondary truncate">${escapeHtml(ep.url)}</p>
+            <p class="app-text-muted">${ep.secret_configured ? 'Secret HMAC khusus' : 'Secret default sesi'}${Array.isArray(ep.events) && ep.events.length > 0 ? ` | Event: ${escapeHtml(ep.events.join(', '))}` : ''}</p>
           </div>
-          <button type="button" data-del-wh-endpoint="${ep.id}" class="app-btn app-btn-xs app-btn-danger shrink-0">Hapus</button>
+          <div class="flex gap-1 shrink-0">
+            <button type="button" data-edit-wh-endpoint="${ep.id}" class="app-btn app-btn-xs app-btn-secondary">Ubah</button>
+            <button type="button" data-del-wh-endpoint="${ep.id}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>
+          </div>
         </div>`
       )
       .join('');
@@ -1035,6 +879,28 @@ export function bindIntegrationEvents() {
     loadWebhookLogs(byId('integrationSessionSelect').value, state.webhookLogsPagination.page);
   });
 
+  byId('btnRetryBulkWebhooks')?.addEventListener('click', async () => {
+    const sid = byId('integrationSessionSelect')?.value;
+    if (!sid) return;
+    const checkedIds = Array.from(document.querySelectorAll('input[data-wh-check]:checked')).map((el) => Number(el.dataset.whCheck)).filter(Boolean);
+    const body = checkedIds.length > 0 ? { logIds: checkedIds } : { status: 'dead_letter' };
+    const btn = byId('btnRetryBulkWebhooks');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/webhook-logs/retry-bulk`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      const d = res.data || {};
+      showToast(`Replay ${d.total || 0} log webhook: ${d.deliveredCount || 0} terkirim, ${d.failedCount || 0} gagal`, d.failedCount ? 'warn' : 'success');
+      await loadWebhookLogs(sid, state.webhookLogsPagination.page);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
   byId('btnRefreshMultiWebhooks')?.addEventListener('click', () => {
     loadMultiWebhookEndpoints(byId('integrationSessionSelect')?.value);
   });
@@ -1042,14 +908,16 @@ export function bindIntegrationEvents() {
   byId('integMultiWebhookForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const sid = byId('integrationSessionSelect')?.value;
+    const name = byId('integMultiWhName')?.value.trim() || '';
     const url = byId('integMultiWhUrl')?.value.trim() || '';
     const secret = byId('integMultiWhSecret')?.value.trim() || '';
     if (!sid || !url) return showToast('Pilih sesi dan masukkan URL endpoint tambahan', 'warn');
     try {
       await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/webhooks`, {
         method: 'POST',
-        body: JSON.stringify({ url, ...(secret ? { secret } : {}) }),
+        body: JSON.stringify({ ...(name ? { name } : {}), url, ...(secret ? { secret } : {}) }),
       });
+      if (byId('integMultiWhName')) byId('integMultiWhName').value = '';
       if (byId('integMultiWhUrl')) byId('integMultiWhUrl').value = '';
       if (byId('integMultiWhSecret')) byId('integMultiWhSecret').value = '';
       showToast('Endpoint multi-webhook ditambahkan', 'success');
@@ -1060,6 +928,24 @@ export function bindIntegrationEvents() {
   });
 
   byId('integMultiWebhookList')?.addEventListener('click', async (e) => {
+    const editBtn = e.target.closest('button[data-edit-wh-endpoint]');
+    if (editBtn) {
+      const sid = byId('integrationSessionSelect')?.value;
+      const epId = editBtn.dataset.editWhEndpoint;
+      const ep = (state.webhookEndpoints || []).find((x) => String(x.id) === String(epId));
+      if (!ep) return;
+      if (byId('editWhEpSessionId')) byId('editWhEpSessionId').value = sid || '';
+      if (byId('editWhEpId')) byId('editWhEpId').value = String(ep.id);
+      if (byId('editWhEpName')) byId('editWhEpName').value = ep.name || '';
+      if (byId('editWhEpUrl')) byId('editWhEpUrl').value = ep.url || '';
+      if (byId('editWhEpSecret')) byId('editWhEpSecret').value = '';
+      if (byId('editWhEpActive')) byId('editWhEpActive').checked = ep.is_active !== false;
+      if (byId('editWhEpRetries')) byId('editWhEpRetries').value = String(ep.max_retries ?? 3);
+      if (byId('editWhEpTimeout')) byId('editWhEpTimeout').value = String(ep.timeout_ms ?? 8000);
+      if (byId('editWhEpEvents')) byId('editWhEpEvents').value = Array.isArray(ep.events) ? ep.events.join(', ') : '';
+      openModal('editWebhookEndpointModal');
+      return;
+    }
     const delBtn = e.target.closest('button[data-del-wh-endpoint]');
     if (!delBtn) return;
     const sid = byId('integrationSessionSelect')?.value;
@@ -1073,6 +959,49 @@ export function bindIntegrationEvents() {
       await loadMultiWebhookEndpoints(sid);
     } catch (err) {
       showToast(err.message, 'error');
+    }
+  });
+
+  byId('editWebhookEndpointForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const sid = byId('editWhEpSessionId')?.value || byId('integrationSessionSelect')?.value;
+    const epId = byId('editWhEpId')?.value;
+    if (!sid || !epId) return;
+    const eventsRaw = byId('editWhEpEvents')?.value.trim() || '';
+    const events = eventsRaw ? eventsRaw.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean) : [];
+    const patch = {
+      name: byId('editWhEpName')?.value.trim() || 'Endpoint Webhook',
+      url: byId('editWhEpUrl')?.value.trim() || '',
+      is_active: Boolean(byId('editWhEpActive')?.checked),
+      max_retries: Number(byId('editWhEpRetries')?.value ?? 3),
+      timeout_ms: Number(byId('editWhEpTimeout')?.value ?? 8000),
+      events,
+    };
+    const secret = byId('editWhEpSecret')?.value.trim();
+    if (secret) patch.secret = secret;
+    const btn = byId('btnSaveWhEp');
+    if (btn) btn.disabled = true;
+    try {
+      await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/webhooks/${encodeURIComponent(epId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      closeModal('editWebhookEndpointModal');
+      showToast('Endpoint webhook diperbarui', 'success');
+      await loadMultiWebhookEndpoints(sid);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  byId('webhookLogsContainer')?.addEventListener('change', (e) => {
+    if (e.target.id === 'whCheckAll') {
+      const checked = Boolean(e.target.checked);
+      byId('webhookLogsContainer').querySelectorAll('input[data-wh-check]').forEach((cb) => {
+        cb.checked = checked;
+      });
     }
   });
 
@@ -1097,10 +1026,24 @@ export function bindIntegrationEvents() {
   });
 
   const snippetTabs = document.querySelectorAll('[data-snippet-lang]');
+  const syncSnippetTabSelection = () => {
+    const safeLang = VALID_SNIPPET_LANG_IDS.has(state.activeSnippetLang) ? state.activeSnippetLang : 'curl';
+    state.activeSnippetLang = safeLang;
+    setTabActive(snippetTabs, (b) => b.dataset.snippetLang === safeLang);
+    const meta = getSnippetLanguageMeta(safeLang);
+    byId('apiSnippetPanel')?.setAttribute('aria-labelledby', meta.tabId);
+    if (byId('apiSnippetLangLabel')) byId('apiSnippetLangLabel').textContent = meta.title;
+    if (byId('apiSnippetRuntimeHint')) byId('apiSnippetRuntimeHint').textContent = meta.runtimeHint;
+  };
+  syncSnippetTabSelection();
   snippetTabs.forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.activeSnippetLang = btn.dataset.snippetLang;
-      setTabActive(snippetTabs, (b) => b.dataset.snippetLang === state.activeSnippetLang);
+      const nextLang = btn.dataset.snippetLang || 'curl';
+      state.activeSnippetLang = VALID_SNIPPET_LANG_IDS.has(nextLang) ? nextLang : 'curl';
+      try {
+        localStorage.setItem(STORAGE_KEY_SNIPPET_LANG, state.activeSnippetLang);
+      } catch {}
+      syncSnippetTabSelection();
       refreshActiveIntegSnippet();
     });
   });

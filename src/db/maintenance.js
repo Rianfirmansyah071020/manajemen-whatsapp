@@ -301,7 +301,8 @@ function getWebhookLogById(id) {
 const WEBHOOK_LOG_SUMMARY_COLUMNS = `
   id, session_id, endpoint_id, delivery_id, event, target_url,
   http_status, response_snippet, success, attempt, max_attempts,
-  status, next_retry_at, error_message, status_reason, created_at, updated_at,
+  status, next_retry_at, error_message, status_reason, created_at,
+  payload_json,
   CASE WHEN payload_json IS NOT NULL OR payload_gzip_b64 IS NOT NULL THEN 1 ELSE 0 END AS has_payload
 `;
 
@@ -822,7 +823,8 @@ function vacuumDatabase() {
   }
   db.exec('VACUUM');
   const after = core.getDbStatsMeta();
-  return { before, after };
+  const freedBytes = Math.max(0, Number(before?.sizeBytes || 0) - Number(after?.sizeBytes || 0));
+  return { before, after, freedBytes };
 }
 
 
@@ -853,4 +855,5 @@ module.exports = {
   listBackupHistory,
   deleteBackupHistoryById,
   pruneBackupHistoryRecords,
+  vacuumDatabase,
 };

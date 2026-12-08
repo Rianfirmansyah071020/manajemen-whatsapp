@@ -69,6 +69,7 @@ import {
   loadQueueControls,
   renderHistoryTable,
   renderQueueControls,
+  scheduleTotalMessageSync,
   switchRiwayatSubtab,
 } from './modules/history.js';
 import {
@@ -105,6 +106,10 @@ const MODAL_IDS = [
   'mapPickerModal',
   'vcardPickerModal',
   'duplicateContactsModal',
+  'flowSimModal',
+  'flowStatesModal',
+  'cloudTemplatesModal',
+  'editWebhookEndpointModal',
   'campaignRunsModal',
   'messageDetailModal',
   'queueJobsModal',
@@ -146,13 +151,14 @@ function wireModuleBridges() {
   registerPolicyUiRenderer(renderRegistrationPolicyUi);
 
   registerViewLoader('dasbor', () => {
-    if (
+    const shouldRefreshSessions =
       state.sessions.length === 0 ||
-      state.sessions.some((s) => ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status))
-    ) {
+      state.sessions.some((s) => ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status));
+    if (shouldRefreshSessions) {
       loadSessions({ silent: true });
+    } else {
+      loadDashboardAnalytics();
     }
-    loadDashboardAnalytics();
   });
 
   registerViewLoader('kirim', () => {
@@ -248,6 +254,7 @@ function wireModuleBridges() {
     handleInboxNoteEvent,
     clearActiveInboxSession,
     loadInboxUnreadSummary,
+    scheduleTotalMessageSync,
     onAuthExpired: (msg) => onResetAuth(msg, '/login'),
   });
 

@@ -1009,6 +1009,56 @@ function enforceMediaDiskLimit(maxMb = 0, protectedRefs = new Set(), options = {
   return { removed, freedBytes, remainingBytes: totalBytes };
 }
 
+/**
+ * Annotates local:// media availability on a message or automation record
+ * without mutating database storage helpers.
+ */
+function annotateMediaAvailability(row) {
+  if (!row || typeof row !== 'object') return row;
+  let hasAnyMedia = false;
+  let hasMissingMedia = false;
+  const next = { ...row };
+
+  const inspectLocalRef = (rawUrl) => {
+    const clean = rawUrl ? String(rawUrl).trim() : '';
+    if (!clean || !clean.startsWith('local://')) return true;
+    return Boolean(resolveLocalMediaPath(clean));
+  };
+
+  if (Array.isArray(row.media_items)) {
+    next.media_items = row.media_items.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      hasAnyMedia = true;
+      const itemUrl = item.url || item.mediaUrl || item.mediaRef || '';
+      if (String(itemUrl).startsWith('local://')) {
+        const ok = inspectLocalRef(itemUrl);
+        if (!ok) hasMissingMedia = true;
+        return { ...item, available: ok };
+      }
+      return { ...item, available: true };
+    });
+  }
+
+  const primaryUrl = row.media_url || row.last_media_url || null;
+  if (primaryUrl) {
+    hasAnyMedia = true;
+    if (!inspectLocalRef(primaryUrl)) {
+      hasMissingMedia = true;
+    }
+  }
+
+  next.media_available = hasAnyMedia ? !hasMissingMedia : true;
+  return next;
+}
+
+/**
+ * Maps annotateMediaAvailability over a list of rows safely.
+ */
+function annotateMediaAvailabilityList(rows) {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((row) => annotateMediaAvailability(row));
+}
+
 module.exports = {
   getMediaBaseDir,
   sanitizeMimeType,
@@ -1024,6 +1074,8 @@ module.exports = {
   deleteLocalMediaFiles,
   pruneOldMediaFiles,
   resolveOutboundMediaItems,
+  annotateMediaAvailability,
+  annotateMediaAvailabilityList,
   getDirectoryDiskUsage,
   getDirectoryDiskUsageAsync,
   getGatewayDiskMetrics,

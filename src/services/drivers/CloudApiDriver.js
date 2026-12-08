@@ -33,6 +33,12 @@ function mapCloudAckStatus(status) {
 class CloudApiDriver extends WaTransportAdapter {
   constructor() {
     super('cloud_api');
+    this.fetchImpl = null;
+  }
+
+  _fetch(url, options) {
+    const fn = this.fetchImpl || globalThis.fetch;
+    return fn(url, options);
   }
 
   getGraphBaseUrl(driverConfig = {}) {
@@ -390,7 +396,7 @@ class CloudApiDriver extends WaTransportAdapter {
       throw new Error('Kredensial Cloud API (cloudPhoneNumberId / cloudAccessToken) belum diisi');
     }
     const baseUrl = this.getGraphBaseUrl(cfg);
-    const res = await this.fetchImpl(
+    const res = await this._fetch(
       `${baseUrl}/${encodeURIComponent(phoneNumberId)}?fields=verified_name,display_phone_number,quality_rating`,
       {
         headers: { Authorization: `Bearer ${accessToken}` },
@@ -413,7 +419,7 @@ class CloudApiDriver extends WaTransportAdapter {
     }
     const baseUrl = this.getGraphBaseUrl(cfg);
     const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
-    const res = await this.fetchImpl(
+    const res = await this._fetch(
       `${baseUrl}/${encodeURIComponent(wabaId)}/message_templates?limit=${safeLimit}`,
       {
         headers: { Authorization: `Bearer ${accessToken}` },
@@ -434,7 +440,7 @@ class CloudApiDriver extends WaTransportAdapter {
       throw new Error('mediaId atau accessToken Cloud API kosong');
     }
     const baseUrl = this.getGraphBaseUrl(cfg);
-    const metaRes = await this.fetchImpl(`${baseUrl}/${encodeURIComponent(String(mediaId))}`, {
+    const metaRes = await this._fetch(`${baseUrl}/${encodeURIComponent(String(mediaId))}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(10000),
     });
@@ -442,7 +448,7 @@ class CloudApiDriver extends WaTransportAdapter {
     if (!metaRes.ok || !meta?.url) {
       throw new Error(meta?.error?.message || `Gagal membaca metadata media Cloud API (${metaRes.status})`);
     }
-    const fileRes = await this.fetchImpl(meta.url, {
+    const fileRes = await this._fetch(meta.url, {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(20000),
     });
@@ -486,7 +492,7 @@ class CloudApiDriver extends WaTransportAdapter {
     const accessToken = String(cfg.cloudAccessToken || '').trim();
     if (!phoneNumberId || !accessToken || !waMessageId) return false;
     const baseUrl = this.getGraphBaseUrl(cfg);
-    const res = await this.fetchImpl(`${baseUrl}/${phoneNumberId}/messages`, {
+    const res = await this._fetch(`${baseUrl}/${phoneNumberId}/messages`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,

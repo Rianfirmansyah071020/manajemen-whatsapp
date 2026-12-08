@@ -1445,7 +1445,7 @@ export function bindUrlMediaCards({ urlTextareaEl, cardsContainerEl, probeBtnEl,
               <div class="flex items-center gap-2 min-w-0 flex-1">
                 ${
                   isImg && validSyntax
-                    ? `<img src="${escapeHtml(u)}" alt="" class="w-8 h-8 rounded object-cover border border-[var(--border-subtle)] shrink-0" />`
+                    ? `<img src="${escapeHtml(u)}" data-url-thumb="1" alt="" class="w-8 h-8 rounded object-cover border border-[var(--border-subtle)] shrink-0" />`
                     : ''
                 }
                 <div class="min-w-0 flex-1">
@@ -1474,6 +1474,11 @@ export function bindUrlMediaCards({ urlTextareaEl, cardsContainerEl, probeBtnEl,
         `;
       })
       .join('');
+    cardsContainerEl.querySelectorAll('img[data-url-thumb]').forEach((imgEl) => {
+      imgEl.addEventListener('error', () => {
+        imgEl.classList.add('hidden');
+      });
+    });
   };
 
   urlTextareaEl.addEventListener('input', () => {

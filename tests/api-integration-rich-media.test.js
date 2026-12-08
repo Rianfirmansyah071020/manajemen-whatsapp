@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 process.env.NODE_ENV = 'test';
 process.env.REDIS_ENABLED = 'false';
@@ -252,13 +253,29 @@ test('API Integration: multipart/form-data uploads, auto-MIME base64, strict boo
     const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
     const apiJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'modules', 'api.js'), 'utf8');
     const integJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'modules', 'integration.js'), 'utf8');
+    const snippetsJsPath = path.join(__dirname, '..', 'public', 'js', 'modules', 'codeSnippets.js');
+    const snippetsJsSrc = fs.readFileSync(snippetsJsPath, 'utf8');
 
     for (const reqId of [
       'integContentTypeTray',
       'integApiTesterForm',
       'integFileModeSelect',
       'integTestFileInput',
+      'apiSnippetTablist',
+      'tabSnippetCurl',
+      'tabSnippetNode',
+      'tabSnippetPhp',
       'tabSnippetPython',
+      'tabSnippetGo',
+      'tabSnippetJava',
+      'tabSnippetRuby',
+      'tabSnippetDotnet',
+      'tabSnippetDart',
+      'tabSnippetRust',
+      'tabSnippetKotlin',
+      'tabSnippetSwift',
+      'tabSnippetPowerShell',
+      'apiSnippetRuntimeHint',
       'apiSnippetContentTypeBadge',
       'btnIntegPickMap',
       'btnIntegPickContact',
@@ -267,12 +284,70 @@ test('API Integration: multipart/form-data uploads, auto-MIME base64, strict boo
     }
     assert.equal(html.includes('\u2014'), false, 'public/index.html must not contain em-dash');
     assert.equal(integJs.includes('\u2014'), false, 'integration.js must not contain em-dash');
+    assert.equal(snippetsJsSrc.includes('\u2014'), false, 'codeSnippets.js must not contain em-dash');
     assert.equal(/text-\[10px\]/.test(integJs), false, 'integration.js must not use text-[10px]');
     assert.ok(apiJs.includes('options.body instanceof FormData'), 'apiFetch must guard Content-Type for FormData');
     assert.ok(integJs.includes('openInteractiveMapPicker'));
     assert.ok(integJs.includes('openVcardContactPicker'));
     assert.ok(integJs.includes('OPENAPI_SEND_PRESETS'));
     assert.ok(integJs.includes('resolveOpenApiSchema'));
+    assert.ok(integJs.includes('generateApiCodeSnippet'));
+
+    // 8. Verify all 13 language snippet generators across JSON & Multipart modes
+    const snippetsMod = await import(pathToFileURL(snippetsJsPath).href);
+    assert.equal(snippetsMod.SNIPPET_LANGUAGES.length, 13);
+    const jsonSpec = {
+      isMultipart: false,
+      bodyObj: {
+        to: '6281234567890',
+        message: 'Halo "RSUD" $(test) \\ line1\nline2 `code` #{ruby}',
+        poll: { title: 'Survei', options: ['Puas', 'Cukup'], allowMultipleAnswers: false },
+      },
+    };
+    const multiSpecSingle = {
+      isMultipart: true,
+      multipartFields: { to: '6281234567890', caption: "Dokumen 'Pasien' $ok", forceQueue: 'true' },
+      snippetFiles: [{ name: 'hasil-lab.pdf', type: 'application/pdf' }],
+    };
+    const multiSpecDual = {
+      isMultipart: true,
+      multipartFields: { to: '6281234567890', sendMediaAsDocument: 'true' },
+      snippetFiles: [
+        { name: 'halaman-1.png', type: 'image/png' },
+        { name: 'halaman-2.png', type: 'image/png' },
+      ],
+    };
+    for (const langMeta of snippetsMod.SNIPPET_LANGUAGES) {
+      assert.ok(html.includes(`id="${langMeta.tabId}"`), `Missing DOM tab #${langMeta.tabId}`);
+      assert.ok(html.includes(`data-snippet-lang="${langMeta.id}"`), `Missing data-snippet-lang="${langMeta.id}"`);
+      const outJson = snippetsMod.generateApiCodeSnippet({
+        lang: langMeta.id,
+        origin: 'http://localhost:3000',
+        apiKey: 'sess_key_123',
+        spec: jsonSpec,
+      });
+      assert.ok(outJson.code.includes('http://localhost:3000/api/messages/send'), `${langMeta.id} JSON missing endpoint URL`);
+      assert.ok(outJson.code.includes('sess_key_123'), `${langMeta.id} JSON missing API key`);
+      assert.ok(outJson.code.includes('6281234567890'), `${langMeta.id} JSON missing target`);
+
+      const outMultiSingle = snippetsMod.generateApiCodeSnippet({
+        lang: langMeta.id,
+        origin: 'http://localhost:3000',
+        apiKey: 'sess_key_123',
+        spec: multiSpecSingle,
+      });
+      assert.ok(outMultiSingle.code.includes('hasil-lab.pdf'), `${langMeta.id} multipart missing single filename`);
+      assert.ok(outMultiSingle.code.includes('X-API-Key'), `${langMeta.id} multipart missing X-API-Key`);
+
+      const outMultiDual = snippetsMod.generateApiCodeSnippet({
+        lang: langMeta.id,
+        origin: 'http://localhost:3000',
+        apiKey: 'sess_key_123',
+        spec: multiSpecDual,
+      });
+      assert.ok(outMultiDual.code.includes('files'), `${langMeta.id} multi-file multipart should use field "files"`);
+      assert.ok(outMultiDual.code.includes('halaman-2.png'), `${langMeta.id} multi-file multipart missing second file`);
+    }
   } finally {
     QueueService.enqueue = originalEnqueue;
     QueueService.enqueueBulk = originalEnqueueBulk;

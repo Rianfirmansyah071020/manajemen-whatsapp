@@ -26,6 +26,11 @@ import { switchView } from './router.js';
 import { getTokenDefaultVarsMap, renderTokenChipBars, requestBackendVariations } from './automation.js';
 import { openInteractiveMapPicker } from './map-picker.js';
 import {
+  applyColumnMappingToRecords,
+  openColumnMapperModal,
+  parseTabularFile,
+} from './tabularImport.js';
+import {
   bindContactPresetTray,
   bindDropzoneAndPaste,
   bindEventDurationReadout,
@@ -871,6 +876,7 @@ const COMPOSER_GROUPS = {
     fileId: 'schedMediaFile',
     dropzoneId: 'schedFileDropzone',
     autoCompressId: 'schedAutoCompressCheck',
+    formatToolbarId: 'schedFormatToolbar',
     flagsWrapId: 'schedMediaFlagsWrap',
     checkIds: {
       doc: 'schedMediaAsDocCheck',
@@ -1426,7 +1432,7 @@ export function renderCampaigns() {
     return;
   }
 
-  const freqMap = { once: 'Sekali', daily: 'Harian', weekly: 'Mingguan', monthly: 'Bulanan' };
+  const freqMap = { once: 'Sekali', daily: 'Harian', weekly: 'Mingguan', monthly: 'Bulanan', cron: 'Cron Kustom' };
   const rowsHtml = state.campaigns
     .map((c) => {
       const badgeCls =
@@ -1452,8 +1458,8 @@ export function renderCampaigns() {
             <div class="font-bold app-text-primary break-words">${escapeHtml(c.title)}</div>
             <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
               <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(c.session_id)}</span>
-              <span class="app-badge app-badge-neutral text-[11px]">${escapeHtml(freqMap[c.recurrence] || c.recurrence)}</span>
-              ${c.has_media ? `<span class="app-badge app-badge-neutral text-[11px]">${c.media_items?.length > 1 ? `Media (${c.media_items.length})` : 'Media'}</span>` : ''}
+              <span class="app-badge app-badge-neutral text-[11px]">${escapeHtml(freqMap[c.recurrence] || c.recurrence)}${c.recurrence === 'cron' && c.cron_expression ? ` (${escapeHtml(c.cron_expression)})` : ''}</span>
+              ${c.has_media ? `<span class="app-badge ${c.media_available === false ? 'app-badge-danger' : 'app-badge-neutral'} text-[11px]">${c.media_available === false ? 'Media Hilang' : c.media_items?.length > 1 ? `Media (${c.media_items.length})` : 'Media'}</span>` : ''}
             </div>
           </td>
           <td class="whitespace-nowrap">
@@ -1550,6 +1556,7 @@ export function renderSchedules() {
           <td class="font-mono break-all min-w-[140px]">${escapeHtml(item.target_number || '-')}</td>
           <td class="min-w-[200px] max-w-sm">
             <p class="app-text-secondary break-words">${escapeHtml(snippet || '[Media]')}</p>
+            ${item.media_url && item.media_available === false ? '<span class="app-badge app-badge-danger text-[11px] mt-0.5">Media Hilang</span>' : ''}
             ${item.error_message ? `<p class="text-[11px] text-[var(--danger-text)] mt-0.5 break-words">${escapeHtml(item.error_message)}</p>` : ''}
           </td>
           <td class="font-mono whitespace-nowrap tabular-nums">
@@ -1568,6 +1575,7 @@ export function renderSchedules() {
                   ? `<button type="button" data-sched-cancel="${item.id}" class="app-btn app-btn-xs app-btn-amber">Batalkan</button>`
                   : ''
               }
+              <button type="button" data-sched-clone="${item.id}" class="app-btn app-btn-xs app-btn-secondary" title="Gandakan jadwal ke +1 hari">Duplikat</button>
               <button type="button" data-sched-del="${item.id}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>
             </div>
           </td>
@@ -1641,8 +1649,10 @@ export async function loadCampaigns(page = 1) {
   const params = new URLSearchParams({ page: String(page), limit: String(limit) });
   const qVal = byId('campSearchInput')?.value.trim() || '';
   const statusVal = byId('campStatusFilter')?.value || '';
+  const sessionVal = byId('campSessionFilter')?.value || '';
   if (qVal) params.set('q', qVal);
   if (statusVal) params.set('status', statusVal);
+  if (sessionVal) params.set('session_id', sessionVal);
 
   try {
     const res = await apiFetch(`/api/campaigns?${params.toString()}`, {
@@ -1743,13 +1753,18 @@ function startEditSchedule(schedId) {
   if (byId('schedClearMediaCheck')) byId('schedClearMediaCheck').checked = false;
   if (item.media_url && String(item.media_url).startsWith('local://')) {
     if (keepNote) {
-      keepNote.textContent = `Lampiran file tersimpan (${item.filename || 'attachment'}) akan dipertahankan kecuali diganti file/URL baru.`;
+      const isMissing = item.media_available === false;
+      keepNote.textContent = isMissing
+        ? `Perhatian: File lampiran lokal (${item.filename || 'attachment'}) sudah kedaluwarsa atau dihapus dari server. Unggah file/URL baru atau hapus lampiran.`
+        : `Lampiran file tersimpan (${item.filename || 'attachment'}) akan dipertahankan kecuali diganti file/URL baru.`;
+      keepNote.classList.toggle('text-[var(--danger-text)]', isMissing);
       keepNote.classList.remove('hidden');
     }
     byId('schedClearMediaWrap')?.classList.remove('hidden');
   } else {
     if (keepNote) {
       keepNote.textContent = '';
+      keepNote.classList.remove('text-[var(--danger-text)]');
       keepNote.classList.add('hidden');
     }
     byId('schedClearMediaWrap')?.classList.add('hidden');
@@ -1908,19 +1923,25 @@ async function startEditCampaign(campaignId) {
     modeEl.value = 'url';
     urlEl.value = httpItems.length > 0 ? httpItems.map((it) => it.url).join('\n') : camp.media_url;
     keepNote.textContent = '';
+    keepNote.classList.remove('text-[var(--danger-text)]');
     keepNote.classList.add('hidden');
     byId('campClearMediaWrap')?.classList.add('hidden');
   } else if (camp.has_media || localItems.length > 0 || (camp.media_url && camp.media_url.startsWith('local://'))) {
     modeEl.value = 'none';
     urlEl.value = '';
+    const isMissing = camp.media_available === false;
     const countLabel = localItems.length > 1 ? `${localItems.length} lampiran file tersimpan` : `Lampiran file tersimpan (${camp.filename || 'attachment'})`;
-    keepNote.textContent = `${countLabel} tetap dipakai kecuali Anda memilih URL/file baru.`;
+    keepNote.textContent = isMissing
+      ? `Perhatian: ${countLabel} sebagian/seluruhnya sudah kedaluwarsa atau dihapus dari server. Unggah file/URL baru.`
+      : `${countLabel} tetap dipakai kecuali Anda memilih URL/file baru.`;
+    keepNote.classList.toggle('text-[var(--danger-text)]', isMissing);
     keepNote.classList.remove('hidden');
     byId('campClearMediaWrap')?.classList.remove('hidden');
   } else {
     modeEl.value = 'none';
     urlEl.value = '';
     keepNote.textContent = '';
+    keepNote.classList.remove('text-[var(--danger-text)]');
     keepNote.classList.add('hidden');
     byId('campClearMediaWrap')?.classList.add('hidden');
   }
@@ -2121,6 +2142,9 @@ export function bindMessagingEvents() {
         showToast('Jadwal pesan tunggal ditambahkan', 'success');
       }
       resetScheduleForm();
+      try {
+        sessionStorage.removeItem('wa_gateway_draft_sched');
+      } catch {}
       await loadSchedules(1);
     } catch (err) {
       showToast(err.message, 'error');
@@ -2129,10 +2153,28 @@ export function bindMessagingEvents() {
     }
   });
 
-  byId('schedulesListContainer')?.addEventListener('click', (e) => {
+  byId('schedulesListContainer')?.addEventListener('click', async (e) => {
     const editBtn = e.target.closest('button[data-sched-edit]');
     if (editBtn) {
       startEditSchedule(editBtn.dataset.schedEdit);
+      return;
+    }
+    const cloneBtn = e.target.closest('button[data-sched-clone]');
+    if (cloneBtn) {
+      const schedId = cloneBtn.dataset.schedClone;
+      cloneBtn.disabled = true;
+      try {
+        await apiFetch(`/api/schedules/${encodeURIComponent(schedId)}/clone`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        showToast('Jadwal berhasil diduplikasi ke +1 hari', 'success');
+        await loadSchedules(1);
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        cloneBtn.disabled = false;
+      }
       return;
     }
     const cancelBtn = e.target.closest('button[data-sched-cancel]');
@@ -2447,7 +2489,15 @@ export function bindMessagingEvents() {
   });
   const bulkDraftCtrl = bindSessionDraftAutoSave({
     key: 'bulk',
-    fields: [{ id: 'bulkMessageBody' }],
+    fields: [{ id: 'bulkRecipientsInput' }, { id: 'bulkMessageBody' }],
+  });
+  const campDraftCtrl = bindSessionDraftAutoSave({
+    key: 'camp',
+    fields: [{ id: 'campTitleInput' }, { id: 'campMessageBody' }, { id: 'campCsvInput' }],
+  });
+  bindSessionDraftAutoSave({
+    key: 'sched',
+    fields: [{ id: 'schedTargetInput' }, { id: 'schedMessageBody' }],
   });
 
   initComposerGroup('single', { onUpdate: renderSingleLivePreview });
@@ -2521,7 +2571,7 @@ export function bindMessagingEvents() {
     if (labelEl && bodyEl) {
       labelEl.textContent = `${bodyEl.value.length} karakter`;
     }
-    if (!syncingSingleTpl) {
+    if (!syncingSingleTpl && !bodyEl?.value?.trim()) {
       const tplSel = byId('singleTemplateSelect');
       if (tplSel && tplSel.value) {
         tplSel.value = '';
@@ -2765,6 +2815,8 @@ export function bindMessagingEvents() {
     const btn = byId('btnSingleSendSubmit');
     const feedback = byId('singleSendFeedback');
     const session_id = byId('singleSessionSelect').value;
+    const session_category = byId('singleSessionCategoryInput')?.value.trim() || '';
+    const routing_strategy = byId('singleRoutingStrategySelect')?.value || '';
     const to = byId('singleTargetInput').value.trim();
     const mode = byId('singleMediaMode').value;
     const richMode = isRichNonTextMode(mode);
@@ -2781,8 +2833,8 @@ export function bindMessagingEvents() {
           .filter(Boolean)
       : [];
 
-    if (!session_id || !to) {
-      return showToast('Pilih akun pengirim dan isi tujuan penerima.', 'warn');
+    if ((!session_id && !session_category) || !to) {
+      return showToast('Pilih akun pengirim atau isi Pool Kategori Akun, lalu isi tujuan penerima.', 'warn');
     }
     if (mode === 'text' && !message) {
       return showToast('Isi pesan terlebih dahulu atau ubah jenis konten/lampiran.', 'warn');
@@ -2795,7 +2847,8 @@ export function bindMessagingEvents() {
     }
 
     const payload = {
-      session_id,
+      ...(session_id ? { session_id } : {}),
+      ...(session_category ? { session_category, ...(routing_strategy ? { routing_strategy } : {}) } : {}),
       to,
       message,
       template_id: byId('singleTemplateSelect').value ? Number(byId('singleTemplateSelect').value) : undefined,
@@ -2932,21 +2985,169 @@ export function bindMessagingEvents() {
   });
   byId('bulkTagSelect')?.addEventListener('change', renderBulkPreview);
 
+  const csvEscapeCell = (val) => {
+    const str = String(val ?? '');
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  const formatMappedRecordsAsCsv = (mappedRows = []) => {
+    const valid = mappedRows.filter((r) => String(r.phone_number || r.to || '').trim());
+    if (valid.length === 0) return '';
+    const extraKeys = [];
+    const seenKeys = new Set();
+    for (const r of valid) {
+      if (r.notes && !seenKeys.has('keterangan')) {
+        seenKeys.add('keterangan');
+        extraKeys.push('keterangan');
+      }
+      if (r.custom_fields && typeof r.custom_fields === 'object') {
+        for (const k of Object.keys(r.custom_fields)) {
+          if (!seenKeys.has(k) && k !== 'nama' && k !== 'nomor' && k !== 'keterangan') {
+            seenKeys.add(k);
+            extraKeys.push(k);
+          }
+        }
+      }
+    }
+    const headers = ['nomor', 'nama', ...extraKeys];
+    const lines = [headers.map(csvEscapeCell).join(',')];
+    for (const r of valid) {
+      const row = [r.phone_number || r.to || '', r.name || r.nama || ''];
+      for (const k of extraKeys) {
+        if (k === 'keterangan') row.push(r.notes || '');
+        else row.push(r.custom_fields?.[k] || '');
+      }
+      lines.push(row.map(csvEscapeCell).join(','));
+    }
+    return lines.join('\n');
+  };
+
+  const loadSpreadsheetIntoTextarea = async (inputEl, textareaEl, onAfter, { label = 'Spreadsheet' } = {}) => {
+    const file = inputEl.files?.[0];
+    if (!file || !textareaEl) return;
+    try {
+      const parsed = await parseTabularFile(file);
+      if (parsed.kind === 'xlsx' || (Array.isArray(parsed.headers) && parsed.headers.length > 0 && (parsed.records?.length || 0) > 0)) {
+        const mapping = await openColumnMapperModal(parsed, { mode: 'broadcast' });
+        if (!mapping) {
+          inputEl.value = '';
+          return;
+        }
+        const mapped = applyColumnMappingToRecords(parsed.records, mapping);
+        const formatted = formatMappedRecordsAsCsv(mapped);
+        if (!formatted) {
+          showToast(`Tidak ada nomor valid pada file ${file.name}`, 'warn');
+        } else {
+          textareaEl.value = formatted;
+          onAfter?.();
+          showToast(`${mapped.filter((x) => x.to).length} baris berhasil dimuat dari ${file.name}`, 'success');
+        }
+      } else {
+        textareaEl.value = String(parsed.rawText || '').trim();
+        onAfter?.();
+      }
+    } catch (err) {
+      showToast(`Gagal membaca file ${label}: ${err.message}`, 'error');
+    } finally {
+      inputEl.value = '';
+    }
+  };
+
+  const filterUnregisteredFromCsvTextarea = async ({ textareaEl, sessionSelectEl, btnEl, onAfter }) => {
+    if (!textareaEl) return;
+    const rawText = textareaEl.value.trim();
+    if (!rawText) {
+      return showToast('Daftar nomor penerima masih kosong.', 'warn');
+    }
+    const { rows } = parseFlexibleBulkCsv(rawText);
+    if (rows.length === 0) {
+      return showToast('Tidak ada nomor target yang terbaca pada daftar.', 'warn');
+    }
+    const connectedFallback = state.sessions.find((s) => s.status === 'connected')?.session_id || '';
+    const session_id = sessionSelectEl?.value || connectedFallback;
+    if (!session_id) {
+      return showToast('Pilih akun WhatsApp pengirim yang terhubung untuk menyaring nomor terdaftar.', 'warn');
+    }
+
+    const phoneNumbers = [];
+    const seenPhones = new Set();
+    for (const r of rows) {
+      const raw = String(r.to || '').trim();
+      if (!raw || raw.includes('@g.us')) continue;
+      if (!seenPhones.has(raw)) {
+        seenPhones.add(raw);
+        phoneNumbers.push(raw);
+      }
+    }
+    if (phoneNumbers.length === 0) {
+      return showToast('Semua baris saat ini berupa ID Grup WA (@g.us) dan otomatis dipertahankan.', 'info');
+    }
+
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const registeredSet = new Set();
+      for (let i = 0; i < phoneNumbers.length; i += 50) {
+        const chunk = phoneNumbers.slice(i, i + 50);
+        const res = await apiFetch('/api/messages/check-numbers', {
+          method: 'POST',
+          body: JSON.stringify({ session_id, numbers: chunk }),
+        });
+        const items = Array.isArray(res.data) ? res.data : [];
+        for (const item of items) {
+          if (item.registered) {
+            const k1 = canonicalPeerKeyClient(item.phone_number || '');
+            const k2 = canonicalPeerKeyClient(item.input || '');
+            if (k1) registeredSet.add(k1);
+            if (k2) registeredSet.add(k2);
+          }
+        }
+      }
+
+      const validRows = rows.filter((r) => {
+        const raw = String(r.to || '').trim();
+        if (raw.includes('@g.us')) return true;
+        return registeredSet.has(canonicalPeerKeyClient(raw));
+      });
+      const removedCount = rows.length - validRows.length;
+
+      const mappedForCsv = validRows.map((r) => ({
+        to: r.to,
+        phone_number: r.to,
+        name: r.variables?.nama || '',
+        notes: r.variables?.keterangan || '',
+        custom_fields: Object.fromEntries(
+          Object.entries(r.variables || {}).filter(([k]) => !['nama', 'nomor', 'keterangan'].includes(k))
+        ),
+      }));
+      textareaEl.value = formatMappedRecordsAsCsv(mappedForCsv);
+      onAfter?.();
+      showToast(
+        `${validRows.length} nomor WA aktif dipertahankan (${removedCount} nomor tidak terdaftar dihapus).`,
+        validRows.length > 0 ? 'success' : 'warn'
+      );
+    } catch (err) {
+      showToast(`Gagal menyaring nomor WA: ${err.message}`, 'error');
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  };
+
   byId('bulkCsvFile')?.addEventListener('change', (e) => {
-    const input = e.target;
-    const file = input.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      byId('bulkRecipientsInput').value = String(reader.result || '').trim();
+    loadSpreadsheetIntoTextarea(e.target, byId('bulkRecipientsInput'), () => {
       renderBulkPreview();
-      input.value = '';
-    };
-    reader.onerror = () => {
-      showToast('Gagal membaca file CSV penerima', 'error');
-      input.value = '';
-    };
-    reader.readAsText(file);
+      bulkDraftCtrl.clear();
+    }, { label: 'broadcast' });
+  });
+  byId('btnFilterBulkWaNumbers')?.addEventListener('click', () => {
+    filterUnregisteredFromCsvTextarea({
+      textareaEl: byId('bulkRecipientsInput'),
+      sessionSelectEl: byId('bulkSessionSelect'),
+      btnEl: byId('btnFilterBulkWaNumbers'),
+      onAfter: renderBulkPreview,
+    });
   });
   byId('btnDownloadBulkCsvSample')?.addEventListener('click', () => {
     const csvContent = '\uFEFFnomor,nama,poli,jam\n6281234567890,Budi Santoso,Poli Anak,08:30\n6285200001122,Siti Aminah,Poli Penyakit Dalam,09:15\n';
@@ -2956,7 +3157,7 @@ export function bindMessagingEvents() {
   const debouncedBulkPreview = debounce(renderBulkPreview, 200);
   byId('bulkRecipientsInput')?.addEventListener('input', debouncedBulkPreview);
   byId('bulkMessageBody')?.addEventListener('input', () => {
-    if (!syncingBulkTpl) {
+    if (!syncingBulkTpl && !byId('bulkMessageBody')?.value?.trim()) {
       const bulkTplSel = byId('bulkTemplateSelect');
       if (bulkTplSel && bulkTplSel.value) {
         bulkTplSel.value = '';
@@ -2988,6 +3189,8 @@ export function bindMessagingEvents() {
   byId('bulkSendForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const session_id = byId('bulkSessionSelect').value;
+    const session_category = byId('bulkSessionCategoryInput')?.value.trim() || '';
+    const routing_strategy = byId('bulkRoutingStrategySelect')?.value || '';
     const mode = byId('bulkTargetMode').value;
     const mediaMode = byId('bulkMediaMode').value;
     const richBulkMode = isRichNonTextMode(mediaMode);
@@ -2998,8 +3201,8 @@ export function bindMessagingEvents() {
 
     const mediaUrlText = byId('bulkMediaUrl').value.trim();
 
-    if (!session_id || (!message && mediaMode === 'none')) {
-      const msg = 'Pilih akun pengirim dan isi pesan broadcast.';
+    if ((!session_id && !session_category) || (!message && mediaMode === 'none')) {
+      const msg = 'Pilih akun pengirim atau isi Pool Kategori Akun, lalu isi pesan broadcast.';
       feedback.textContent = msg;
       showToast(msg, 'warn');
       return;
@@ -3017,7 +3220,8 @@ export function bindMessagingEvents() {
       bulkDelayRaw !== '' && Number.isFinite(Number(bulkDelayRaw)) ? Math.max(0, Number(bulkDelayRaw)) : undefined;
 
     const payload = {
-      session_id,
+      ...(session_id ? { session_id } : {}),
+      ...(session_category ? { session_category, ...(routing_strategy ? { routing_strategy } : {}) } : {}),
       message,
       template_id: tpl?.id || undefined,
       variants: tpl?.variants || undefined,
@@ -3134,7 +3338,7 @@ export function bindMessagingEvents() {
   const debouncedCampCsvPreview = debounce(renderCampCsvPreview, 200);
   byId('campCsvInput')?.addEventListener('input', debouncedCampCsvPreview);
   byId('campMessageBody')?.addEventListener('input', () => {
-    if (!syncingCampTpl) {
+    if (!syncingCampTpl && !byId('campMessageBody')?.value?.trim()) {
       const campTplSel = byId('campTemplateSelect');
       if (campTplSel && campTplSel.value) {
         campTplSel.value = '';
@@ -3144,20 +3348,15 @@ export function bindMessagingEvents() {
     debouncedCampCsvPreview();
   });
   byId('campCsvFile')?.addEventListener('change', (e) => {
-    const input = e.target;
-    const file = input.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      byId('campCsvInput').value = String(reader.result || '').trim();
-      renderCampCsvPreview();
-      input.value = '';
-    };
-    reader.onerror = () => {
-      showToast('Gagal membaca file CSV campaign', 'error');
-      input.value = '';
-    };
-    reader.readAsText(file);
+    loadSpreadsheetIntoTextarea(e.target, byId('campCsvInput'), renderCampCsvPreview, { label: 'campaign' });
+  });
+  byId('btnFilterCampWaNumbers')?.addEventListener('click', () => {
+    filterUnregisteredFromCsvTextarea({
+      textareaEl: byId('campCsvInput'),
+      sessionSelectEl: byId('campSessionSelect'),
+      btnEl: byId('btnFilterCampWaNumbers'),
+      onAfter: renderCampCsvPreview,
+    });
   });
 
   byId('btnPreviewCampVars')?.addEventListener('click', () => {
@@ -3266,6 +3465,7 @@ export function bindMessagingEvents() {
         showToast('Campaign terjadwal berhasil dibuat', 'success');
       }
       resetCampaignForm();
+      campDraftCtrl.clear();
       await loadCampaigns(1);
     } catch (err) {
       showToast(err.message, 'error');
@@ -3277,6 +3477,7 @@ export function bindMessagingEvents() {
   const debouncedCampSearch = debounce(() => loadCampaigns(1), 300);
   byId('campSearchInput')?.addEventListener('input', debouncedCampSearch);
   byId('campStatusFilter')?.addEventListener('change', () => loadCampaigns(1));
+  byId('campSessionFilter')?.addEventListener('change', () => loadCampaigns(1));
   byId('btnRefreshCampaigns')?.addEventListener('click', () => loadCampaigns(state.campaignsPagination.page));
 
   byId('campaignsListContainer')?.addEventListener('click', async (e) => {

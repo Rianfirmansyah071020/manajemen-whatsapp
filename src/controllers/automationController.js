@@ -576,7 +576,7 @@ async function listAutoReplies(req, res) {
     });
     return res.json({
       success: true,
-      data: result.rows,
+      data: mediaStore.annotateMediaAvailabilityList(result.rows),
       pagination: {
         total: result.total,
         page: result.page,
@@ -602,7 +602,7 @@ async function getAutoReply(req, res) {
     if (!hasSessionAccess(req.auth, row.session_id)) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
-    return res.json({ success: true, data: row });
+    return res.json({ success: true, data: mediaStore.annotateMediaAvailability(row) });
   } catch (err) {
     return sendServerError(res, err);
   }
@@ -1003,7 +1003,7 @@ async function listSchedules(req, res) {
     });
     return res.json({
       success: true,
-      data: result.rows,
+      data: mediaStore.annotateMediaAvailabilityList(result.rows),
       pagination: {
         total: result.total,
         page: result.page,
@@ -1029,7 +1029,7 @@ async function getSchedule(req, res) {
     if (!hasSessionAccess(req.auth, row.session_id)) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
-    return res.json({ success: true, data: row });
+    return res.json({ success: true, data: mediaStore.annotateMediaAvailability(row) });
   } catch (err) {
     return sendServerError(res, err);
   }
@@ -1425,7 +1425,7 @@ async function listCampaigns(req, res) {
     });
     return res.json({
       success: true,
-      data: result.rows,
+      data: mediaStore.annotateMediaAvailabilityList(result.rows),
       pagination: {
         total: result.total,
         page: result.page,
@@ -1448,7 +1448,7 @@ async function getCampaign(req, res) {
     if (!hasSessionAccess(req.auth, campaign.session_id)) {
       return res.status(403).json({ success: false, error: 'Akses sesi ditolak' });
     }
-    return res.json({ success: true, data: campaign });
+    return res.json({ success: true, data: mediaStore.annotateMediaAvailability(campaign) });
   } catch (err) {
     return sendServerError(res, err);
   }

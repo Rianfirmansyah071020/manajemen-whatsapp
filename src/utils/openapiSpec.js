@@ -920,7 +920,7 @@ function buildMessageInboxPaths({ jsonReq, jsonAndMultipartReq, okRes, createdRe
       },
     },
     '/api/messages/inbox/unread': {
-      get: { summary: 'Ringkasan jumlah percakapan belum dibaca per sesi', responses: okRes('Unread summary') },
+      get: { summary: 'Ringkasan percakapan belum dibaca per sesi dan total jumlah pesan', responses: okRes('Unread summary and total messages') },
     },
     '/api/messages/queues': {
       get: { summary: 'Statistik antrean pengiriman BullMQ/memori', parameters: [qStr('session_id')], responses: okRes('Queue stats') },

@@ -11,7 +11,7 @@ const loginIpLimiter = new AuthService.SlidingRateLimiter(
   5 * 60 * 1000
 );
 const registerLimiter = new AuthService.SlidingRateLimiter(
-  Math.max(0, Number(process.env.REGISTER_IP_RATE_LIMIT_MAX ?? 25) || 0),
+  Math.max(0, Number(process.env.REGISTER_IP_RATE_LIMIT_MAX ?? 10) || 0),
   10 * 60 * 1000
 );
 

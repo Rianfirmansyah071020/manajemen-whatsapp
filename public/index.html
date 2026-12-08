@@ -1540,8 +1540,16 @@
                 <select id="analyticsDaysSelect" aria-label="Rentang hari analitik" class="app-input sm:w-32 text-xs">
                   <option value="7" selected>7 Hari</option>
                   <option value="30">30 Hari</option>
+                  <option value="90">90 Hari</option>
                   <option value="1">Hari Ini</option>
                 </select>
+                <button type="button" id="btnExportAnalyticsCsv" class="app-btn app-btn-sm app-btn-secondary rounded-xl shrink-0" title="Unduh laporan analitik CSV">
+                  <i data-lucide="download" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                  <span>CSV</span>
+                </button>
+                <button type="button" id="btnExportAnalyticsJson" class="app-btn app-btn-sm app-btn-secondary rounded-xl shrink-0" title="Unduh laporan analitik JSON">
+                  <span>JSON</span>
+                </button>
                 <button type="button" id="btnRefreshAnalytics" aria-label="Muat ulang analitik" class="app-btn app-btn-sm app-btn-secondary rounded-xl shrink-0">
                   <i data-lucide="bar-chart-3" class="w-4 h-4 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
                   <span>Segarkan</span>
@@ -1615,6 +1623,21 @@
                 </div>
               </article>
             </div>
+
+            <article id="analyticsSlaCard" class="app-card p-5 sm:p-6 space-y-3 min-w-0">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <h3 class="text-base font-bold app-text-primary">SLA Respon Pertama &amp; Beban Kerja Operator Inbox</h3>
+                  <p class="text-xs app-text-muted">Rata-rata kecepatan balasan pertama petugas, antrean belum dibalas, dan tiket lewat batas &gt;15 menit.</p>
+                </div>
+                <span class="app-horizon-icon-sq" aria-hidden="true">
+                  <i data-lucide="gauge" class="w-4 h-4"></i>
+                </span>
+              </div>
+              <div id="analyticsOperatorSlaBox" class="text-xs">
+                <p class="app-text-muted">Memuat metrik SLA operator...</p>
+              </div>
+            </article>
           </section>
 
           <!-- Primary Split: Sessions Directory (8 cols) + Quick Send & Live Activity Rail (4 cols) -->
@@ -1856,7 +1879,7 @@
                           <span id="singleRichNonTextHint" class="hidden text-[11px] app-text-muted">Dikirim langsung sebagai objek native WhatsApp</span>
                         </div>
                         <div id="singleContentPillTray" class="flex flex-wrap gap-1.5"></div>
-                        <select id="singleMediaMode" data-no-live-search="true" aria-label="Tipe Konten dan Lampiran Tunggal" class="sr-only">
+                        <select id="singleMediaMode" data-no-live-search="true" tabindex="-1" aria-label="Tipe Konten dan Lampiran Tunggal" class="sr-only">
                           <option value="text">Teks Saja</option>
                           <option value="url">Media dari URL</option>
                           <option value="file">Unggah File (Gambar / Audio / PDF)</option>
@@ -1985,7 +2008,7 @@
                         <details class="text-xs">
                           <summary class="cursor-pointer app-text-muted hover:app-text-primary select-none">Atau tempel tautan Google Maps / koordinat mentah</summary>
                           <div class="flex flex-col sm:flex-row gap-2 pt-2">
-                            <input id="singleLocPasteInput" type="text" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
+                            <input id="singleLocPasteInput" type="text" aria-label="Tempel link Maps atau koordinat pesan tunggal" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
                             <button type="button" id="btnSingleParseLocPaste" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ambil Koordinat</button>
                           </div>
                         </details>
@@ -2149,6 +2172,18 @@
                             <label for="singleMentionsInput" class="app-label">Mention Grup (nomor/JID pisah koma)</label>
                             <input id="singleMentionsInput" type="text" placeholder="628120001, 628120002" class="app-input font-mono text-xs" />
                           </div>
+                          <div>
+                            <label for="singleSessionCategoryInput" class="app-label">Pool Kategori Akun (opsional load-balance)</label>
+                            <input id="singleSessionCategoryInput" type="text" placeholder="mis. cs / poli (kosongkan = akun tunggal)" class="app-input text-xs" />
+                          </div>
+                          <div>
+                            <label for="singleRoutingStrategySelect" class="app-label">Strategi Pool Akun</label>
+                            <select id="singleRoutingStrategySelect" class="app-input text-xs">
+                              <option value="round_robin">Round Robin</option>
+                              <option value="least_used_quota">Kuota Tersisa Terbanyak</option>
+                              <option value="sticky_peer">Sticky Peer (Konsisten)</option>
+                            </select>
+                          </div>
                         </div>
                         <div class="flex flex-wrap gap-4">
                           <label class="min-h-[44px] inline-flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
@@ -2243,7 +2278,7 @@
                   <select id="bulkTargetMode" class="app-input text-xs">
                     <option value="contacts">Pilih Kontak / Grup WA (Tanpa CSV)</option>
                     <option value="tag">Tag Kontak Akun</option>
-                    <option value="csv">Upload / Tulis CSV</option>
+                    <option value="csv">Upload CSV / Excel (.xlsx)</option>
                   </select>
                 </div>
                 <div>
@@ -2258,8 +2293,8 @@
                   </button>
                 </div>
                 <div id="bulkCsvUploadBox" class="hidden">
-                  <label for="bulkCsvFile" class="app-label">Impor CSV Header Bebas</label>
-                  <input id="bulkCsvFile" type="file" accept=".csv,.txt" class="app-input py-2 text-xs" />
+                  <label for="bulkCsvFile" class="app-label">Impor CSV / Excel (.xlsx)</label>
+                  <input id="bulkCsvFile" type="file" accept=".csv,.txt,.xlsx" class="app-input py-2 text-xs" />
                 </div>
                 <div id="bulkTagSelectBox" class="hidden">
                   <label for="bulkTagSelect" class="app-label">Pilih Tag Kontak Sesi</label>
@@ -2276,6 +2311,7 @@
                         Daftar Penerima (mis. <code class="font-mono">nomor,nama,poli</code>)
                       </label>
                       <div class="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+                        <button type="button" id="btnFilterBulkWaNumbers" class="app-btn app-btn-sm app-btn-secondary shrink-0" title="Validasi &amp; saring hanya nomor terdaftar di WhatsApp">Saring Nomor WA</button>
                         <button type="button" id="btnDownloadBulkCsvSample" class="app-btn app-btn-sm app-btn-secondary shrink-0">Contoh CSV</button>
                         <select id="bulkGroupSelect" aria-label="Pilih grup WhatsApp untuk broadcast" class="app-input flex-1 sm:w-44 text-xs">
                           <option value="">+ Tambah Grup WA...</option>
@@ -2299,7 +2335,7 @@
                         <span id="bulkRichNonTextHint" class="hidden text-[11px] app-text-muted">Objek native WA (dikirim ke semua penerima)</span>
                       </div>
                       <div id="bulkContentPillTray" class="flex flex-wrap gap-1.5"></div>
-                      <select id="bulkMediaMode" data-no-live-search="true" aria-label="Jenis Konten dan Lampiran Broadcast" class="sr-only">
+                      <select id="bulkMediaMode" data-no-live-search="true" tabindex="-1" aria-label="Jenis Konten dan Lampiran Broadcast" class="sr-only">
                         <option value="none">Teks Saja (Tanpa Lampiran)</option>
                         <option value="url">Gunakan URL Media</option>
                         <option value="file">Upload File (Maks 12MB)</option>
@@ -2425,7 +2461,7 @@
                       <details class="text-xs">
                         <summary class="cursor-pointer app-text-muted hover:app-text-primary select-none">Atau tempel link Maps / koordinat mentah</summary>
                         <div class="flex flex-col sm:flex-row gap-2 pt-2">
-                          <input id="bulkLocPasteInput" type="text" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
+                          <input id="bulkLocPasteInput" type="text" aria-label="Tempel link Maps atau koordinat broadcast" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
                           <button type="button" id="btnBulkParseLocPaste" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ambil Koordinat</button>
                         </div>
                       </details>
@@ -2582,9 +2618,23 @@
                           <span>Hormati Jam Kirim Aman (Quiet Hours)</span>
                         </label>
                       </div>
-                      <div class="max-w-xs">
-                        <label for="bulkDelayMsInput" class="app-label">Jeda Awal Sebelum Mulai (ms, opsional)</label>
-                        <input id="bulkDelayMsInput" type="number" min="0" max="600000" placeholder="Otomatis anti-ban" class="app-input font-mono text-xs" />
+                      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label for="bulkDelayMsInput" class="app-label">Jeda Awal Sebelum Mulai (ms, opsional)</label>
+                          <input id="bulkDelayMsInput" type="number" min="0" max="600000" placeholder="Otomatis anti-ban" class="app-input font-mono text-xs" />
+                        </div>
+                        <div>
+                          <label for="bulkSessionCategoryInput" class="app-label">Pool Kategori Akun (opsional)</label>
+                          <input id="bulkSessionCategoryInput" type="text" placeholder="mis. marketing / notif" class="app-input text-xs" />
+                        </div>
+                        <div>
+                          <label for="bulkRoutingStrategySelect" class="app-label">Strategi Pool Broadcast</label>
+                          <select id="bulkRoutingStrategySelect" class="app-input text-xs">
+                            <option value="round_robin">Round Robin</option>
+                            <option value="least_used_quota">Kuota Tersisa Terbanyak</option>
+                            <option value="sticky_peer">Sticky Peer</option>
+                          </select>
+                        </div>
                       </div>
                     </div>
                   </details>
@@ -2665,7 +2715,7 @@
                     <select id="campTargetModeSelect" class="app-input text-xs">
                       <option value="contacts">Pilih Kontak / Grup WA (Tanpa CSV)</option>
                       <option value="tag">Semua Kontak Tag Sesi</option>
-                      <option value="csv">Daftar CSV / Nomor Banyak</option>
+                      <option value="csv">Daftar CSV / Excel (.xlsx) / Nomor</option>
                     </select>
                   </div>
                   <div id="campTagBox" class="hidden">
@@ -2682,14 +2732,15 @@
 
                 <div id="campCsvBox" class="hidden space-y-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
-                    <label for="campCsvInput" class="app-label mb-0">Daftar Target CSV (<code class="font-mono">@g.us</code> atau <code class="font-mono">nomor,nama,poli</code>)</label>
+                    <label for="campCsvInput" class="app-label mb-0">Daftar Target CSV / Excel (<code class="font-mono">@g.us</code> atau <code class="font-mono">nomor,nama,poli</code>)</label>
                     <div class="flex flex-wrap items-center gap-1.5">
+                      <button type="button" id="btnFilterCampWaNumbers" class="app-btn app-btn-sm app-btn-secondary shrink-0">Saring Nomor WA</button>
                       <button type="button" id="btnDownloadCampCsvSample" class="app-btn app-btn-sm app-btn-secondary shrink-0">Contoh CSV</button>
                       <select id="campGroupSelect" aria-label="Pilih grup WhatsApp untuk campaign" class="app-input text-xs w-48">
                         <option value="">+ Tambah Grup WA...</option>
                       </select>
                       <button type="button" id="btnAddCampGroup" class="app-btn app-btn-sm app-btn-secondary">Sisip</button>
-                      <input id="campCsvFile" type="file" accept=".csv,.txt" class="app-input py-2 text-xs w-48" />
+                      <input id="campCsvFile" type="file" accept=".csv,.txt,.xlsx" aria-label="Unggah file CSV atau Excel campaign" class="app-input py-2 text-xs w-48" />
                     </div>
                   </div>
                   <textarea id="campCsvInput" rows="4" placeholder="nomor,nama,poli&#10;628120000111,Nama Penerima,Poli Penyakit Dalam" class="app-textarea font-mono text-xs"></textarea>
@@ -2707,7 +2758,7 @@
                       <span id="campRichNonTextHint" class="hidden text-[11px] app-text-muted">Objek native WA disimpan pada jadwal campaign</span>
                     </div>
                     <div id="campContentPillTray" class="flex flex-wrap gap-1.5"></div>
-                    <select id="campMediaMode" data-no-live-search="true" aria-label="Jenis Konten dan Lampiran Campaign" class="sr-only">
+                    <select id="campMediaMode" data-no-live-search="true" tabindex="-1" aria-label="Jenis Konten dan Lampiran Campaign" class="sr-only">
                       <option value="none">Teks Saja (Tanpa Lampiran)</option>
                       <option value="url">URL Media (http/https)</option>
                       <option value="file">Upload File Lokal (Maks 12MB)</option>
@@ -2821,7 +2872,7 @@
                     <details class="text-xs">
                       <summary class="cursor-pointer app-text-muted hover:app-text-primary select-none">Atau tempel link Maps / koordinat mentah</summary>
                       <div class="flex flex-col sm:flex-row gap-2 pt-2">
-                        <input id="campLocPasteInput" type="text" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
+                        <input id="campLocPasteInput" type="text" aria-label="Tempel link Maps atau koordinat campaign" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
                         <button type="button" id="btnCampParseLocPaste" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ambil Koordinat</button>
                       </div>
                     </details>
@@ -2951,7 +3002,10 @@
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <h3 class="text-sm font-bold app-text-primary">Daftar Campaign Terjadwal</h3>
                   <div class="flex flex-wrap items-center gap-2">
-                    <input id="campSearchInput" type="search" placeholder="Cari judul campaign..." class="app-input app-input-pill sm:w-48 text-xs" />
+                    <input id="campSearchInput" type="search" aria-label="Cari judul campaign" placeholder="Cari judul campaign..." class="app-input app-input-pill sm:w-44 text-xs" />
+                    <select id="campSessionFilter" aria-label="Filter akun pengirim campaign" class="app-input sm:w-40 text-xs">
+                      <option value="">Semua Akun</option>
+                    </select>
                     <select id="campStatusFilter" aria-label="Filter status campaign" class="app-input sm:w-36 text-xs">
                       <option value="">Semua Status</option>
                       <option value="pending">Pending</option>
@@ -3028,7 +3082,7 @@
                         <span id="schedRichNonTextHint" class="hidden text-[11px] app-text-muted">Objek native WA dikirim saat waktu jatuh tempo</span>
                       </div>
                       <div id="schedContentPillTray" class="flex flex-wrap gap-1.5"></div>
-                      <select id="schedMediaMode" data-no-live-search="true" aria-label="Jenis Konten dan Lampiran Jadwal Tunggal" class="sr-only">
+                      <select id="schedMediaMode" data-no-live-search="true" tabindex="-1" aria-label="Jenis Konten dan Lampiran Jadwal Tunggal" class="sr-only">
                         <option value="none">Tanpa Lampiran</option>
                         <option value="url">URL Media (http/https)</option>
                         <option value="file">Upload File Lokal</option>
@@ -3091,8 +3145,12 @@
                       </label>
                     </div>
 
-                    <div id="schedMessageComposerWrap">
-                      <label id="schedMessageLabel" for="schedMessageBody" class="app-label">Isi Pesan / Caption</label>
+                    <div id="schedMessageComposerWrap" class="space-y-2">
+                      <label id="schedMessageLabel" for="schedMessageBody" class="app-label mb-0">Isi Pesan / Caption</label>
+                      <div class="flex flex-wrap items-center gap-1.5" data-token-strip-wrap="schedule">
+                        <div id="schedTokensChipBar" class="flex flex-wrap items-center gap-1.5"></div>
+                      </div>
+                      <div id="schedFormatToolbar" class="flex flex-wrap items-center gap-1"></div>
                       <textarea id="schedMessageBody" rows="2" placeholder="Tulis isi pesan terjadwal..." class="app-textarea text-xs"></textarea>
                     </div>
 
@@ -3121,7 +3179,7 @@
                       <details class="text-xs">
                         <summary class="cursor-pointer app-text-muted hover:app-text-primary select-none">Atau tempel link Maps / koordinat mentah</summary>
                         <div class="flex flex-col sm:flex-row gap-2 pt-2">
-                          <input id="schedLocPasteInput" type="text" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
+                          <input id="schedLocPasteInput" type="text" aria-label="Tempel link Maps atau koordinat jadwal" placeholder="Tempel link Maps atau koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
                           <button type="button" id="btnSchedParseLocPaste" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ambil Koordinat</button>
                         </div>
                       </details>
@@ -3287,6 +3345,9 @@
               <button type="button" role="tab" id="tabKontakGroups" aria-selected="false" aria-controls="kontakGroupsPanel" class="app-tab text-xs sm:text-sm">
                 Grup WhatsApp (<span id="syncedGroupsTabCount">0</span>)
               </button>
+              <button type="button" role="tab" id="tabKontakBlocked" aria-selected="false" aria-controls="kontakBlockedPanel" class="app-tab text-xs sm:text-sm">
+                Diblokir WA (<span id="blockedContactsTabCount">0</span>)
+              </button>
             </div>
 
             <!-- Contacts Sub-panel -->
@@ -3297,7 +3358,7 @@
                   <h3 class="text-sm font-bold app-text-primary">Label / Segmen Akun</h3>
                   <form id="contactTagForm" class="flex items-center gap-2" novalidate>
                     <input id="contactTagColorInput" type="color" value="#0f766e" aria-label="Warna label segmen" title="Warna label segmen" class="w-11 h-11 p-1 rounded-lg border border-[var(--border-control)] bg-[var(--bg-surface)] cursor-pointer shrink-0" />
-                    <input id="contactTagNameInput" type="text" required placeholder="Contoh: Pasien Poli Anak" class="app-input flex-1 min-w-0 text-xs" />
+                    <input id="contactTagNameInput" type="text" required aria-label="Nama tag kontak baru" placeholder="Contoh: Pasien Poli Anak" class="app-input flex-1 min-w-0 text-xs" />
                     <button type="submit" class="app-btn app-btn-primary shrink-0 text-xs">Tambah Tag</button>
                   </form>
                   <div id="contactTagsList" class="flex flex-wrap gap-2"></div>
@@ -3306,7 +3367,7 @@
                 <div class="app-subcard p-4 space-y-4">
                   <div class="app-tab-tray w-full grid grid-cols-2" role="tablist" aria-label="Cara tambah kontak">
                     <button type="button" role="tab" id="tabContactEditorManual" aria-selected="true" aria-controls="contactForm" class="app-tab is-active text-xs">Tambah / Ubah Kontak</button>
-                    <button type="button" role="tab" id="tabContactEditorImport" aria-selected="false" aria-controls="contactImportForm" class="app-tab text-xs">Impor Massal CSV</button>
+                    <button type="button" role="tab" id="tabContactEditorImport" aria-selected="false" aria-controls="contactImportForm" class="app-tab text-xs">Impor CSV / Excel</button>
                   </div>
 
                   <form id="contactForm" role="tabpanel" aria-labelledby="tabContactEditorManual" class="space-y-3" novalidate>
@@ -3362,8 +3423,9 @@
                       </div>
                     </div>
                     <div>
-                      <label for="contactImportCsvFile" class="app-label">File CSV / TXT</label>
-                      <input id="contactImportCsvFile" type="file" accept=".csv,.txt" class="app-input py-2 text-xs" />
+                      <label for="contactImportCsvFile" class="app-label">File CSV / TXT / Excel (.xlsx)</label>
+                      <input id="contactImportCsvFile" type="file" accept=".csv,.txt,.xlsx" class="app-input py-2 text-xs" />
+                      <p id="contactXlsxBadge" class="hidden mt-1 text-[11px] font-mono app-badge app-badge-emerald"></p>
                     </div>
                     <div>
                       <label for="contactImportTextarea" class="app-label">Data CSV (pemisah koma atau titik koma)</label>
@@ -3443,7 +3505,7 @@
             <!-- Synced WhatsApp Groups Management -->
             <div id="kontakGroupsPanel" role="tabpanel" aria-labelledby="tabKontakGroups" class="hidden space-y-3 pt-2">
               <div class="flex flex-col sm:flex-row gap-2.5">
-                <input id="groupSearchInput" type="search" placeholder="Cari nama grup atau ID @g.us..." class="app-input app-input-pill flex-1 min-w-0 text-xs" />
+                <input id="groupSearchInput" type="search" aria-label="Cari grup WhatsApp tersinkron" placeholder="Cari nama grup atau ID @g.us..." class="app-input app-input-pill flex-1 min-w-0 text-xs" />
                 <button type="button" id="btnRefreshSyncedGroups" class="app-btn app-btn-secondary shrink-0 text-xs">Muat Ulang Grup</button>
               </div>
 
@@ -3465,6 +3527,14 @@
               <p id="syncedGroupsTotalLabel" class="text-xs app-text-muted tabular-nums">Memuat grup tersinkron...</p>
               <div id="syncedGroupsListContainer" class="space-y-2"></div>
               <div id="groupsPaginationBar"></div>
+            </div>
+
+            <div id="kontakBlockedPanel" role="tabpanel" aria-labelledby="tabKontakBlocked" class="hidden space-y-3 pt-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="text-xs app-text-muted">Daftar kontak yang ditandai Opt-Out atau diblokir WhatsApp pada akun aktif.</p>
+                <button type="button" id="btnRefreshBlockedContacts" class="app-btn app-btn-sm app-btn-secondary">Muat Ulang Diblokir</button>
+              </div>
+              <div id="blockedContactsListContainer" class="space-y-2"></div>
             </div>
           </div>
         </section>
@@ -3530,6 +3600,9 @@
                   </div>
                   <button type="button" id="btnBulkRetryHistory" class="hidden app-btn app-btn-sm app-btn-primary">
                     Kirim Ulang Terpilih (<span id="selectedHistoryFailedCount">0</span>)
+                  </button>
+                  <button type="button" id="btnRetryFilteredHistory" class="app-btn app-btn-sm app-btn-amber shrink-0" title="Kirim ulang seluruh pesan gagal sesuai filter riwayat saat ini">
+                    Retry Semua Filter Gagal
                   </button>
                   <button type="button" id="btnExportCsv" class="app-btn app-btn-secondary text-xs shrink-0">
                     <i data-lucide="download" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
@@ -3644,6 +3717,14 @@
                   <i data-lucide="bell-off" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
                   <span id="inboxNotifyLabel">Notifikasi: Mati</span>
                 </button>
+                <button type="button" id="btnToggleInboxChime" aria-pressed="false" class="app-btn app-btn-sm app-btn-secondary shrink-0" title="Aktifkan bunyi nada pesan masuk">
+                  <i data-lucide="volume-x" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                  <span id="inboxChimeLabel">Suara: Mati</span>
+                </button>
+                <button type="button" id="btnToggleInboxBulk" aria-pressed="false" class="app-btn app-btn-sm app-btn-secondary shrink-0" title="Pilih banyak obrolan untuk aksi massal">
+                  <i data-lucide="list-checks" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                  <span>Pilih Massal</span>
+                </button>
                 <button type="button" id="btnNewInboxChat" class="app-btn app-btn-sm app-btn-primary shrink-0">
                   <i data-lucide="message-square-plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
                   <span>Obrolan Baru</span>
@@ -3686,6 +3767,16 @@
                     <option value="handoff">Mode Petugas</option>
                   </select>
                 </div>
+                <div id="inboxBulkBar" class="hidden app-subcard p-2 flex flex-wrap items-center justify-between gap-1.5 text-xs shrink-0">
+                  <span id="inboxBulkCountLabel" class="font-semibold app-text-primary tabular-nums">0 dipilih</span>
+                  <div class="flex flex-wrap items-center gap-1">
+                    <button type="button" data-inbox-bulk-act="resolve" class="app-btn app-btn-xs app-btn-primary">Resolve</button>
+                    <button type="button" data-inbox-bulk-act="claim" class="app-btn app-btn-xs app-btn-secondary">Klaim</button>
+                    <button type="button" data-inbox-bulk-act="archive" class="app-btn app-btn-xs app-btn-secondary">Arsipkan</button>
+                    <button type="button" data-inbox-bulk-act="mute" class="app-btn app-btn-xs app-btn-secondary">Bisukan</button>
+                    <button type="button" id="btnCancelInboxBulk" class="app-btn app-btn-xs app-btn-ghost">Batal</button>
+                  </div>
+                </div>
                 <div id="inboxConversationsList" class="app-scroll-thin flex-1 overflow-y-auto space-y-1.5 pr-1 max-h-[380px] lg:max-h-none"></div>
               </div>
 
@@ -3703,10 +3794,16 @@
                   <div id="inboxActivePeerHeader" class="flex-1 min-w-0 app-subcard px-3.5 py-2.5 text-xs">
                     Pilih salah satu percakapan untuk membuka riwayat obrolan.
                   </div>
-                  <div class="relative w-full sm:w-48 shrink-0">
-                    <label for="inboxThreadSearchInput" class="sr-only">Cari pesan dalam utas</label>
-                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                    <input id="inboxThreadSearchInput" type="search" placeholder="Cari dalam utas..." aria-label="Cari pesan dalam utas" class="app-input app-input-pill pl-9 text-xs" />
+                  <div class="flex items-center gap-1.5 w-full sm:w-auto shrink-0">
+                    <div class="relative flex-1 sm:w-44">
+                      <label for="inboxThreadSearchInput" class="sr-only">Cari pesan dalam utas</label>
+                      <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                      <input id="inboxThreadSearchInput" type="search" placeholder="Cari dalam utas..." aria-label="Cari pesan dalam utas" class="app-input app-input-pill pl-9 text-xs" />
+                    </div>
+                    <button type="button" id="btnToggleInboxStarred" aria-pressed="false" title="Tampilkan hanya pesan berbintang" class="app-btn app-btn-sm app-btn-secondary shrink-0">
+                      <i data-lucide="star" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                      <span>Bintang</span>
+                    </button>
                   </div>
                 </div>
                 <div id="inboxPresenceBanner" class="hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[11px] app-text-secondary flex items-center gap-2 shrink-0"></div>
@@ -3726,12 +3823,16 @@
                     <button type="button" id="btnCloseInboxNotes" class="app-btn app-btn-xs app-btn-secondary">Tutup</button>
                   </div>
                   <div id="inboxNotesList" class="app-scroll-thin max-h-28 overflow-y-auto space-y-1.5"></div>
-                  <form id="inboxNoteForm" class="flex gap-2">
-                    <input id="inboxNoteInput" type="text" placeholder="Tulis catatan internal untuk operator lain..." class="app-input flex-1 text-xs" />
-                    <button type="submit" id="btnAddInboxNote" class="app-btn app-btn-xs app-btn-amber shrink-0">Simpan Catatan</button>
-                  </form>
+                  <div class="relative">
+                    <div id="inboxNoteMentionBox" class="hidden absolute bottom-full left-0 right-0 mb-1 app-surface-elevated border border-[var(--border-control)] rounded-xl p-1.5 max-h-36 overflow-y-auto space-y-1 shadow-lg z-20"></div>
+                    <form id="inboxNoteForm" class="flex gap-2">
+                      <label for="inboxNoteInput" class="sr-only">Catatan internal tim</label>
+                      <input id="inboxNoteInput" type="text" placeholder="Tulis catatan internal (ketik @ untuk sebut operator)..." class="app-input flex-1 text-xs" />
+                      <button type="submit" id="btnAddInboxNote" class="app-btn app-btn-xs app-btn-amber shrink-0">Simpan Catatan</button>
+                    </form>
+                  </div>
                 </div>
-                <form id="inboxReplyForm" class="space-y-2 shrink-0 relative">
+                <form id="inboxReplyForm" class="space-y-2 shrink-0 relative rounded-xl transition-colors">
                   <div id="inboxQuoteBanner" class="hidden app-subcard px-3 py-2 flex items-center justify-between gap-2 text-xs border-l-4 border-l-[var(--brand-primary)]">
                     <div class="min-w-0">
                       <p class="font-semibold app-text-primary">Membalas kutipan pesan</p>
@@ -3776,7 +3877,7 @@
                       <input id="inboxSendAsSticker" type="checkbox" disabled class="app-checkbox" />
                       <span>Stiker</span>
                     </label>
-                    <input id="inboxMediaFile" type="file" multiple disabled class="sr-only" accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx" />
+                    <input id="inboxMediaFile" type="file" multiple disabled tabindex="-1" aria-label="Unggah lampiran media kotak masuk" class="sr-only" accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx" />
                     <div id="inboxMediaBadge" class="hidden flex flex-wrap items-center gap-1.5">
                       <span class="app-badge app-badge-emerald gap-1.5 py-0.5 pr-1">
                         <span id="inboxMediaName" class="font-mono truncate max-w-[140px]"></span>
@@ -3789,7 +3890,8 @@
                   </div>
                   <div id="inboxSlashSuggestions" class="hidden app-surface-elevated border border-[var(--border-control)] rounded-xl p-1.5 max-h-40 overflow-y-auto space-y-1 text-xs shadow-lg"></div>
                   <div class="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
-                    <textarea id="inboxReplyInput" rows="2" placeholder="Ketik balasan (Enter/Ctrl+Enter kirim, Shift+Enter baris baru, Alt+Atas/Bawah pindah utas, / template)..." disabled class="app-textarea flex-1 min-w-0 text-sm"></textarea>
+                    <label for="inboxReplyInput" class="sr-only">Ketik balasan obrolan</label>
+                    <textarea id="inboxReplyInput" rows="2" placeholder="Ketik balasan (Enter kirim, Ctrl+V tempel gambar, tarik file, / template)..." disabled class="app-textarea flex-1 min-w-0 text-sm"></textarea>
                     <button type="submit" id="btnInboxSend" disabled class="app-btn app-btn-primary text-sm shrink-0">
                       <i data-lucide="send" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
                       <span>Kirim Balasan</span>
@@ -3892,7 +3994,7 @@
                     <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
                     <input id="templateSearchInput" type="search" placeholder="Cari template..." class="app-input app-input-pill pl-9 text-xs" />
                   </div>
-                  <input id="templateCategoryFilter" type="search" placeholder="Kategori..." class="app-input app-input-pill sm:w-32 text-xs" />
+                  <input id="templateCategoryFilter" type="search" aria-label="Filter kategori template" placeholder="Kategori..." class="app-input app-input-pill sm:w-32 text-xs" />
                 </div>
               </div>
               <div id="templatesListContainer" class="space-y-2.5"></div>
@@ -4245,19 +4347,42 @@
                       <span>Flow Aktif</span>
                     </label>
                   </div>
-                  <div class="space-y-1.5">
+                  <div class="space-y-2.5">
                     <div class="flex flex-wrap items-center justify-between gap-1.5">
-                      <label for="flowStepsJsonInput" class="app-label mb-0">Definisi Langkah (JSON Array)</label>
-                      <div class="flex gap-1">
-                        <button type="button" id="btnFlowPresetMenu" class="app-btn app-btn-xs app-btn-secondary">Contoh Menu</button>
-                        <button type="button" id="btnFlowPresetSimrs" class="app-btn app-btn-xs app-btn-secondary">Contoh SIMRS</button>
+                      <span class="app-label mb-0">Alur Langkah Chatbot</span>
+                      <div class="flex flex-wrap items-center gap-1">
+                        <button type="button" id="btnFlowModeVisual" class="app-btn app-btn-xs app-btn-primary">Builder Visual</button>
+                        <button type="button" id="btnFlowModeJson" class="app-btn app-btn-xs app-btn-secondary">JSON</button>
+                        <button type="button" id="btnFlowPresetMenu" class="app-btn app-btn-xs app-btn-secondary">Preset Menu</button>
+                        <button type="button" id="btnFlowPresetSimrs" class="app-btn app-btn-xs app-btn-secondary">Preset SIMRS</button>
                       </div>
                     </div>
-                    <textarea id="flowStepsJsonInput" rows="7" class="app-textarea font-mono text-[11px]" placeholder='[{"id":"ask_rm","type":"question","variable":"rm","prompt":"Ketik No. RM Anda:"}]'></textarea>
+
+                    <div id="flowVisualBuilderPanel" class="space-y-2.5">
+                      <div class="flex flex-wrap gap-1">
+                        <button type="button" data-add-flow-step="question" class="app-btn app-btn-xs app-btn-secondary">+ Tanya (`question`)</button>
+                        <button type="button" data-add-flow-step="menu" class="app-btn app-btn-xs app-btn-secondary">+ Menu</button>
+                        <button type="button" data-add-flow-step="message" class="app-btn app-btn-xs app-btn-secondary">+ Pesan</button>
+                        <button type="button" data-add-flow-step="http_lookup" class="app-btn app-btn-xs app-btn-secondary">+ API SIMRS</button>
+                        <button type="button" data-add-flow-step="handoff" class="app-btn app-btn-xs app-btn-secondary">+ Eskalasi</button>
+                      </div>
+                      <div id="flowVisualStepsList" class="space-y-2 max-h-[380px] overflow-y-auto app-scroll-thin pr-0.5"></div>
+                    </div>
+
+                    <div id="flowJsonEditorWrap" class="hidden space-y-1">
+                      <label for="flowStepsJsonInput" class="app-label mb-0">Definisi Langkah (JSON Array)</label>
+                      <textarea id="flowStepsJsonInput" rows="8" class="app-textarea font-mono text-[11px]" placeholder='[{"id":"ask_rm","type":"question","variable":"rm","prompt":"Ketik No. RM Anda:"}]'></textarea>
+                    </div>
                   </div>
-                  <div class="flex justify-end gap-2">
-                    <button type="button" id="btnResetFlowForm" class="app-btn app-btn-sm app-btn-secondary">Reset</button>
-                    <button type="submit" id="btnFlowSubmit" class="app-btn app-btn-sm app-btn-primary">Simpan Flow</button>
+                  <div class="flex flex-wrap justify-between items-center gap-2">
+                    <button type="button" id="btnTestDraftFlow" class="app-btn app-btn-sm app-btn-secondary">
+                      <i data-lucide="play" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                      <span>Uji Simulasi Draft</span>
+                    </button>
+                    <div class="flex gap-2">
+                      <button type="button" id="btnResetFlowForm" class="app-btn app-btn-sm app-btn-secondary">Reset</button>
+                      <button type="submit" id="btnFlowSubmit" class="app-btn app-btn-sm app-btn-primary">Simpan Flow</button>
+                    </div>
                   </div>
                 </form>
               </div>
@@ -4275,6 +4400,7 @@
                 <h3 class="text-base font-bold app-text-primary">Kamus Sinonim Cerdas Custom</h3>
                 <p class="text-xs app-text-muted">Tambahkan padanan kata/istilah lokal (mis. <code class="font-mono">poli_mata: optalmologi,katarak,cek minus</code>) untuk memperkuat Auto-Reply Cerdas.</p>
                 <form id="synonymForm" class="app-subcard p-4 space-y-3" novalidate>
+                  <input type="hidden" id="synFormId" value="" />
                   <div>
                     <label for="synSessionSelect" class="app-label">Cakupan Akun</label>
                     <select id="synSessionSelect" class="app-input text-xs">
@@ -4289,7 +4415,10 @@
                     <label for="synWordsInput" class="app-label">Daftar Sinonim (pisah koma)</label>
                     <input id="synWordsInput" type="text" required placeholder="katarak,optalmologi,periksa mata,cek minus" class="app-input text-xs" />
                   </div>
-                  <button type="submit" class="app-btn app-btn-sm app-btn-primary w-full">Simpan Sinonim Cerdas</button>
+                  <div class="flex gap-2">
+                    <button type="button" id="btnCancelEditSynonym" class="hidden app-btn app-btn-sm app-btn-secondary shrink-0">Batal</button>
+                    <button type="submit" id="btnSynSubmit" class="app-btn app-btn-sm app-btn-primary flex-1">Simpan Sinonim Cerdas</button>
+                  </div>
                 </form>
               </div>
               <div class="lg:col-span-7 app-card p-5 space-y-3 min-w-0">
@@ -4368,6 +4497,10 @@
                     <button type="button" id="btnRefreshMultiWebhooks" class="app-btn app-btn-xs app-btn-secondary">Segarkan</button>
                   </div>
                   <form id="integMultiWebhookForm" class="space-y-2" novalidate>
+                    <div>
+                      <label for="integMultiWhName" class="app-label">Nama / Label Endpoint (opsional)</label>
+                      <input id="integMultiWhName" type="text" placeholder="mis. SIMRS Poliklinik / CRM" class="app-input text-xs" />
+                    </div>
                     <div>
                       <label for="integMultiWhUrl" class="app-label">URL Tujuan Tambahan</label>
                       <input id="integMultiWhUrl" type="url" placeholder="https://crm.rsud.local/webhook" class="app-input font-mono text-xs" />
@@ -4600,20 +4733,33 @@ Reschedule</textarea>
 
                 <div class="space-y-2.5">
                   <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div class="app-tab-tray" role="tablist" aria-label="Bahasa snippet API">
-                      <button type="button" role="tab" id="tabSnippetCurl" data-snippet-lang="curl" aria-selected="true" aria-controls="apiSnippetPanel" class="snippet-tab app-tab is-active text-xs">cURL</button>
-                      <button type="button" role="tab" id="tabSnippetNode" data-snippet-lang="node" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab text-xs">Node.js</button>
-                      <button type="button" role="tab" id="tabSnippetPhp" data-snippet-lang="php" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab text-xs">PHP</button>
-                      <button type="button" role="tab" id="tabSnippetPython" data-snippet-lang="python" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab text-xs">Python</button>
-                    </div>
-                    <button type="button" id="btnCopySnippet" class="app-btn app-btn-sm app-btn-secondary">
+                    <span class="text-xs font-bold app-text-primary">Contoh Kode Integrasi (Multi-Bahasa)</span>
+                    <button type="button" id="btnCopySnippet" class="app-btn app-btn-sm app-btn-secondary shrink-0">
                       <i data-lucide="copy" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
                       <span>Salin Snippet</span>
                     </button>
                   </div>
+                  <div id="apiSnippetTablist" class="app-tab-tray w-full" role="tablist" aria-label="Bahasa pemrograman snippet API">
+                    <button type="button" role="tab" id="tabSnippetCurl" data-snippet-lang="curl" aria-selected="true" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact is-active text-xs">cURL</button>
+                    <button type="button" role="tab" id="tabSnippetNode" data-snippet-lang="node" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">Node.js</button>
+                    <button type="button" role="tab" id="tabSnippetPhp" data-snippet-lang="php" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">PHP</button>
+                    <button type="button" role="tab" id="tabSnippetPython" data-snippet-lang="python" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">Python</button>
+                    <button type="button" role="tab" id="tabSnippetGo" data-snippet-lang="go" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">Go</button>
+                    <button type="button" role="tab" id="tabSnippetJava" data-snippet-lang="java" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">Java</button>
+                    <button type="button" role="tab" id="tabSnippetRuby" data-snippet-lang="ruby" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">Ruby</button>
+                    <button type="button" role="tab" id="tabSnippetDotnet" data-snippet-lang="dotnet" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">C# (.NET)</button>
+                    <button type="button" role="tab" id="tabSnippetDart" data-snippet-lang="dart" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">Flutter / Dart</button>
+                    <button type="button" role="tab" id="tabSnippetRust" data-snippet-lang="rust" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">Rust</button>
+                    <button type="button" role="tab" id="tabSnippetKotlin" data-snippet-lang="kotlin" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">Kotlin</button>
+                    <button type="button" role="tab" id="tabSnippetSwift" data-snippet-lang="swift" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">Swift</button>
+                    <button type="button" role="tab" id="tabSnippetPowerShell" data-snippet-lang="powershell" aria-selected="false" aria-controls="apiSnippetPanel" class="snippet-tab app-tab app-tab-compact text-xs">PowerShell</button>
+                  </div>
                   <div id="apiSnippetPanel" role="tabpanel" aria-labelledby="tabSnippetCurl" data-shared-tabpanel="true" class="rounded-xl border border-[var(--border-subtle)] overflow-hidden">
                     <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[var(--bg-subtle)] border-b border-[var(--border-subtle)] text-xs">
-                      <span id="apiSnippetLangLabel" class="font-bold app-text-primary">cURL</span>
+                      <div class="flex flex-wrap items-center gap-2 min-w-0">
+                        <span id="apiSnippetLangLabel" class="font-bold app-text-primary">cURL</span>
+                        <span id="apiSnippetRuntimeHint" class="text-[11px] app-text-muted">CLI standar Linux / macOS / Git Bash</span>
+                      </div>
                       <div class="flex flex-wrap items-center gap-1.5">
                         <span id="apiSnippetContentTypeBadge" class="app-badge app-badge-indigo font-mono text-[11px]">application/json</span>
                         <code class="font-mono text-[11px] app-badge app-badge-emerald">POST /api/messages/send</code>
@@ -4627,12 +4773,14 @@ Reschedule</textarea>
                   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <h3 class="text-sm font-bold app-text-primary">Riwayat Pengiriman Webhook</h3>
                     <div class="flex flex-wrap items-center gap-2">
-                      <input id="webhookEventFilter" type="search" placeholder="Filter event..." class="app-input app-input-pill sm:w-36 text-xs" />
-                      <select id="webhookSuccessFilter" aria-label="Filter status pengiriman webhook" class="app-input sm:w-28 text-xs">
+                      <input id="webhookEventFilter" type="search" aria-label="Filter nama event webhook" placeholder="Filter event..." class="app-input app-input-pill sm:w-36 text-xs" />
+                      <select id="webhookSuccessFilter" aria-label="Filter status pengiriman webhook" class="app-input sm:w-32 text-xs">
                         <option value="">Semua</option>
                         <option value="true">Sukses</option>
                         <option value="false">Gagal</option>
+                        <option value="dead_letter">Dead-Letter</option>
                       </select>
+                      <button type="button" id="btnRetryBulkWebhooks" class="app-btn app-btn-sm app-btn-amber shrink-0" title="Kirim ulang log terpilih atau semua dead-letter">Replay Gagal</button>
                       <button type="button" id="btnRefreshWebhookLogs" class="app-btn app-btn-sm app-btn-secondary shrink-0">Segarkan</button>
                     </div>
                   </div>
@@ -4941,6 +5089,18 @@ Reschedule</textarea>
                     <label for="setAdminAlertWebhookUrl" class="app-label">URL Alert Admin (Auth Gagal, Logout, Circuit Open, Disk)</label>
                     <input id="setAdminAlertWebhookUrl" type="url" placeholder="https://ops.rsud.local/wa-alert" class="app-input font-mono text-xs" />
                   </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label for="setAdminAlertWaNumber" class="app-label">No. WA Notifikasi Admin (opsional)</label>
+                      <input id="setAdminAlertWaNumber" type="text" placeholder="6281234567890" class="app-input font-mono text-xs" />
+                    </div>
+                    <div>
+                      <label for="setAdminAlertWaSessionId" class="app-label">Akun WA Pengirim Alert Admin</label>
+                      <select id="setAdminAlertWaSessionId" class="app-input text-xs">
+                        <option value="">Otomatis (sesi terhubung)</option>
+                      </select>
+                    </div>
+                  </div>
                   <label class="min-h-[36px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer">
                     <input id="setStrictMediaMagic" type="checkbox" class="app-checkbox" />
                     <span>Validasi ketat Magic Bytes file media upload</span>
@@ -4956,7 +5116,7 @@ Reschedule</textarea>
                         <span>Enkripsi AES-256 Backup Otomatis</span>
                       </label>
                     </div>
-                    <div class="grid grid-cols-2 gap-2.5">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <div>
                         <label for="setAutoBackupIntervalHours" class="app-label">Interval Auto-Backup (Jam)</label>
                         <input id="setAutoBackupIntervalHours" type="number" min="1" max="720" value="24" class="app-input font-mono text-xs" />
@@ -4965,6 +5125,20 @@ Reschedule</textarea>
                         <label for="setAutoBackupKeepCount" class="app-label">Simpan Maks File Backup</label>
                         <input id="setAutoBackupKeepCount" type="number" min="1" max="365" value="14" class="app-input font-mono text-xs" />
                       </div>
+                      <div>
+                        <label for="setAutoBackupCron" class="app-label">Ekspresi Cron Backup (opsional)</label>
+                        <input id="setAutoBackupCron" type="text" placeholder="0 2 * * *" class="app-input font-mono text-xs" />
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center pt-1">
+                      <div>
+                        <label for="setMaxBrowserRssMb" class="app-label">Ambang Restart Watchdog RAM Chromium (MB, 0 = Mati)</label>
+                        <input id="setMaxBrowserRssMb" type="number" min="0" value="0" class="app-input font-mono text-xs" />
+                      </div>
+                      <label class="min-h-[36px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer">
+                        <input id="setChromiumCachePruneEnabled" type="checkbox" class="app-checkbox" />
+                        <span>Auto-bersihkan cache Chromium &amp; Geo lama</span>
+                      </label>
                     </div>
                   </div>
                   <div class="flex flex-wrap gap-2 pt-2">
@@ -4976,6 +5150,9 @@ Reschedule</textarea>
                       <i data-lucide="database" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
                       <span>Unduh Backup DB (.db)</span>
                     </button>
+                    <button type="button" id="btnVacuumDatabase" class="app-btn app-btn-secondary text-xs">Vacuum SQLite</button>
+                    <button type="button" id="btnPruneSystemCaches" class="app-btn app-btn-secondary text-xs">Bersihkan Cache</button>
+                    <button type="button" id="btnResetWebhookCircuits" class="app-btn app-btn-amber text-xs">Reset Circuit Webhook</button>
                     <button type="button" id="btnPruneLogsNow" class="app-btn app-btn-danger text-xs">
                       Bersihkan Log Lama
                     </button>
@@ -4995,6 +5172,10 @@ Reschedule</textarea>
                   <i data-lucide="shield-ban" class="w-4 h-4 text-[var(--danger-text)]" aria-hidden="true"></i>
                   <span>Global Blocklist (Blokir Pengiriman Lintas Semua Sesi)</span>
                 </p>
+                <div class="relative w-full sm:w-56">
+                  <label for="globalBlocklistSearch" class="sr-only">Cari nomor atau alasan blocklist</label>
+                  <input id="globalBlocklistSearch" type="search" placeholder="Cari nomor / alasan..." class="app-input app-input-pill text-xs" />
+                </div>
               </div>
               <form id="globalBlocklistForm" class="flex flex-wrap gap-2 items-end text-xs">
                 <div class="w-full sm:w-48">
@@ -5007,16 +5188,26 @@ Reschedule</textarea>
                 </div>
                 <button type="submit" class="app-btn app-btn-sm app-btn-danger shrink-0">Tambah ke Blocklist</button>
               </form>
-              <div id="globalBlocklistList" class="app-scroll-thin max-h-48 overflow-y-auto space-y-1.5 text-xs"></div>
+              <div id="globalBlocklistList" class="app-scroll-thin max-h-56 overflow-y-auto space-y-1.5 text-xs"></div>
+              <div id="globalBlocklistPaginationBar"></div>
             </div>
           </div>
 
           <!-- Sub-panel 3: System Metrics & Audit Logs -->
           <div id="sistemMetricsPanel" role="tabpanel" aria-labelledby="tabSistemMetrics" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div class="lg:col-span-5 app-card p-5 space-y-3 min-w-0">
-              <h2 class="text-base font-bold app-text-primary">Metrik Sistem &amp; Lalu Lintas 7 Hari</h2>
-              <div id="systemMetricsDetailBox" class="app-subcard p-4 text-xs space-y-2">
-                Memuat metrik sistem...
+            <div class="lg:col-span-5 space-y-4 min-w-0">
+              <div class="app-card p-5 space-y-3">
+                <h2 class="text-base font-bold app-text-primary">Metrik Sistem &amp; Lalu Lintas 7 Hari</h2>
+                <div id="systemMetricsDetailBox" class="app-subcard p-4 text-xs space-y-2">
+                  Memuat metrik sistem...
+                </div>
+              </div>
+              <div class="app-card p-5 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="text-sm font-bold app-text-primary">Berkas Log Sistem Gateway</h3>
+                  <button type="button" id="btnRefreshGatewayLogs" class="app-btn app-btn-xs app-btn-secondary">Segarkan</button>
+                </div>
+                <div id="systemLogFilesContainer" class="space-y-1.5 max-h-60 overflow-y-auto app-scroll-thin text-xs"></div>
               </div>
             </div>
             <div class="lg:col-span-7 app-card p-5 space-y-3 min-w-0">
@@ -5041,8 +5232,8 @@ Reschedule</textarea>
                       <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
                       <input id="auditSearchInput" type="search" placeholder="Cari keterangan / target..." class="app-input app-input-pill pl-9 text-xs" />
                     </div>
-                    <input id="auditActionFilter" type="search" placeholder="Filter aksi..." class="app-input app-input-pill text-xs" />
-                    <input id="auditActorFilter" type="search" placeholder="Filter aktor..." class="app-input app-input-pill text-xs" />
+                    <input id="auditActionFilter" type="search" aria-label="Filter aksi audit log" placeholder="Filter aksi..." class="app-input app-input-pill text-xs" />
+                    <input id="auditActorFilter" type="search" aria-label="Filter aktor audit log" placeholder="Filter aktor..." class="app-input app-input-pill text-xs" />
                   </div>
                   <div class="grid grid-cols-2 gap-2">
                     <input id="auditDateFrom" type="date" aria-label="Dari tanggal audit" title="Dari tanggal" class="app-input font-mono text-xs" />
@@ -5128,16 +5319,24 @@ Reschedule</textarea>
               <label for="inputProxyUrl" class="app-label">HTTP / SOCKS5 Proxy URL Per Sesi (opsional)</label>
               <input id="inputProxyUrl" type="text" autocomplete="off" placeholder="http://user:pass@proxy.internal:8080" class="app-input font-mono text-xs" />
             </div>
-            <div id="sessionDriverCloudWrap" class="hidden space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-              <p class="text-[11px] font-bold app-text-primary">Konfigurasi Meta WhatsApp Cloud API v21.0</p>
+            <div id="sessionDriverCloudWrap" class="hidden space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+              <p class="text-[11px] font-bold app-text-primary">Konfigurasi Meta WhatsApp Cloud API</p>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label for="inputCloudPhoneId" class="app-label">Phone Number ID</label>
                   <input id="inputCloudPhoneId" type="text" placeholder="104928172635" class="app-input font-mono text-xs" />
                 </div>
                 <div>
+                  <label for="inputCloudWabaId" class="app-label">WABA Business ID (untuk Template HSM)</label>
+                  <input id="inputCloudWabaId" type="text" placeholder="opsional, mis. 9876543210" class="app-input font-mono text-xs" />
+                </div>
+                <div>
                   <label for="inputCloudVerifyToken" class="app-label">Webhook Verify Token</label>
                   <input id="inputCloudVerifyToken" type="text" autocomplete="off" placeholder="token_verifikasi_meta" class="app-input font-mono text-xs" />
+                </div>
+                <div>
+                  <label for="inputCloudGraphVersion" class="app-label">Versi Graph API</label>
+                  <input id="inputCloudGraphVersion" type="text" value="v21.0" placeholder="v21.0" class="app-input font-mono text-xs" />
                 </div>
               </div>
               <div>
@@ -5148,6 +5347,18 @@ Reschedule</textarea>
                 <label for="inputCloudAppSecret" class="app-label">Meta App Secret (untuk X-Hub-Signature-256)</label>
                 <input id="inputCloudAppSecret" type="password" autocomplete="off" placeholder="app_secret (kosongkan saat edit jika tetap)" class="app-input font-mono text-xs" />
               </div>
+              <div>
+                <label for="inputCloudCallbackUrl" class="app-label">URL Callback Webhook untuk Meta Dashboard</label>
+                <div class="flex gap-1.5">
+                  <input id="inputCloudCallbackUrl" type="text" readonly class="app-input font-mono text-[11px] flex-1" value="" />
+                  <button type="button" id="btnCopyCloudCallback" class="app-btn app-btn-xs app-btn-secondary shrink-0">Salin</button>
+                </div>
+              </div>
+              <div id="cloudActionsRow" class="hidden flex flex-wrap items-center gap-2 pt-1">
+                <button type="button" id="btnVerifyCloudSession" class="app-btn app-btn-xs app-btn-secondary">Verifikasi Kredensial Cloud</button>
+                <button type="button" id="btnListCloudTemplates" class="app-btn app-btn-xs app-btn-secondary">Lihat Template WABA HSM</button>
+              </div>
+              <div id="cloudVerifyResultBox" class="hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2 text-[11px] space-y-0.5"></div>
             </div>
             <div>
               <label for="inputWebhookSecret" class="app-label">Webhook Secret HMAC-SHA256 (opsional)</label>
@@ -5293,7 +5504,7 @@ Reschedule</textarea>
           Alternatif tanpa kamera: masukkan nomor WhatsApp perangkat yang akan ditautkan (format internasional, contoh: <code class="font-mono">6281234567890</code>).
         </p>
         <div class="flex flex-col sm:flex-row gap-2">
-          <input id="qrPairingPhoneInput" type="text" inputmode="numeric" placeholder="6281234567890" class="app-input font-mono text-sm flex-1 min-w-0" />
+          <input id="qrPairingPhoneInput" type="text" inputmode="numeric" aria-label="Nomor HP untuk kode tautan perangkat" placeholder="6281234567890" class="app-input font-mono text-sm flex-1 min-w-0" />
           <button type="submit" id="btnRequestPairingCode" class="app-btn app-btn-primary text-xs shrink-0">Minta Kode</button>
         </div>
         <div id="qrPairingCodeBox" class="hidden app-card p-3.5 text-center space-y-2">
@@ -5519,12 +5730,12 @@ Reschedule</textarea>
             <button type="button" id="btnStartSetup2fa" class="app-btn app-btn-xs app-btn-primary">Aktifkan 2FA Sekarang</button>
             <div id="profile2faSetupPane" class="hidden space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
               <div class="flex flex-col sm:flex-row gap-3 items-start">
-                <img id="profile2faQrImg" src="" alt="QR Code 2FA TOTP" class="w-28 h-28 rounded-lg border border-[var(--border-subtle)] bg-white p-1 shrink-0" />
+                <img id="profile2faQrImg" alt="QR Code 2FA TOTP" class="w-28 h-28 rounded-lg border border-[var(--border-subtle)] bg-white p-1 shrink-0" />
                 <div class="min-w-0 space-y-1.5 flex-1">
                   <p class="app-text-secondary">Pindai QR di aplikasi Authenticator, atau masukkan kunci manual:</p>
                   <p id="profile2faSecretText" class="font-mono font-bold text-xs app-text-primary break-all bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded px-2 py-1"></p>
                   <div class="flex gap-2 items-center pt-1">
-                    <input id="profile2faVerifyCode" type="text" inputmode="numeric" maxlength="6" placeholder="Kode 6 digit" class="app-input font-mono text-xs w-32" />
+                    <input id="profile2faVerifyCode" type="text" inputmode="numeric" maxlength="6" aria-label="Kode verifikasi 2FA 6 digit" placeholder="Kode 6 digit" class="app-input font-mono text-xs w-32" />
                     <button type="button" id="btnConfirmEnable2fa" class="app-btn app-btn-xs app-btn-primary">Verifikasi &amp; Aktifkan</button>
                   </div>
                 </div>
@@ -5538,8 +5749,8 @@ Reschedule</textarea>
           <div id="profile2faDisablePane" class="hidden space-y-2 pt-2 border-t border-[var(--border-subtle)]">
             <p class="text-[11px] app-text-muted">Masukkan password dan kode Authenticator untuk menonaktifkan 2FA:</p>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input id="profile2faDisablePassword" type="password" placeholder="Password saat ini" class="app-input text-xs" />
-              <input id="profile2faDisableCode" type="text" placeholder="Kode 6-digit / pemulihan" class="app-input font-mono text-xs" />
+              <input id="profile2faDisablePassword" type="password" aria-label="Password saat ini untuk menonaktifkan 2FA" placeholder="Password saat ini" class="app-input text-xs" />
+              <input id="profile2faDisableCode" type="text" aria-label="Kode 2FA atau pemulihan untuk menonaktifkan 2FA" placeholder="Kode 6-digit / pemulihan" class="app-input font-mono text-xs" />
             </div>
             <button type="button" id="btnDisable2fa" class="app-btn app-btn-xs app-btn-danger">Nonaktifkan 2FA</button>
           </div>
@@ -5834,7 +6045,7 @@ Reschedule</textarea>
     <div class="app-modal-panel app-surface-elevated rounded-[20px] max-w-md w-full p-5 space-y-4 my-auto">
       <div class="flex items-start justify-between gap-3">
         <div class="flex items-center gap-3 min-w-0">
-          <img id="inboxProfileAvatar" src="" alt="Foto profil kontak" class="hidden w-12 h-12 rounded-full object-cover border border-[var(--border-subtle)] shrink-0" />
+          <img id="inboxProfileAvatar" alt="Foto profil kontak" class="hidden w-12 h-12 rounded-full object-cover border border-[var(--border-subtle)] shrink-0" />
           <div id="inboxProfileInitial" class="w-12 h-12 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-base shrink-0">?</div>
           <div class="min-w-0">
             <h3 id="inboxProfileTitle" class="text-sm font-bold app-text-primary truncate">Profil Kontak</h3>
@@ -5854,6 +6065,16 @@ Reschedule</textarea>
         <div>
           <label for="inboxProfileNotes" class="app-label">Catatan CRM</label>
           <textarea id="inboxProfileNotes" rows="2" placeholder="Catatan umum kontak..." class="app-textarea text-xs"></textarea>
+        </div>
+        <div>
+          <span class="app-label block mb-1">Segmen Tag Kontak</span>
+          <div id="inboxProfileTagsWrap" class="flex flex-wrap gap-1.5 text-xs app-subcard p-2 max-h-24 overflow-y-auto">
+            <span class="app-text-muted">Memuat tag...</span>
+          </div>
+        </div>
+        <div>
+          <label for="inboxProfileCustomFields" class="app-label">Atribut Custom (satu per baris: kunci=nilai)</label>
+          <textarea id="inboxProfileCustomFields" rows="2" placeholder="poli=Poli Umum&#10;rm=001234" class="app-textarea font-mono text-xs"></textarea>
         </div>
         <label class="min-h-[36px] flex items-center gap-2 text-xs app-text-secondary cursor-pointer">
           <input id="inboxProfileOptOut" type="checkbox" class="app-checkbox" />
@@ -5903,7 +6124,7 @@ Reschedule</textarea>
           <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
         </button>
       </div>
-      <input id="vcardPickerSearchInput" type="search" placeholder="Cari nama atau nomor kontak..." class="app-input app-input-pill text-xs" />
+      <input id="vcardPickerSearchInput" type="search" aria-label="Cari kontak untuk disisipkan sebagai vCard" placeholder="Cari nama atau nomor kontak..." class="app-input app-input-pill text-xs" />
       <div id="vcardPickerList" class="app-scroll-thin max-h-72 overflow-y-auto space-y-1.5 text-xs"></div>
     </div>
   </div>
@@ -5961,7 +6182,7 @@ Reschedule</textarea>
         <details class="text-xs">
           <summary class="cursor-pointer app-text-muted hover:app-text-primary select-none">Tempel tautan Google Maps / koordinat</summary>
           <div class="flex flex-col sm:flex-row gap-2 pt-2">
-            <input id="inboxLocPasteInput" type="text" placeholder="Tempel link Maps / koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
+            <input id="inboxLocPasteInput" type="text" aria-label="Tempel link Maps atau koordinat obrolan" placeholder="Tempel link Maps / koordinat (-0.6258, 100.1204)" class="app-input font-mono text-xs flex-1" />
             <button type="button" id="btnInboxParseLocPaste" class="app-btn app-btn-sm app-btn-secondary shrink-0">Ambil</button>
           </div>
         </details>
@@ -6057,7 +6278,7 @@ Reschedule</textarea>
 
       <div class="relative">
         <div class="flex gap-2">
-          <input id="mapPickerSearchInput" type="search" autocomplete="off" placeholder="Cari nama tempat, jalan, puskesmas, atau kecamatan..." class="app-input app-input-pill text-xs flex-1" />
+          <input id="mapPickerSearchInput" type="search" autocomplete="off" aria-label="Cari lokasi pada peta interaktif" placeholder="Cari nama tempat, jalan, puskesmas, atau kecamatan..." class="app-input app-input-pill text-xs flex-1" />
           <button type="button" id="btnMapPickerSearch" class="app-btn app-btn-sm app-btn-secondary shrink-0">Cari</button>
           <button type="button" id="btnMapPickerGps" class="app-btn app-btn-sm app-btn-secondary shrink-0" title="Pusatkan ke GPS perangkat (HTTPS/localhost)">
             <i data-lucide="locate-fixed" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
@@ -6104,6 +6325,125 @@ Reschedule</textarea>
         </button>
       </div>
     </div>
+  </div>
+
+  <!-- Modal Simulator Interaktif Chatbot Flow -->
+  <div id="flowSimModal" role="dialog" aria-modal="true" aria-labelledby="flowSimTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
+    <div class="app-modal-panel app-surface-elevated rounded-[20px] max-w-2xl w-full p-5 space-y-3.5 my-auto">
+      <div class="flex items-start justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
+        <div>
+          <h3 id="flowSimTitle" class="text-base font-bold app-text-primary">Simulasi Chatbot Flow</h3>
+          <p id="flowSimMeta" class="text-xs app-text-muted">Uji dialog langkah demi langkah tanpa mengirim pesan WA sungguhan.</p>
+        </div>
+        <button type="button" data-close-modal="flowSimModal" aria-label="Tutup simulator flow" class="app-btn app-btn-ghost p-0">
+          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div id="flowSimTranscript" class="app-subcard p-3 space-y-2 max-h-64 overflow-y-auto app-scroll-thin text-xs"></div>
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+        <form id="flowSimForm" class="md:col-span-7 space-y-2" novalidate>
+          <div>
+            <label for="flowSimMessageInput" class="app-label">Balasan / Input Simulasi User</label>
+            <input id="flowSimMessageInput" type="text" placeholder="Ketik kata kunci pemicu atau jawaban user..." class="app-input text-xs" />
+          </div>
+          <div class="flex gap-2">
+            <button type="submit" id="btnFlowSimSend" class="app-btn app-btn-sm app-btn-primary">Kirim Input</button>
+            <button type="button" id="btnFlowSimReset" class="app-btn app-btn-sm app-btn-secondary">Ulang Dari Awal</button>
+          </div>
+        </form>
+        <div class="md:col-span-5 space-y-1">
+          <p class="text-[11px] font-semibold app-text-secondary">Konteks Variabel &amp; Step Aktif</p>
+          <pre id="flowSimContextPre" class="app-code-block p-2 text-[11px] max-h-28 overflow-auto app-scroll-thin">{}</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Daftar Sesi / State Chatbot Flow Aktif -->
+  <div id="flowStatesModal" role="dialog" aria-modal="true" aria-labelledby="flowStatesTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
+    <div class="app-modal-panel app-surface-elevated rounded-[20px] max-w-2xl w-full p-5 space-y-3.5 my-auto">
+      <div class="flex items-start justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
+        <div>
+          <h3 id="flowStatesTitle" class="text-base font-bold app-text-primary">Sesi Aktif Chatbot Flow</h3>
+          <p class="text-xs app-text-muted">Daftar percakapan user yang sedang berada di tengah alur flow.</p>
+        </div>
+        <button type="button" data-close-modal="flowStatesModal" aria-label="Tutup sesi aktif flow" class="app-btn app-btn-ghost p-0">
+          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="flex justify-end">
+        <button type="button" id="btnClearAllFlowStates" class="app-btn app-btn-xs app-btn-danger">Reset Semua State Flow</button>
+      </div>
+      <div id="flowStatesList" class="space-y-2 max-h-80 overflow-y-auto app-scroll-thin text-xs"></div>
+    </div>
+  </div>
+
+  <!-- Modal Daftar Template HSM WABA Cloud API -->
+  <div id="cloudTemplatesModal" role="dialog" aria-modal="true" aria-labelledby="cloudTemplatesTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
+    <div class="app-modal-panel app-surface-elevated rounded-[20px] max-w-2xl w-full p-5 space-y-3.5 my-auto">
+      <div class="flex items-start justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
+        <div>
+          <h3 id="cloudTemplatesTitle" class="text-base font-bold app-text-primary">Daftar Template WABA HSM (Meta Cloud API)</h3>
+          <p id="cloudTemplatesSubtitle" class="text-xs app-text-muted">Template disetujui Meta siap pakai lewat payload <code class="font-mono">template</code>.</p>
+        </div>
+        <button type="button" data-close-modal="cloudTemplatesModal" aria-label="Tutup daftar template WABA" class="app-btn app-btn-ghost p-0">
+          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div id="cloudTemplatesList" class="space-y-2 max-h-96 overflow-y-auto app-scroll-thin text-xs"></div>
+    </div>
+  </div>
+
+  <!-- Modal Ubah Endpoint Multi-Webhook -->
+  <div id="editWebhookEndpointModal" role="dialog" aria-modal="true" aria-labelledby="editWebhookEndpointTitle" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto flex items-start justify-center p-4 app-modal-backdrop">
+    <form id="editWebhookEndpointForm" class="app-modal-panel app-surface-elevated rounded-[20px] max-w-lg w-full p-5 space-y-3 my-auto" novalidate>
+      <input type="hidden" id="editWhEpSessionId" value="" />
+      <input type="hidden" id="editWhEpId" value="" />
+      <div class="flex items-start justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
+        <h3 id="editWebhookEndpointTitle" class="text-base font-bold app-text-primary">Ubah Endpoint Multi-Webhook</h3>
+        <button type="button" data-close-modal="editWebhookEndpointModal" aria-label="Tutup ubah endpoint webhook" class="app-btn app-btn-ghost p-0">
+          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <div>
+          <label for="editWhEpName" class="app-label">Nama Label</label>
+          <input id="editWhEpName" type="text" required class="app-input text-xs" />
+        </div>
+        <div class="flex items-end pb-1">
+          <label class="inline-flex items-center gap-2 min-h-[36px] cursor-pointer">
+            <input id="editWhEpActive" type="checkbox" checked class="app-checkbox" />
+            <span class="font-semibold app-text-primary">Endpoint Aktif</span>
+          </label>
+        </div>
+      </div>
+      <div>
+        <label for="editWhEpUrl" class="app-label">URL Target</label>
+        <input id="editWhEpUrl" type="url" required class="app-input font-mono text-xs" />
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+        <div>
+          <label for="editWhEpSecret" class="app-label">Secret HMAC Baru (opsional)</label>
+          <input id="editWhEpSecret" type="text" placeholder="Kosongkan jika tetap" class="app-input font-mono text-xs" />
+        </div>
+        <div>
+          <label for="editWhEpRetries" class="app-label">Maks Retry</label>
+          <input id="editWhEpRetries" type="number" min="0" max="10" value="3" class="app-input font-mono text-xs" />
+        </div>
+        <div>
+          <label for="editWhEpTimeout" class="app-label">Timeout (ms)</label>
+          <input id="editWhEpTimeout" type="number" min="1000" max="30000" value="8000" class="app-input font-mono text-xs" />
+        </div>
+      </div>
+      <div>
+        <label for="editWhEpEvents" class="app-label">Filter Event (pisah koma, kosongkan = semua event)</label>
+        <input id="editWhEpEvents" type="text" placeholder="message.received, message.status" class="app-input font-mono text-xs" />
+      </div>
+      <div class="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+        <button type="button" data-close-modal="editWebhookEndpointModal" class="app-btn app-btn-sm app-btn-secondary">Batal</button>
+        <button type="submit" id="btnSaveWhEp" class="app-btn app-btn-sm app-btn-primary">Simpan Perubahan</button>
+      </div>
+    </form>
   </div>
 
   <div

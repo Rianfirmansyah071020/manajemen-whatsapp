@@ -1036,7 +1036,7 @@ async function getMessageLogs(req, res) {
 
     return res.json({
       success: true,
-      data: result.rows,
+      data: mediaStore.annotateMediaAvailabilityList(result.rows),
       pagination: {
         total: result.total,
         page: result.page,
@@ -1114,7 +1114,7 @@ async function getGroupedPeerThread(req, res) {
 
     return res.json({
       success: true,
-      data: result.rows,
+      data: mediaStore.annotateMediaAvailabilityList(result.rows),
       peerInfo: result.peerInfo,
       summary: result.summary,
       pagination: {
@@ -1695,7 +1695,8 @@ async function getUnreadSummary(req, res) {
       sessionIds = db.getUserSessionIds(req.auth.userId);
     }
     const summary = db.getUnreadSummaryBySession(getActorKey(req.auth), sessionIds);
-    return res.json({ success: true, data: summary });
+    const totalMessages = db.getTotalMessageCount(sessionIds);
+    return res.json({ success: true, data: summary, totalMessages });
   } catch (err) {
     return sendServerError(res, err);
   }
@@ -1720,7 +1721,7 @@ async function getConversationThread(req, res) {
     const meta = db.getConversationMeta(sessionId, peer);
     return res.json({
       success: true,
-      data: result.rows,
+      data: mediaStore.annotateMediaAvailabilityList(result.rows),
       meta,
       pagination: {
         limit: result.limit,
@@ -1826,7 +1827,7 @@ async function getSessionQueueJobs(req, res) {
     const result = db.querySessionQueuedMessages(sessionId, { page, limit });
     return res.json({
       success: true,
-      data: result.rows,
+      data: mediaStore.annotateMediaAvailabilityList(result.rows),
       pagination: {
         total: result.total,
         page: result.page,
@@ -2221,7 +2222,11 @@ async function starMessage(req, res) {
       detail: `Peer ${targetLog.peer_key || targetLog.target_number}`,
       ip_address: req.ip || null,
     });
-    return res.json({ success: true, data: result });
+    const annotatedResult =
+      result && typeof result === 'object' && result.log
+        ? { ...result, log: mediaStore.annotateMediaAvailability(result.log) }
+        : result;
+    return res.json({ success: true, data: annotatedResult });
   } catch (err) {
     return sendServerError(res, err);
   }

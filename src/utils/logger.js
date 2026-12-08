@@ -168,6 +168,7 @@ function pruneOldLogFiles(days = 90) {
 }
 
 module.exports = {
+  resolveLoggerDir,
   appendFileLog,
   flushFileLogs,
   getLogFilePath,

@@ -119,7 +119,11 @@ class SessionManager {
 
   _emit(eventName, payload) {
     if (this.io) {
-      this.io.emit(eventName, payload);
+      const out =
+        (eventName === 'message:received' || eventName === 'message:status') && payload && typeof payload === 'object'
+          ? mediaStore.annotateMediaAvailability(payload)
+          : payload;
+      this.io.emit(eventName, out);
     }
   }
 
@@ -3017,6 +3021,7 @@ class SessionManager {
 
     let avatarUrl = null;
     let avatarDataUrl = null;
+    let avatarFetchFailed = false;
     let isWaBlocked = false;
     let waName = null;
     let waAbout = null;
@@ -3050,9 +3055,12 @@ class SessionManager {
             const mime = String(fetchedAvatar?.mimetype || 'image/jpeg').split(';')[0].trim();
             if (mime.startsWith('image/') && fetchedAvatar?.buffer?.length > 0) {
               avatarDataUrl = `data:${mime};base64,${fetchedAvatar.buffer.toString('base64')}`;
+            } else {
+              avatarFetchFailed = true;
             }
           } catch {
             avatarDataUrl = null;
+            avatarFetchFailed = true;
           }
         }
       }
@@ -3078,6 +3086,7 @@ class SessionManager {
       isWaBlocked,
       avatarUrl,
       avatarDataUrl,
+      avatarFetchFailed,
       waName,
       waAbout,
     };

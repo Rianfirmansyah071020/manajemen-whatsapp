@@ -71,6 +71,7 @@ export function resetAuthToLogin(toastMsg = null, nextRoute = null, resetViewCal
   state.inboxMobileThreadOpen = false;
   state.inboxUnreadMap.clear();
   state.inboxSessionUnreadTotals?.clear();
+  state.totalMessageCount = 0;
   const unreadBadge = byId('inboxTabUnreadBadge');
   if (unreadBadge) {
     unreadBadge.textContent = '0';
@@ -88,6 +89,9 @@ export function resetAuthToLogin(toastMsg = null, nextRoute = null, resetViewCal
       } catch {}
     }
     state.mediaObjectUrls.clear();
+  }
+  if (state.missingMediaKeys instanceof Set) {
+    state.missingMediaKeys.clear();
   }
   state.uploadedMedia = { single: [], bulk: [], camp: [], inbox: [], autoreply: [], sched: [] };
   state.integTesterFiles = [];

@@ -30,6 +30,7 @@ let pendingBubbleAnimateId = null;
 let unreadSummaryInFlight = null;
 let lastUnreadSummaryAt = 0;
 let lastUnreadAuthKey = '';
+let totalMessageSyncTimer = null;
 let inboxTypingStopTimer = null;
 let lastInboxTypingEmitAt = 0;
 let activeVoiceRecorder = null;
@@ -39,6 +40,74 @@ let activeVoiceCancelled = false;
 let inboxNotesForceOpen = false;
 let inboxSlashIndex = 0;
 let inboxActiveProfileWaBlocked = false;
+let inboxMentionIndex = 0;
+
+function getInboxDraftKey(sid, peer) {
+  return `wa_gw_inbox_draft_${sid}_${canonicalPeerKeyClient(peer) || peer}`;
+}
+
+function saveInboxDraft(sid, peer, text) {
+  if (!sid || !peer) return;
+  try {
+    const key = getInboxDraftKey(sid, peer);
+    if (text && text.trim()) localStorage.setItem(key, text);
+    else localStorage.removeItem(key);
+  } catch {}
+}
+
+function loadInboxDraft(sid, peer) {
+  if (!sid || !peer) return '';
+  try {
+    return localStorage.getItem(getInboxDraftKey(sid, peer)) || '';
+  } catch {
+    return '';
+  }
+}
+
+function clearInboxDraft(sid, peer) {
+  if (!sid || !peer) return;
+  try {
+    localStorage.removeItem(getInboxDraftKey(sid, peer));
+  } catch {}
+}
+
+function playInboxChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const playTone = (freq, startOffset, duration) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+      gain.gain.setValueAtTime(0.001, ctx.currentTime + startOffset);
+      gain.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + startOffset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + startOffset);
+      osc.stop(ctx.currentTime + startOffset + duration);
+    };
+    playTone(587.33, 0, 0.14);
+    playTone(880, 0.12, 0.22);
+    setTimeout(() => ctx.close().catch(() => {}), 500);
+  } catch {}
+}
+
+function syncInboxBulkBarUi() {
+  const bar = byId('inboxBulkBar');
+  const toggleBtn = byId('btnToggleInboxBulk');
+  const countEl = byId('inboxBulkCountLabel');
+  const on = Boolean(state.inboxBulkMode);
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    toggleBtn.classList.toggle('app-btn-primary', on);
+    toggleBtn.classList.toggle('app-btn-secondary', !on);
+  }
+  if (bar) bar.classList.toggle('hidden', !on);
+  if (countEl) countEl.textContent = `${state.inboxSelectedPeers?.size || 0} dipilih`;
+}
 
 function getPresenceKey(sid, peer) {
   return `${sid}::${canonicalPeerKeyClient(peer) || peer}`;
@@ -286,6 +355,62 @@ function getRowMediaList(row) {
   return [];
 }
 
+function isLocalMediaMissing(row, item, idx) {
+  const cacheKey = `${row?.id}:${idx}`;
+  if (state.missingMediaKeys instanceof Set && state.missingMediaKeys.has(cacheKey)) {
+    return true;
+  }
+  if (item && typeof item === 'object' && item.available !== undefined) {
+    return item.available === false;
+  }
+  return row?.media_available === false;
+}
+
+function markMediaMissingInDom(cacheKey) {
+  const key = String(cacheKey || '').trim();
+  if (!key) return;
+  if (state.missingMediaKeys instanceof Set) {
+    state.missingMediaKeys.add(key);
+  }
+  const [logId, mediaIdx] = key.split(':');
+  const escapedKey = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(key) : key;
+  document.querySelectorAll(`[data-media-missing="${escapedKey}"]`).forEach((el) => {
+    el.classList.remove('hidden');
+  });
+  document.querySelectorAll(`[data-media-actions="${escapedKey}"]`).forEach((el) => {
+    el.classList.add('hidden');
+  });
+  if (logId) {
+    const safeId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(logId) : logId;
+    const safeIdx =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(mediaIdx || '0') : mediaIdx || '0';
+    document
+      .querySelectorAll(`[data-media-log-id="${safeId}"][data-media-index="${safeIdx}"]`)
+      .forEach((mediaEl) => {
+        mediaEl.classList.add('hidden');
+        mediaEl.removeAttribute('src');
+        mediaEl.dataset.loaded = '1';
+      });
+  }
+}
+
+async function downloadLogMediaAttachment(logId, mediaIdx = '0', defaultFilename = 'lampiran') {
+  const idxStr = String(mediaIdx ?? '0');
+  const cacheKey = `${logId}:${idxStr}`;
+  if (state.missingMediaKeys instanceof Set && state.missingMediaKeys.has(cacheKey)) {
+    markMediaMissingInDom(cacheKey);
+    showToast('File media sudah kedaluwarsa atau dihapus dari server', 'warn');
+    return;
+  }
+  const result = await downloadAuthorizedFile(
+    `/api/messages/media/${encodeURIComponent(logId)}?index=${encodeURIComponent(idxStr)}`,
+    defaultFilename
+  );
+  if (result && !result.ok && (result.status === 404 || result.status === 410)) {
+    markMediaMissingInDom(cacheKey);
+  }
+}
+
 function renderMediaListMarkup(row, items, { compact = false } = {}) {
   if (!items || items.length === 0) return '';
   const blocks = items
@@ -294,17 +419,26 @@ function renderMediaListMarkup(row, items, { compact = false } = {}) {
       const mime = String(item.mimetype || '').toLowerCase();
       const safeName = escapeHtml(item.filename || `lampiran-${row.id}-${idx + 1}`);
       if (url.startsWith('local://')) {
+        const cacheKey = `${row.id}:${idx}`;
+        const isMissing = isLocalMediaMissing(row, item, idx);
+        if (isMissing) {
+          return `
+            <div data-media-wrap="${cacheKey}" class="space-y-1.5 ${idx > 0 ? 'pt-1.5 border-t border-current/15' : 'pt-0.5'}">
+              <p data-media-missing="${cacheKey}" class="text-[11px] font-mono opacity-80 italic">File media sudah kedaluwarsa atau dihapus dari server.</p>
+            </div>
+          `;
+        }
         const isImg = mime.startsWith('image/');
         const isAudio = mime.startsWith('audio/');
         const isVideo = mime.startsWith('video/');
         const isPdf = mime === 'application/pdf' || /\.pdf$/i.test(String(item.filename || ''));
         return `
-          <div data-media-wrap="${row.id}:${idx}" class="space-y-1.5 ${idx > 0 ? 'pt-1.5 border-t border-current/15' : 'pt-0.5'}">
+          <div data-media-wrap="${cacheKey}" class="space-y-1.5 ${idx > 0 ? 'pt-1.5 border-t border-current/15' : 'pt-0.5'}">
             ${isImg ? `<img data-media-log-id="${row.id}" data-media-index="${idx}" alt="${safeName}" class="hidden ${compact ? 'max-h-40' : 'max-h-48'} max-w-full rounded-lg border border-black/10 object-contain" />` : ''}
             ${isAudio ? `<audio controls preload="metadata" data-media-log-id="${row.id}" data-media-index="${idx}" data-media-tag="audio" class="hidden w-full max-w-xs"></audio>` : ''}
             ${isVideo ? `<video controls preload="metadata" data-media-log-id="${row.id}" data-media-index="${idx}" data-media-tag="video" class="hidden ${compact ? 'max-h-40' : 'max-h-56'} max-w-full rounded-lg border border-black/10"></video>` : ''}
-            <p data-media-missing="${row.id}:${idx}" class="hidden text-[11px] font-mono opacity-80 italic">File media sudah kedaluwarsa atau dihapus dari server.</p>
-            <div class="flex flex-wrap items-center gap-1.5" data-media-actions="${row.id}:${idx}">
+            <p data-media-missing="${cacheKey}" class="hidden text-[11px] font-mono opacity-80 italic">File media sudah kedaluwarsa atau dihapus dari server.</p>
+            <div class="flex flex-wrap items-center gap-1.5" data-media-actions="${cacheKey}">
               ${
                 isPdf
                   ? `<button type="button" data-preview-pdf="${row.id}" data-media-index="${idx}" class="min-h-[44px] px-3 py-1 rounded-lg border border-current/40 text-xs font-semibold inline-flex items-center gap-1.5">Pratinjau PDF</button>`
@@ -327,6 +461,11 @@ function renderMediaListMarkup(row, items, { compact = false } = {}) {
 async function openPdfPreviewTab(logId, mediaIdx = '0') {
   try {
     const cacheKey = `${logId}:${mediaIdx}`;
+    if (state.missingMediaKeys instanceof Set && state.missingMediaKeys.has(cacheKey)) {
+      markMediaMissingInDom(cacheKey);
+      showToast('File media sudah kedaluwarsa atau dihapus dari server', 'warn');
+      return;
+    }
     let objUrl = state.mediaObjectUrls.get(cacheKey);
     if (!objUrl) {
       const res = await fetch(
@@ -337,6 +476,9 @@ async function openPdfPreviewTab(logId, mediaIdx = '0') {
         }
       );
       if (!res.ok) {
+        if (res.status === 404 || res.status === 410) {
+          markMediaMissingInDom(cacheKey);
+        }
         throw new Error(
           res.status === 404 || res.status === 410
             ? 'File media sudah kedaluwarsa atau dihapus dari server'
@@ -421,9 +563,9 @@ function openMessageDetailModal(logId) {
       });
       bodyEl.querySelectorAll('button[data-download-media]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const idx = btn.dataset.mediaIndex || '0';
-          downloadAuthorizedFile(
-            `/api/messages/media/${encodeURIComponent(btn.dataset.downloadMedia)}?index=${encodeURIComponent(idx)}`,
+          downloadLogMediaAttachment(
+            btn.dataset.downloadMedia,
+            btn.dataset.mediaIndex || '0',
             btn.dataset.mediaFilename || 'lampiran'
           );
         });
@@ -1305,6 +1447,18 @@ export async function loadHistoryTable(page = 1) {
         limit,
         totalPages: 1,
       };
+      if (
+        !filters.q &&
+        !filters.session_id &&
+        !filters.status &&
+        !filters.direction &&
+        !filters.dateFrom &&
+        !filters.dateTo &&
+        res.pagination?.total !== undefined
+      ) {
+        state.totalMessageCount = Math.max(0, Number(res.pagination.total || 0));
+        updateAuthChrome();
+      }
       renderHistoryTable();
     }
   } catch (err) {
@@ -1451,6 +1605,15 @@ export function updateInboxUnreadBadge() {
   updateAuthChrome();
 }
 
+export function scheduleTotalMessageSync(delayMs = 450) {
+  if (!state.authType) return;
+  if (totalMessageSyncTimer) clearTimeout(totalMessageSyncTimer);
+  totalMessageSyncTimer = setTimeout(() => {
+    totalMessageSyncTimer = null;
+    loadInboxUnreadSummary({ force: true });
+  }, Math.max(100, Number(delayMs) || 450));
+}
+
 export async function loadInboxUnreadSummary({ force = false } = {}) {
   if (!state.authType) {
     lastUnreadAuthKey = '';
@@ -1473,6 +1636,9 @@ export async function loadInboxUnreadSummary({ force = false } = {}) {
         nextTotals.set(sid, Number(info?.unreadMessages || 0));
       }
       state.inboxSessionUnreadTotals = nextTotals;
+      if (res.totalMessages !== undefined && res.totalMessages !== null) {
+        state.totalMessageCount = Math.max(0, Number(res.totalMessages || 0));
+      }
       lastUnreadSummaryAt = Date.now();
       updateInboxUnreadBadge();
     } catch {
@@ -1550,25 +1716,34 @@ function renderInboxConversations() {
         : '';
       const displayTime = c.lastAt || c.lastTime;
       const dirPrefix = c.lastDirection === 'inbound' ? 'Masuk: ' : 'Keluar: ';
+      const isChecked = state.inboxSelectedPeers instanceof Set && state.inboxSelectedPeers.has(c.peer);
+      const bulkCheckboxHtml = state.inboxBulkMode
+        ? `<label class="min-h-[36px] min-w-[28px] inline-flex items-center justify-center shrink-0 cursor-pointer" data-inbox-check-wrap="1">
+             <input type="checkbox" data-inbox-bulk-check="${escapeHtml(c.peer)}" aria-label="Pilih percakapan ${escapeHtml(c.name || c.peer)}" class="app-checkbox" ${isChecked ? 'checked' : ''} />
+           </label>`
+        : '';
       return `
-        <button type="button" data-inbox-peer="${escapeHtml(c.peer)}" class="w-full min-h-[44px] text-left rounded-2xl border p-2.5 text-xs flex items-start gap-2.5 transition-colors ${activeCls}">
-          <span class="w-9 h-9 rounded-full border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
-          <div class="min-w-0 flex-1 space-y-0.5">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-bold app-text-primary truncate">${escapeHtml(c.name || c.peer)}</span>
-              <span class="inline-flex items-center gap-1 shrink-0">
-                ${slaBadge}
-                ${handoffBadge}
-                ${ticketBadge}
-                ${assigneePill}
-                ${unreadPill}
-                <span class="font-mono text-[11px] app-text-muted tabular-nums">${escapeHtml(c.messageCount || 0)}</span>
-              </span>
+        <div class="flex items-stretch gap-1.5">
+          ${bulkCheckboxHtml}
+          <button type="button" data-inbox-peer="${escapeHtml(c.peer)}" class="flex-1 min-w-0 min-h-[44px] text-left rounded-2xl border p-2.5 text-xs flex items-start gap-2.5 transition-colors ${activeCls}">
+            <span class="w-9 h-9 rounded-full border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold app-text-primary truncate">${escapeHtml(c.name || c.peer)}</span>
+                <span class="inline-flex items-center gap-1 shrink-0">
+                  ${slaBadge}
+                  ${handoffBadge}
+                  ${ticketBadge}
+                  ${assigneePill}
+                  ${unreadPill}
+                  <span class="font-mono text-[11px] app-text-muted tabular-nums">${escapeHtml(c.messageCount || 0)}</span>
+                </span>
+              </div>
+              <p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(c.peer)}${displayTime ? ` | ${escapeHtml(formatTime(displayTime))}` : ''}${c.isOptedOut ? ' | Opt-Out' : ''}${mutedTag}${archivedTag}</p>
+              <p class="truncate app-text-secondary">${escapeHtml(dirPrefix)}${escapeHtml(c.lastMessage || '-')}</p>
             </div>
-            <p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(c.peer)}${displayTime ? ` | ${escapeHtml(formatTime(displayTime))}` : ''}${c.isOptedOut ? ' | Opt-Out' : ''}${mutedTag}${archivedTag}</p>
-            <p class="truncate app-text-secondary">${escapeHtml(dirPrefix)}${escapeHtml(c.lastMessage || '-')}</p>
-          </div>
-        </button>
+          </button>
+        </div>
       `;
     })
     .join('');
@@ -1581,6 +1756,7 @@ function renderInboxConversations() {
       : '';
 
   container.innerHTML = itemsHtml + loadMoreHtml;
+  syncInboxBulkBarUi();
   refreshIcons(container);
 }
 
@@ -1659,6 +1835,10 @@ async function hydrateLocalMediaElements(containerEl) {
     if (!logId || mediaEl.dataset.loaded === '1') continue;
     mediaEl.dataset.loaded = '1';
     const cacheKey = `${logId}:${mediaIdx}`;
+    if (state.missingMediaKeys instanceof Set && state.missingMediaKeys.has(cacheKey)) {
+      markMediaMissingInDom(cacheKey);
+      continue;
+    }
     let objUrl = state.mediaObjectUrls.get(cacheKey);
     if (!objUrl) {
       try {
@@ -1671,10 +1851,7 @@ async function hydrateLocalMediaElements(containerEl) {
         );
         if (!res.ok) {
           if (res.status === 404 || res.status === 410) {
-            const missingEl = containerEl.querySelector(`[data-media-missing="${cacheKey}"]`);
-            const actionsEl = containerEl.querySelector(`[data-media-actions="${cacheKey}"]`);
-            if (missingEl) missingEl.classList.remove('hidden');
-            if (actionsEl) actionsEl.classList.add('hidden');
+            markMediaMissingInDom(cacheKey);
           }
           continue;
         }
@@ -2055,13 +2232,17 @@ export function renderInboxThread({ scrollMode = 'bottom' } = {}) {
   const prevScrollTop = container.scrollTop;
 
   const searchQuery = byId('inboxThreadSearchInput')?.value.trim().toLowerCase() || '';
-  const visibleMessages = searchQuery
-    ? state.inboxThread.filter((m) =>
-        `${m.content || ''} ${m.message_type || ''} ${m.sender_jid || ''}`.toLowerCase().includes(searchQuery)
-      )
-    : state.inboxThread;
+  const visibleMessages = state.inboxThread.filter((m) => {
+    if (state.inboxStarredOnly && !m.is_starred) return false;
+    if (searchQuery) {
+      return `${m.content || ''} ${m.media_filename || ''} ${m.message_type || ''} ${m.sender_jid || ''}`
+        .toLowerCase()
+        .includes(searchQuery);
+    }
+    return true;
+  });
 
-  const olderBtnHtml = state.inboxThreadMeta.hasMore && !searchQuery
+  const olderBtnHtml = state.inboxThreadMeta.hasMore && !searchQuery && !state.inboxStarredOnly
     ? `<div class="flex justify-center pb-1"><button type="button" id="btnInboxLoadOlder" ${state.inboxThreadMeta.loadingOlder ? 'disabled' : ''} class="app-btn app-btn-xs app-btn-secondary">${state.inboxThreadMeta.loadingOlder ? 'Memuat pesan lama...' : 'Muat pesan lebih lama'}</button></div>`
     : '';
 
@@ -2097,10 +2278,44 @@ async function markActivePeerReadOnServer(sid, peer) {
   } catch {}
 }
 
+function buildThreadQueryString(sid, { limit = 40, beforeId = null } = {}) {
+  const params = new URLSearchParams({
+    session_id: sid,
+    limit: String(limit),
+  });
+  if (beforeId) params.set('beforeId', String(beforeId));
+  const qVal = byId('inboxThreadSearchInput')?.value.trim() || '';
+  if (qVal) params.set('q', qVal);
+  if (state.inboxStarredOnly) params.set('starredOnly', 'true');
+  return params.toString();
+}
+
+async function reloadInboxThreadFromServer({ scrollMode = 'keep' } = {}) {
+  const conv = state.inboxActiveConv;
+  if (!conv) return;
+  const token = inboxThreadTracker.next();
+  try {
+    const qs = buildThreadQueryString(conv.session_id, { limit: 60 });
+    const res = await apiFetch(`/api/messages/conversations/${encodeURIComponent(conv.peer)}?${qs}`, {
+      signal: inboxThreadTracker.signal(),
+    });
+    if (!inboxThreadTracker.isLatest(token)) return;
+    state.inboxThread = res.data || [];
+    state.inboxThreadMeta = {
+      hasMore: Boolean(res.pagination?.hasMore),
+      oldestId: res.pagination?.oldestId || state.inboxThread[0]?.id || null,
+      loadingOlder: false,
+    };
+    renderInboxThread({ scrollMode });
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !inboxThreadTracker.isLatest(token)) return;
+    showToast(`Gagal mencari pesan: ${err.message}`, 'error');
+  }
+}
+
 async function refreshActiveInboxTail(sid, peer) {
-  const res = await apiFetch(
-    `/api/messages/conversations/${encodeURIComponent(peer)}?session_id=${encodeURIComponent(sid)}&limit=40`
-  );
+  const qs = buildThreadQueryString(sid, { limit: 40 });
+  const res = await apiFetch(`/api/messages/conversations/${encodeURIComponent(peer)}?${qs}`);
   const incoming = res.data || [];
   const byIdMap = new Map(state.inboxThread.map((m) => [m.id, m]));
   for (const row of incoming) {
@@ -2135,6 +2350,13 @@ export async function openInboxThread(peer) {
   state.inboxMobileThreadOpen = true;
   state.inboxThreadMeta = { hasMore: false, oldestId: null, loadingOlder: false };
   clearInboxQuoteTarget();
+  state.inboxStarredOnly = false;
+  const starFilterBtn = byId('btnToggleInboxStarred');
+  if (starFilterBtn) {
+    starFilterBtn.setAttribute('aria-pressed', 'false');
+    starFilterBtn.classList.remove('app-btn-primary');
+    starFilterBtn.classList.add('app-btn-secondary');
+  }
   if (byId('inboxThreadSearchInput')) byId('inboxThreadSearchInput').value = '';
   syncInboxMobilePane();
   renderInboxConversations();
@@ -2143,6 +2365,9 @@ export async function openInboxThread(peer) {
   await ensureInboxAgents(sid);
   renderInboxPeerHeader(state.inboxActiveConv);
   setInboxReplyEnabled(true);
+  const replyEl = byId('inboxReplyInput');
+  if (replyEl) replyEl.value = loadInboxDraft(sid, peer);
+  if (byId('inboxTemplateSelect')) byId('inboxTemplateSelect').value = '';
   emitInboxViewing(sid, peer, true);
 
   const threadEl = byId('inboxThreadContainer');
@@ -2199,13 +2424,12 @@ async function loadOlderInboxMessages() {
 
   const token = inboxThreadTracker.next();
   try {
-    const params = new URLSearchParams({
-      session_id: conv.session_id,
-      limit: '40',
-      beforeId: String(state.inboxThreadMeta.oldestId),
+    const qs = buildThreadQueryString(conv.session_id, {
+      limit: 40,
+      beforeId: state.inboxThreadMeta.oldestId,
     });
     const res = await apiFetch(
-      `/api/messages/conversations/${encodeURIComponent(conv.peer)}?${params.toString()}`
+      `/api/messages/conversations/${encodeURIComponent(conv.peer)}?${qs}`
     );
     if (!inboxThreadTracker.isLatest(token)) return;
 
@@ -2282,6 +2506,9 @@ export function handleLiveMessageForInbox(logRow, isNewMessage) {
           });
         }
       } catch {}
+    }
+    if (state.inboxChimeEnabled && (!activeMatches || document.hidden)) {
+      playInboxChime();
     }
   }
 
@@ -2679,6 +2906,38 @@ export function bindHistoryEvents() {
     }
   });
 
+  byId('btnRetryFilteredHistory')?.addEventListener('click', () => {
+    const session_id = byId('histSessionSelect')?.value || undefined;
+    const q = byId('histQueryInput')?.value.trim() || undefined;
+    const dateFrom = byId('histDateFrom')?.value || undefined;
+    const dateTo = byId('histDateTo')?.value || undefined;
+    const scopeLabel = session_id ? `sesi ${session_id}` : 'semua sesi sesuai filter';
+    openConfirmModal(
+      'Kirim Ulang Semua Pesan Gagal',
+      `Kirim ulang hingga 200 pesan keluar berstatus gagal pada ${scopeLabel}?`,
+      async () => {
+        const btn = byId('btnRetryFilteredHistory');
+        if (btn) btn.disabled = true;
+        try {
+          const res = await apiFetch('/api/messages/retry-filtered', {
+            method: 'POST',
+            body: JSON.stringify({ session_id, q, dateFrom, dateTo, limit: 200 }),
+          });
+          const d = res.data || {};
+          showToast(
+            `Ditemukan ${d.matchedCount || 0}, masuk antrean ${d.queuedCount || 0}${d.skippedCount ? ` (${d.skippedCount} dilewati)` : ''}`,
+            (d.queuedCount || 0) > 0 ? 'success' : 'warn'
+          );
+          await reloadCurrentHistoryState({ reloadThread: true });
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      }
+    );
+  });
+
   byId('historyTableContainer')?.addEventListener('click', async (e) => {
     const groupRow = e.target.closest('[data-history-group-peer]');
     if (groupRow) {
@@ -2770,9 +3029,9 @@ export function bindHistoryEvents() {
     }
     const dlBtn = e.target.closest('button[data-download-media]');
     if (dlBtn) {
-      const idx = dlBtn.dataset.mediaIndex || '0';
-      downloadAuthorizedFile(
-        `/api/messages/media/${encodeURIComponent(dlBtn.dataset.downloadMedia)}?index=${encodeURIComponent(idx)}`,
+      downloadLogMediaAttachment(
+        dlBtn.dataset.downloadMedia,
+        dlBtn.dataset.mediaIndex || '0',
         dlBtn.dataset.mediaFilename || 'lampiran'
       );
     }
@@ -2934,8 +3193,113 @@ export function bindHistoryEvents() {
     showToast(next ? 'Notifikasi desktop pesan masuk diaktifkan' : 'Notifikasi desktop dimatikan', 'info');
   });
 
-  const debouncedThreadSearch = debounce(() => renderInboxThread({ scrollMode: 'keep' }), 180);
-  byId('inboxThreadSearchInput')?.addEventListener('input', debouncedThreadSearch);
+  const syncChimeBtnLabel = () => {
+    const chimeBtn = byId('btnToggleInboxChime');
+    if (!chimeBtn) return;
+    const on = Boolean(state.inboxChimeEnabled);
+    chimeBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const iconName = on ? 'volume-2' : 'volume-x';
+    const labelText = on ? 'Suara: Aktif' : 'Suara: Mati';
+    const labelSpan = byId('inboxChimeLabel');
+    if (labelSpan) {
+      labelSpan.textContent = labelText;
+      const svgOrI = chimeBtn.querySelector('i[data-lucide], svg[data-lucide]');
+      if (svgOrI) {
+        svgOrI.outerHTML = `<i data-lucide="${iconName}" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>`;
+        refreshIcons(chimeBtn);
+      }
+    }
+    chimeBtn.classList.toggle('app-btn-primary', on);
+    chimeBtn.classList.toggle('app-btn-secondary', !on);
+  };
+  syncChimeBtnLabel();
+
+  byId('btnToggleInboxChime')?.addEventListener('click', () => {
+    const next = !Boolean(state.inboxChimeEnabled);
+    state.inboxChimeEnabled = next;
+    try {
+      localStorage.setItem('wa_gateway_inbox_chime', next ? 'true' : 'false');
+    } catch {}
+    syncChimeBtnLabel();
+    if (next) playInboxChime();
+    showToast(next ? 'Nada suara pesan masuk diaktifkan' : 'Nada suara pesan masuk dimatikan', 'info');
+  });
+
+  byId('btnToggleInboxBulk')?.addEventListener('click', () => {
+    state.inboxBulkMode = !Boolean(state.inboxBulkMode);
+    if (!state.inboxBulkMode && state.inboxSelectedPeers instanceof Set) {
+      state.inboxSelectedPeers.clear();
+    }
+    renderInboxConversations();
+  });
+
+  byId('btnCancelInboxBulk')?.addEventListener('click', () => {
+    state.inboxBulkMode = false;
+    state.inboxSelectedPeers?.clear();
+    renderInboxConversations();
+  });
+
+  byId('inboxBulkBar')?.addEventListener('click', async (e) => {
+    const actBtn = e.target.closest('button[data-inbox-bulk-act]');
+    if (!actBtn) return;
+    const sid = byId('inboxSessionSelect')?.value;
+    const peers = Array.from(state.inboxSelectedPeers || []);
+    if (!sid || peers.length === 0) return showToast('Pilih minimal satu percakapan', 'warn');
+    const action = actBtn.dataset.inboxBulkAct;
+    actBtn.disabled = true;
+    try {
+      const results = await Promise.allSettled(
+        peers.map((peer) => {
+          if (action === 'archive') {
+            return apiFetch(`/api/messages/conversations/${encodeURIComponent(peer)}/archive?session_id=${encodeURIComponent(sid)}`, {
+              method: 'POST',
+              body: JSON.stringify({ session_id: sid, archived: true }),
+            });
+          }
+          if (action === 'mute') {
+            return apiFetch(`/api/messages/conversations/${encodeURIComponent(peer)}/mute?session_id=${encodeURIComponent(sid)}`, {
+              method: 'POST',
+              body: JSON.stringify({ session_id: sid, muted: true }),
+            });
+          }
+          if (action === 'claim') {
+            return apiFetch(`/api/messages/conversations/${encodeURIComponent(peer)}/meta?session_id=${encodeURIComponent(sid)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ claim: true }),
+            });
+          }
+          return apiFetch(`/api/messages/conversations/${encodeURIComponent(peer)}/meta?session_id=${encodeURIComponent(sid)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ ticket_status: 'resolved' }),
+          });
+        })
+      );
+      const okCount = results.filter((r) => r.status === 'fulfilled').length;
+      state.inboxSelectedPeers.clear();
+      state.inboxBulkMode = false;
+      await loadInboxConversations(1);
+      showToast(`Aksi massal (${action}) diterapkan ke ${okCount}/${peers.length} obrolan`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      actBtn.disabled = false;
+    }
+  });
+
+  const debouncedThreadSearch = debounce(() => reloadInboxThreadFromServer({ scrollMode: 'bottom' }), 260);
+  byId('inboxThreadSearchInput')?.addEventListener('input', () => {
+    renderInboxThread({ scrollMode: 'keep' });
+    debouncedThreadSearch();
+  });
+
+  byId('btnToggleInboxStarred')?.addEventListener('click', (e) => {
+    state.inboxStarredOnly = !Boolean(state.inboxStarredOnly);
+    const btn = e.currentTarget;
+    btn.setAttribute('aria-pressed', state.inboxStarredOnly ? 'true' : 'false');
+    btn.classList.toggle('app-btn-primary', state.inboxStarredOnly);
+    btn.classList.toggle('app-btn-secondary', !state.inboxStarredOnly);
+    reloadInboxThreadFromServer({ scrollMode: 'bottom' });
+  });
   byId('btnCancelInboxQuote')?.addEventListener('click', clearInboxQuoteTarget);
 
   byId('btnNewInboxChat')?.addEventListener('click', async () => {
@@ -2977,29 +3341,36 @@ export function bindHistoryEvents() {
     const nameInput = byId('inboxProfileName');
     const notesInput = byId('inboxProfileNotes');
     const optOutChk = byId('inboxProfileOptOut');
+    const tagsWrap = byId('inboxProfileTagsWrap');
+    const customFieldsInput = byId('inboxProfileCustomFields');
     const blockBtn = byId('btnInboxWaBlock');
 
     if (titleEl) titleEl.textContent = conv.name || conv.peer;
     if (subEl) subEl.textContent = conv.peer;
     if (aboutEl) aboutEl.textContent = 'Memuat info WhatsApp...';
+    if (tagsWrap) tagsWrap.innerHTML = '<span class="app-text-muted">Memuat tag...</span>';
+    if (customFieldsInput) customFieldsInput.value = '';
     if (imgEl) {
       imgEl.classList.add('hidden');
-      imgEl.src = '';
+      imgEl.removeAttribute('src');
     }
     if (initEl) {
       initEl.classList.remove('hidden');
       initEl.textContent = String(conv.name || conv.peer || '?').trim().charAt(0).toUpperCase() || '?';
     }
     try {
-      const res = await apiFetch(
-        `/api/sessions/${encodeURIComponent(conv.session_id)}/contacts/profile?peer=${encodeURIComponent(conv.peer)}`
-      );
+      const [res, tagsRes] = await Promise.all([
+        apiFetch(
+          `/api/sessions/${encodeURIComponent(conv.session_id)}/contacts/profile?peer=${encodeURIComponent(conv.peer)}`
+        ),
+        apiFetch(`/api/sessions/${encodeURIComponent(conv.session_id)}/tags`).catch(() => ({ data: [] })),
+      ]);
       const p = res.data || {};
       inboxActiveProfileWaBlocked = Boolean(p.isWaBlocked);
       if (titleEl) titleEl.textContent = p.contact?.name || p.waName || conv.name || conv.peer;
       if (subEl) subEl.textContent = `${p.phone || conv.peer}${p.isGloballyBlocked ? ' | Global Blocklist' : ''}`;
       if (aboutEl) aboutEl.textContent = p.waAbout || (p.isGroup ? 'Grup WhatsApp' : 'Tidak ada bio WhatsApp');
-      const avatarSrc = p.avatarDataUrl || p.avatarUrl || '';
+      const avatarSrc = p.avatarDataUrl || (!p.avatarFetchFailed ? p.avatarUrl : '') || '';
       if (avatarSrc && imgEl) {
         imgEl.onerror = () => {
           imgEl.classList.add('hidden');
@@ -3013,6 +3384,27 @@ export function bindHistoryEvents() {
       if (nameInput) nameInput.value = p.contact?.name || conv.name || '';
       if (notesInput) notesInput.value = p.contact?.notes || '';
       if (optOutChk) optOutChk.checked = Boolean(p.contact?.is_opted_out ?? conv.isOptedOut);
+      if (customFieldsInput) {
+        const cfObj = p.contact?.custom_fields && typeof p.contact.custom_fields === 'object' ? p.contact.custom_fields : {};
+        customFieldsInput.value = Object.entries(cfObj)
+          .map(([k, v]) => `${k}=${v}`)
+          .join('\n');
+      }
+      if (tagsWrap) {
+        const sessionTags = Array.isArray(tagsRes?.data) ? tagsRes.data : [];
+        const assignedTagIds = new Set((p.contact?.tags || []).map((t) => Number(t.id)));
+        tagsWrap.innerHTML =
+          sessionTags.length === 0
+            ? '<span class="app-text-muted">Belum ada tag di sesi ini.</span>'
+            : sessionTags
+                .map(
+                  (t) => `<label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-full border border-[var(--border-subtle)] cursor-pointer">
+                    <input type="checkbox" class="inbox-profile-tag-chk app-checkbox" value="${Number(t.id)}" ${assignedTagIds.has(Number(t.id)) ? 'checked' : ''} />
+                    <span>${escapeHtml(t.name)}</span>
+                  </label>`
+                )
+                .join('');
+      }
       if (blockBtn) {
         blockBtn.disabled = Boolean(p.isGroup);
         blockBtn.textContent = inboxActiveProfileWaBlocked ? 'Buka Blokir WA' : 'Blokir di WhatsApp';
@@ -3165,8 +3557,98 @@ export function bindHistoryEvents() {
     byId('inboxNotesPanel')?.classList.add('hidden');
   });
 
+  function getNoteMentionContext(el) {
+    if (!el) return null;
+    const val = String(el.value || '');
+    const caret = Number.isFinite(el.selectionStart) ? el.selectionStart : val.length;
+    const before = val.slice(0, caret);
+    const match = before.match(/(?:^|\s)@([a-zA-Z0-9._-]*)$/);
+    if (!match) return null;
+    const term = match[1].toLowerCase();
+    const startIdx = before.length - match[1].length - 1;
+    const candidates = (state.inboxAgents || []).filter((a) => {
+      if (!term) return true;
+      return `${a.username || ''} ${a.full_name || ''}`.toLowerCase().includes(term);
+    });
+    return { term, startIdx, caret, candidates: candidates.slice(0, 6) };
+  }
+
+  function hideNoteMentionBox() {
+    const box = byId('inboxNoteMentionBox');
+    if (box) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+    }
+    inboxMentionIndex = 0;
+  }
+
+  function renderNoteMentionBox() {
+    const inputEl = byId('inboxNoteInput');
+    const box = byId('inboxNoteMentionBox');
+    const ctx = getNoteMentionContext(inputEl);
+    if (!ctx || ctx.candidates.length === 0 || !box) {
+      hideNoteMentionBox();
+      return;
+    }
+    if (inboxMentionIndex >= ctx.candidates.length) inboxMentionIndex = 0;
+    box.innerHTML = ctx.candidates
+      .map(
+        (a, idx) => `
+          <button type="button" data-note-mention-idx="${idx}" class="w-full text-left rounded-lg px-2.5 py-1.5 text-xs ${
+            idx === inboxMentionIndex ? 'bg-[var(--brand-surface)] text-[var(--brand-surface-text)]' : 'hover:bg-[var(--bg-subtle)]'
+          }">
+            <span class="font-bold">@${escapeHtml(a.username)}</span>
+            <span class="app-text-muted ml-1">${escapeHtml(a.full_name || '')}</span>
+          </button>`
+      )
+      .join('');
+    box.classList.remove('hidden');
+  }
+
+  function applyNoteMention(idx) {
+    const inputEl = byId('inboxNoteInput');
+    const ctx = getNoteMentionContext(inputEl);
+    const chosen = ctx?.candidates?.[idx];
+    if (!inputEl || !chosen) return false;
+    const val = String(inputEl.value || '');
+    const insertText = `@${chosen.username} `;
+    inputEl.value = val.slice(0, ctx.startIdx) + insertText + val.slice(ctx.caret);
+    const nextPos = ctx.startIdx + insertText.length;
+    inputEl.setSelectionRange(nextPos, nextPos);
+    hideNoteMentionBox();
+    inputEl.focus();
+    return true;
+  }
+
+  byId('inboxNoteMentionBox')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-note-mention-idx]');
+    if (btn) applyNoteMention(Number(btn.dataset.noteMentionIdx || 0));
+  });
+
+  byId('inboxNoteInput')?.addEventListener('input', renderNoteMentionBox);
+  byId('inboxNoteInput')?.addEventListener('keydown', (e) => {
+    const box = byId('inboxNoteMentionBox');
+    if (!box || box.classList.contains('hidden')) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      hideNoteMentionBox();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      inboxMentionIndex += 1;
+      renderNoteMentionBox();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      inboxMentionIndex = Math.max(0, inboxMentionIndex - 1);
+      renderNoteMentionBox();
+    } else if (e.key === 'Tab' || e.key === 'Enter') {
+      e.preventDefault();
+      applyNoteMention(inboxMentionIndex);
+    }
+  });
+
   byId('inboxNoteForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    hideNoteMentionBox();
     const conv = state.inboxActiveConv;
     const inputEl = byId('inboxNoteInput');
     const content = inputEl?.value.trim() || '';
@@ -3211,12 +3693,28 @@ export function bindHistoryEvents() {
     try {
       const nextOpt = Boolean(byId('inboxProfileOptOut')?.checked);
       const nextName = byId('inboxProfileName')?.value.trim() || '';
+      const tagIds = Array.from(document.querySelectorAll('.inbox-profile-tag-chk:checked')).map((cb) => Number(cb.value));
+      const custom_fields = {};
+      String(byId('inboxProfileCustomFields')?.value || '')
+        .split(/\r?\n/)
+        .forEach((line) => {
+          const clean = line.trim();
+          if (!clean) return;
+          const eqIdx = clean.indexOf('=');
+          if (eqIdx > 0) {
+            const k = clean.slice(0, eqIdx).trim().toLowerCase();
+            const v = clean.slice(eqIdx + 1).trim();
+            if (k && v) custom_fields[k] = v;
+          }
+        });
       await apiFetch(`/api/sessions/${encodeURIComponent(conv.session_id)}/contacts`, {
         method: 'POST',
         body: JSON.stringify({
           phone_number: conv.peer,
           name: nextName,
           notes: byId('inboxProfileNotes')?.value.trim() || '',
+          custom_fields,
+          tagIds,
           is_opted_out: nextOpt,
         }),
       });
@@ -3264,6 +3762,15 @@ export function bindHistoryEvents() {
   byId('inboxSearchInput')?.addEventListener('input', debouncedInboxSearch);
 
   byId('inboxConversationsList')?.addEventListener('click', (e) => {
+    const bulkChk = e.target.closest('input[data-inbox-bulk-check]');
+    if (bulkChk) {
+      const peer = bulkChk.dataset.inboxBulkCheck;
+      if (bulkChk.checked) state.inboxSelectedPeers.add(peer);
+      else state.inboxSelectedPeers.delete(peer);
+      syncInboxBulkBarUi();
+      return;
+    }
+    if (e.target.closest('[data-inbox-check-wrap]')) return;
     const loadMoreBtn = e.target.closest('#btnInboxLoadMoreConvs');
     if (loadMoreBtn) {
       if (state.inboxConvPagination.page < state.inboxConvPagination.totalPages) {
@@ -3454,9 +3961,9 @@ export function bindHistoryEvents() {
     }
     const dlBtn = e.target.closest('button[data-download-media]');
     if (dlBtn) {
-      const idx = dlBtn.dataset.mediaIndex || '0';
-      downloadAuthorizedFile(
-        `/api/messages/media/${encodeURIComponent(dlBtn.dataset.downloadMedia)}?index=${encodeURIComponent(idx)}`,
+      downloadLogMediaAttachment(
+        dlBtn.dataset.downloadMedia,
+        dlBtn.dataset.mediaIndex || '0',
         dlBtn.dataset.mediaFilename || 'lampiran'
       );
     }
@@ -3476,22 +3983,40 @@ export function bindHistoryEvents() {
     const tpl = source.find((t) => String(t.id) === e.target.value);
     if (tpl) {
       const replyInput = byId('inboxReplyInput');
-      replyInput.value = tpl.body;
+      const val = String(replyInput.value || '');
+      const body = String(tpl.body || '');
+      if (val && Number.isFinite(replyInput.selectionStart)) {
+        const start = replyInput.selectionStart;
+        const end = replyInput.selectionEnd ?? start;
+        replyInput.value = val.slice(0, start) + body + val.slice(end);
+        const caret = start + body.length;
+        replyInput.setSelectionRange(caret, caret);
+      } else {
+        replyInput.value = body;
+      }
+      const conv = state.inboxActiveConv;
+      if (conv) saveInboxDraft(conv.session_id, conv.peer, replyInput.value);
       replyInput.focus();
     }
   });
 
-  function getSlashMatches(rawVal) {
-    const val = String(rawVal || '');
-    if (!val.startsWith('/') || val.includes('\n')) return [];
-    const term = val.slice(1).trim().toLowerCase();
+  function getSlashContext(replyInput) {
+    if (!replyInput) return null;
+    const val = String(replyInput.value || '');
+    const caret = Number.isFinite(replyInput.selectionStart) ? replyInput.selectionStart : val.length;
+    const before = val.slice(0, caret);
+    const match = before.match(/(?:^|\s)\/([^\s\n/]*)$/);
+    if (!match) return null;
+    const term = match[1].trim().toLowerCase();
+    const slashStart = before.length - match[1].length - 1;
     const source = state.templateOptions.length > 0 ? state.templateOptions : state.templates;
-    return (source || [])
+    const matches = (source || [])
       .filter((t) => {
         if (!term) return true;
         return `${t.title || t.name || ''} ${t.body || ''}`.toLowerCase().includes(term);
       })
       .slice(0, 6);
+    return { slashStart, caret, term, matches };
   }
 
   function hideSlashSuggestions() {
@@ -3507,7 +4032,8 @@ export function bindHistoryEvents() {
     const replyInput = byId('inboxReplyInput');
     const box = byId('inboxSlashSuggestions');
     if (!replyInput || !box) return;
-    const matches = getSlashMatches(replyInput.value);
+    const ctx = getSlashContext(replyInput);
+    const matches = ctx?.matches || [];
     if (matches.length === 0) {
       hideSlashSuggestions();
       return;
@@ -3529,11 +4055,21 @@ export function bindHistoryEvents() {
 
   function applySlashSelection(idx) {
     const replyInput = byId('inboxReplyInput');
+    const tplSelect = byId('inboxTemplateSelect');
     if (!replyInput) return false;
-    const matches = getSlashMatches(replyInput.value);
-    const chosen = matches[idx];
+    const ctx = getSlashContext(replyInput);
+    const chosen = ctx?.matches?.[idx];
     if (!chosen) return false;
-    replyInput.value = chosen.body || '';
+    const val = String(replyInput.value || '');
+    const insertBody = String(chosen.body || '');
+    replyInput.value = val.slice(0, ctx.slashStart) + insertBody + val.slice(ctx.caret);
+    const nextCaret = ctx.slashStart + insertBody.length;
+    replyInput.setSelectionRange(nextCaret, nextCaret);
+    if (tplSelect && chosen.id != null) {
+      tplSelect.value = String(chosen.id);
+    }
+    const conv = state.inboxActiveConv;
+    if (conv) saveInboxDraft(conv.session_id, conv.peer, replyInput.value);
     hideSlashSuggestions();
     replyInput.focus();
     return true;
@@ -3547,7 +4083,12 @@ export function bindHistoryEvents() {
   byId('inboxReplyInput')?.addEventListener('input', () => {
     renderSlashSuggestions();
     const conv = state.inboxActiveConv;
+    const replyInput = byId('inboxReplyInput');
+    if (replyInput && !replyInput.value.trim() && byId('inboxTemplateSelect')) {
+      byId('inboxTemplateSelect').value = '';
+    }
     if (!conv) return;
+    if (replyInput) saveInboxDraft(conv.session_id, conv.peer, replyInput.value);
     const now = Date.now();
     if (now - lastInboxTypingEmitAt > 1800) {
       lastInboxTypingEmitAt = now;
@@ -3559,6 +4100,37 @@ export function bindHistoryEvents() {
         emitInboxTyping(state.inboxActiveConv.session_id, state.inboxActiveConv.peer, false);
       }
     }, 2800);
+  });
+
+  byId('inboxReplyInput')?.addEventListener('paste', async (e) => {
+    const conv = state.inboxActiveConv;
+    if (!conv) return;
+    const files = Array.from(e.clipboardData?.files || []);
+    if (files.length === 0) return;
+    e.preventDefault();
+    await readFilesIntoMediaSlot(files, 'inbox', { maxMb: 10, maxItems: 10 });
+    renderInboxMediaAttachmentUi();
+    showToast(`${files.length} file ditempel dari clipboard`, 'success');
+  });
+
+  const inboxFormDropEl = byId('inboxReplyForm');
+  inboxFormDropEl?.addEventListener('dragover', (e) => {
+    if (!state.inboxActiveConv) return;
+    e.preventDefault();
+    inboxFormDropEl.classList.add('ring-2', 'ring-[var(--brand-primary)]', 'bg-[var(--brand-surface)]');
+  });
+  inboxFormDropEl?.addEventListener('dragleave', () => {
+    inboxFormDropEl.classList.remove('ring-2', 'ring-[var(--brand-primary)]', 'bg-[var(--brand-surface)]');
+  });
+  inboxFormDropEl?.addEventListener('drop', async (e) => {
+    inboxFormDropEl.classList.remove('ring-2', 'ring-[var(--brand-primary)]', 'bg-[var(--brand-surface)]');
+    if (!state.inboxActiveConv) return;
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length === 0) return;
+    e.preventDefault();
+    await readFilesIntoMediaSlot(files, 'inbox', { maxMb: 10, maxItems: 10 });
+    renderInboxMediaAttachmentUi();
+    showToast(`${files.length} lampiran ditambahkan`, 'success');
   });
 
   byId('inboxReplyInput')?.addEventListener('keydown', (e) => {
@@ -3796,6 +4368,7 @@ export function bindHistoryEvents() {
       });
       replyInput.value = '';
       tplSelect.value = '';
+      clearInboxDraft(conv.session_id, conv.peer);
       clearInboxQuoteTarget();
       clearInboxMediaAttachment();
       showToast('Balasan dimasukkan ke antrean', 'success');
@@ -3848,7 +4421,7 @@ export function bindHistoryEvents() {
       pollTab.classList.toggle('opacity-50', isCloud);
     }
     const sub = byId('inboxRichModalSubtitle');
-    if (sub) sub.textContent = `Tujuan: ${conv.contactName || conv.peer} (${conv.session_id})`;
+    if (sub) sub.textContent = `Tujuan: ${conv.name || conv.contactName || conv.peer} (${conv.session_id})`;
     switchInboxRichTab(isCloud && kind === 'poll' ? 'location' : kind);
     inboxLocCtrl.syncExternalLinks();
     openModal('inboxRichModal');

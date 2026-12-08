@@ -1104,6 +1104,8 @@ class WebhookService {
       configuredSecret ||
         process.env.ADMIN_ALERT_WEBHOOK_SECRET ||
         process.env.WEBHOOK_SECRET ||
+        process.env.MASTER_API_KEY ||
+        process.env.AUTH_TOKEN_SECRET ||
         ''
     ).trim();
     const signature = secret ? this.buildSignature(rawBody, secret) : '';

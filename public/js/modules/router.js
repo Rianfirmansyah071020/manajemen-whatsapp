@@ -228,6 +228,10 @@ export function getTotalInboxUnread() {
   return total;
 }
 
+export function getTotalSidebarMessages() {
+  return Math.max(0, Number(state.totalMessageCount || 0));
+}
+
 export function renderNavMenus() {
   const desktopNavList = byId('desktopNavList');
   const mobileNavList = byId('mobileNavList');
@@ -269,27 +273,28 @@ export function renderNavMenus() {
   }
 
   const admin = isAdminRole();
-  const totalUnread = getTotalInboxUnread();
+  const totalMessages = getTotalSidebarMessages();
   const nextSignature = `dash:${state.currentRoute}:${state.activeView}:${admin}`;
   if (
     lastNavSignature === nextSignature &&
     desktopNavList?.querySelector('[data-nav-view="riwayat"]')
   ) {
-    const unreadText = totalUnread > 99 ? '99+' : String(totalUnread);
+    const countText = String(totalMessages);
     for (const root of [desktopNavList, mobileNavList]) {
       if (!root) continue;
       const riwayatBtn = root.querySelector('[data-nav-view="riwayat"]');
       if (!riwayatBtn) continue;
       let pill = riwayatBtn.querySelector('[data-nav-unread-pill]');
-      if (totalUnread > 0) {
+      if (totalMessages > 0) {
         if (!pill) {
           pill = document.createElement('span');
           pill.setAttribute('data-nav-unread-pill', '1');
           pill.className =
-            'ml-auto px-1.5 py-0.5 rounded-full bg-[var(--danger-solid)] text-[var(--danger-solid-ink)] font-mono text-[11px] font-bold tabular-nums';
+            'ml-auto shrink-0 px-1.5 py-0.5 rounded-full bg-[var(--danger-solid)] text-[var(--danger-solid-ink)] font-mono text-[11px] font-bold tabular-nums';
           riwayatBtn.appendChild(pill);
         }
-        if (pill.textContent !== unreadText) pill.textContent = unreadText;
+        pill.title = `Total semua pesan: ${totalMessages}`;
+        if (pill.textContent !== countText) pill.textContent = countText;
       } else if (pill) {
         pill.remove();
       }
@@ -321,8 +326,8 @@ export function renderNavMenus() {
               .map((item) => {
                 const active = state.currentRoute === '/dashboard' && state.activeView === item.id;
                 const unreadPill =
-                  item.id === 'riwayat' && totalUnread > 0
-                    ? `<span data-nav-unread-pill="1" class="ml-auto px-1.5 py-0.5 rounded-full bg-[var(--danger-solid)] text-[var(--danger-solid-ink)] font-mono text-[11px] font-bold tabular-nums">${totalUnread > 99 ? '99+' : totalUnread}</span>`
+                  item.id === 'riwayat' && totalMessages > 0
+                    ? `<span data-nav-unread-pill="1" title="Total semua pesan: ${totalMessages}" class="ml-auto shrink-0 px-1.5 py-0.5 rounded-full bg-[var(--danger-solid)] text-[var(--danger-solid-ink)] font-mono text-[11px] font-bold tabular-nums">${totalMessages}</span>`
                     : '';
                 return `
                   <button
@@ -655,7 +660,7 @@ export function applyDashboardHashState() {
   if (hashState.sub) {
     if (hashState.view === 'riwayat' && ['main', 'inbox'].includes(hashState.sub)) {
       state.activeRiwayatSubtab = hashState.sub;
-    } else if (hashState.view === 'kontak' && ['contacts', 'groups'].includes(hashState.sub)) {
+    } else if (hashState.view === 'kontak' && ['contacts', 'groups', 'blocked'].includes(hashState.sub)) {
       state.activeKontakSubtab = hashState.sub;
     } else if (hashState.view === 'otomasi' && ['templates', 'autoreply', 'tokens', 'flows'].includes(hashState.sub)) {
       state.activeOtomasiSubtab = hashState.sub;

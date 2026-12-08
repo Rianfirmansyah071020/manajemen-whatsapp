@@ -13,6 +13,7 @@ import {
 import { apiFetch, downloadAuthorizedFile } from './api.js';
 import { loadSessions } from './sessions.js';
 import { renderRegistrationPolicyUi } from './home.js';
+import { loadInboxUnreadSummary } from './history.js';
 import { syncDashboardHash } from './router.js';
 
 const { debounce, escapeHtml, formatTime, formatUptime, parseIsoOrSqliteUtc } = window.GwUtils;
@@ -326,16 +327,22 @@ async function loadBackupHistory() {
             ? ''
             : '<span class="app-badge app-badge-danger text-[11px]">Gagal</span>';
         return `
-          <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
-            <div class="min-w-0">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+            <div class="min-w-0 flex-1">
               <p class="font-mono text-[11px] font-semibold app-text-primary truncate">${escapeHtml(b.filename)}</p>
               <p class="text-[11px] app-text-muted tabular-nums">${escapeHtml(formatTime(b.created_at))} | ${kb} KB | ${escapeHtml(b.trigger_type)} ${encBadge} ${statusBadge}</p>
             </div>
-            ${
-              b.status === 'completed'
-                ? `<button type="button" data-restore-backup-id="${b.id}" data-restore-backup-name="${escapeHtml(b.filename)}" class="app-btn app-btn-xs app-btn-amber shrink-0">Restore</button>`
-                : ''
-            }
+            <div class="flex items-center gap-1 shrink-0">
+              ${
+                b.status === 'completed'
+                  ? b.file_available === false
+                    ? '<span class="app-badge app-badge-amber text-[11px]">File hilang dari disk</span>'
+                    : `<button type="button" data-download-backup-id="${b.id}" data-backup-name="${escapeHtml(b.filename)}" class="app-btn app-btn-xs app-btn-secondary">Unduh</button>
+                       <button type="button" data-restore-backup-id="${b.id}" data-restore-backup-name="${escapeHtml(b.filename)}" class="app-btn app-btn-xs app-btn-amber">Restore</button>`
+                  : ''
+              }
+              <button type="button" data-delete-backup-id="${b.id}" data-backup-name="${escapeHtml(b.filename)}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>
+            </div>
           </div>`;
       })
       .join('');
@@ -344,12 +351,18 @@ async function loadBackupHistory() {
   }
 }
 
-export async function loadGlobalBlocklist() {
+export async function loadGlobalBlocklist(page = 1) {
   const container = byId('globalBlocklistList');
   if (!container) return;
+  const limit = Number(state.blocklistPagination.limit) || 25;
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const qVal = byId('globalBlocklistSearch')?.value.trim() || '';
+  if (qVal) params.set('q', qVal);
   try {
-    const res = await apiFetch('/api/system/blocklist?limit=50');
+    const res = await apiFetch(`/api/system/blocklist?${params.toString()}`);
     const rows = Array.isArray(res.data) ? res.data : [];
+    state.blocklistPagination = res.pagination || { page, limit, total: rows.length, totalPages: 1 };
+    syncPaginationBar(byId('globalBlocklistPaginationBar'), state.blocklistPagination, rows.length, 'nomor diblokir');
     if (rows.length === 0) {
       container.innerHTML = '<p class="text-[11px] app-text-muted">Belum ada nomor dalam Global Blocklist.</p>';
       return;
@@ -372,6 +385,34 @@ export async function loadGlobalBlocklist() {
   }
 }
 
+async function loadGatewayLogFiles() {
+  const box = byId('systemLogFilesContainer');
+  if (!box) return;
+  try {
+    const res = await apiFetch('/api/system/logs/files');
+    const files = res.data?.files || [];
+    if (files.length === 0) {
+      box.innerHTML = '<p class="text-[11px] app-text-muted">Belum ada berkas log teks tersimpan.</p>';
+      return;
+    }
+    box.innerHTML = files
+      .map((f) => {
+        const kb = Math.max(1, Math.round(Number(f.sizeBytes || 0) / 1024));
+        return `
+          <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+            <div class="min-w-0">
+              <p class="font-mono text-[11px] font-semibold app-text-primary truncate">${escapeHtml(f.filename)}</p>
+              <p class="text-[11px] app-text-muted tabular-nums">${kb} KB | ${escapeHtml(formatTime(f.modifiedAt))}</p>
+            </div>
+            <button type="button" data-download-sys-log="${escapeHtml(f.filename)}" class="app-btn app-btn-xs app-btn-secondary shrink-0">Unduh</button>
+          </div>`;
+      })
+      .join('');
+  } catch (err) {
+    box.innerHTML = `<p class="text-[11px] text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
+}
+
 export async function loadSystemAdminData() {
   try {
     const [settingsRes, metricsRes] = await Promise.all([
@@ -388,6 +429,8 @@ export async function loadSystemAdminData() {
     byId('setMaxMediaDiskMb').value = cfg.max_media_disk_mb ?? '0';
     byId('setAdminAlertDiskMb').value = cfg.admin_alert_disk_mb ?? '0';
     byId('setAdminAlertWebhookUrl').value = cfg.admin_alert_webhook_url ?? '';
+    if (byId('setAdminAlertWaNumber')) byId('setAdminAlertWaNumber').value = cfg.admin_alert_wa_number ?? '';
+    if (byId('setAdminAlertWaSessionId')) byId('setAdminAlertWaSessionId').value = cfg.admin_alert_wa_session_id ?? '';
     byId('setStrictMediaMagic').checked = cfg.strict_media_magic === 'true';
     byId('setBatchEvery').value = cfg.batch_cooldown_every ?? '0';
     byId('setBatchCooldownMs').value = cfg.batch_cooldown_ms ?? '30000';
@@ -410,8 +453,12 @@ export async function loadSystemAdminData() {
     if (byId('setAutoBackupEncrypt')) byId('setAutoBackupEncrypt').checked = cfg.auto_backup_encrypt === 'true';
     if (byId('setAutoBackupIntervalHours')) byId('setAutoBackupIntervalHours').value = cfg.auto_backup_interval_hours ?? '24';
     if (byId('setAutoBackupKeepCount')) byId('setAutoBackupKeepCount').value = cfg.auto_backup_keep_count ?? '14';
+    if (byId('setAutoBackupCron')) byId('setAutoBackupCron').value = cfg.auto_backup_cron ?? '';
+    if (byId('setMaxBrowserRssMb')) byId('setMaxBrowserRssMb').value = cfg.max_browser_rss_mb ?? '0';
+    if (byId('setChromiumCachePruneEnabled')) byId('setChromiumCachePruneEnabled').checked = cfg.chromium_cache_prune_enabled !== 'false';
     loadBackupHistory();
-    loadGlobalBlocklist();
+    loadGatewayLogFiles();
+    loadGlobalBlocklist(1);
     byId('setDefaultDailyLimit').value = cfg.default_daily_limit ?? '0';
     byId('setAllowRegistration').checked = cfg.allow_public_registration !== 'false';
     byId('setRegCanCreate').checked = cfg.registration_default_can_create !== 'false';
@@ -468,6 +515,10 @@ export async function loadSystemAdminData() {
           <dt class="app-text-muted">Mesin Antrean</dt>
           <dd class="font-mono font-semibold app-text-primary">${escapeHtml(m.queueMode || '-')} (${escapeHtml(m.redis?.reason || '-')})</dd>
         </div>
+        <div>
+          <dt class="app-text-muted">Webhook &amp; Circuit Breaker</dt>
+          <dd class="font-mono font-semibold app-text-primary">Sukses ${m.webhooks?.delivered ?? 0} | Gagal ${m.webhooks?.failed ?? 0} | Circuit Open ${m.webhooks?.openCircuits ?? 0}</dd>
+        </div>
       </dl>
       ${chartRows}
     `;
@@ -499,6 +550,26 @@ export function bindSystemEvents() {
       state.auditLogsPagination.limit = limit;
       loadAuditLogs(1);
     },
+  });
+
+  initPaginationBar(byId('globalBlocklistPaginationBar'), {
+    idPrefix: 'blocklist',
+    defaultLimit: state.blocklistPagination.limit,
+    ariaLabel: 'Navigasi halaman blocklist global',
+    onPageChange: (page) => loadGlobalBlocklist(page),
+    onLimitChange: (limit) => {
+      state.blocklistPagination.limit = limit;
+      loadGlobalBlocklist(1);
+    },
+  });
+
+  byId('globalBlocklistSearch')?.addEventListener('input', debounce(() => loadGlobalBlocklist(1), 300));
+  byId('btnRefreshGatewayLogs')?.addEventListener('click', loadGatewayLogFiles);
+  byId('systemLogFilesContainer')?.addEventListener('click', (e) => {
+    const dlBtn = e.target.closest('button[data-download-sys-log]');
+    if (!dlBtn) return;
+    const fname = dlBtn.dataset.downloadSysLog;
+    if (fname) downloadAuthorizedFile(`/api/system/logs/files/${encodeURIComponent(fname)}`, fname);
   });
 
   byId('tabSistemUsers')?.addEventListener('click', () => switchSistemSubtab('users'));
@@ -660,6 +731,8 @@ export function bindSystemEvents() {
           max_media_disk_mb: Math.max(0, Number(byId('setMaxMediaDiskMb').value || 0)),
           admin_alert_disk_mb: Math.max(0, Number(byId('setAdminAlertDiskMb').value || 0)),
           admin_alert_webhook_url: byId('setAdminAlertWebhookUrl').value.trim(),
+          admin_alert_wa_number: byId('setAdminAlertWaNumber')?.value.trim() || '',
+          admin_alert_wa_session_id: byId('setAdminAlertWaSessionId')?.value || '',
           strict_media_magic: byId('setStrictMediaMagic').checked,
           batch_cooldown_every: Number(byId('setBatchEvery').value || 0),
           batch_cooldown_ms: Number(byId('setBatchCooldownMs').value || 0),
@@ -680,6 +753,9 @@ export function bindSystemEvents() {
           auto_backup_encrypt: Boolean(byId('setAutoBackupEncrypt')?.checked),
           auto_backup_interval_hours: Math.max(1, Number(byId('setAutoBackupIntervalHours')?.value || 24)),
           auto_backup_keep_count: Math.max(1, Number(byId('setAutoBackupKeepCount')?.value || 14)),
+          auto_backup_cron: byId('setAutoBackupCron')?.value.trim() || '',
+          max_browser_rss_mb: Math.max(0, Number(byId('setMaxBrowserRssMb')?.value || 0)),
+          chromium_cache_prune_enabled: byId('setChromiumCachePruneEnabled') ? Boolean(byId('setChromiumCachePruneEnabled').checked) : true,
           default_daily_limit: Math.max(0, Number(byId('setDefaultDailyLimit').value || 0)),
           allow_public_registration: allowReg,
           registration_default_can_create: regCanCreate,
@@ -715,6 +791,28 @@ export function bindSystemEvents() {
   });
 
   byId('backupHistoryContainer')?.addEventListener('click', (e) => {
+    const dlBtn = e.target.closest('button[data-download-backup-id]');
+    if (dlBtn) {
+      const id = dlBtn.dataset.downloadBackupId;
+      const fname = dlBtn.dataset.backupName || `backup-${id}.gz`;
+      downloadAuthorizedFile(`/api/system/backups/${encodeURIComponent(id)}/download`, fname);
+      return;
+    }
+    const delBtn = e.target.closest('button[data-delete-backup-id]');
+    if (delBtn) {
+      const id = delBtn.dataset.deleteBackupId;
+      const fname = delBtn.dataset.backupName || `#${id}`;
+      openConfirmModal('Hapus Arsip Backup', `Hapus file & catatan backup "${fname}"?`, async () => {
+        try {
+          await apiFetch(`/api/system/backups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          showToast('Arsip backup dihapus', 'info');
+          await loadBackupHistory();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      return;
+    }
     const restoreBtn = e.target.closest('button[data-restore-backup-id]');
     if (!restoreBtn) return;
     const backupId = Number(restoreBtn.dataset.restoreBackupId);
@@ -737,6 +835,45 @@ export function bindSystemEvents() {
     );
   });
 
+  byId('btnVacuumDatabase')?.addEventListener('click', () => {
+    openConfirmModal('Vacuum Database SQLite', 'Rapikan halaman kosong SQLite & lakukan WAL checkpoint truncate?', async () => {
+      try {
+        const res = await apiFetch('/api/system/database/vacuum', { method: 'POST', body: JSON.stringify({}) });
+        const freedKb = Math.round(Number(res.data?.freedBytes || 0) / 1024);
+        showToast(`Vacuum selesai (${freedKb} KB dihemat)`, 'success');
+        await loadSystemAdminData();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+
+  byId('btnPruneSystemCaches')?.addEventListener('click', async () => {
+    const btn = byId('btnPruneSystemCaches');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch('/api/system/cache/prune', { method: 'POST', body: JSON.stringify({}) });
+      const d = res.data || {};
+      const mb = (Number(d.freedBytes || 0) / (1024 * 1024)).toFixed(2);
+      showToast(`Bersihkan ${d.removedFiles || 0} berkas cache (${mb} MB)`, 'success');
+      await loadSystemAdminData();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  byId('btnResetWebhookCircuits')?.addEventListener('click', async () => {
+    try {
+      const res = await apiFetch('/api/system/webhooks/reset-circuits', { method: 'POST', body: JSON.stringify({}) });
+      showToast(`Circuit breaker webhook di-reset (${res.data?.cleared || 0} entri)`, 'success');
+      await loadSystemAdminData();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
   byId('btnPruneLogsNow')?.addEventListener('click', () => {
     const days = Number(byId('setRetentionDays').value || 90);
     openConfirmModal(
@@ -753,6 +890,7 @@ export function bindSystemEvents() {
             'success'
           );
           await loadAuditLogs(1);
+          await loadInboxUnreadSummary({ force: true });
         } catch (err) {
           showToast(err.message, 'error');
         }

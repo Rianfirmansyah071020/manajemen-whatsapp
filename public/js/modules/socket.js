@@ -162,6 +162,7 @@ export function connectSocket() {
     handlers.renderSessions?.();
     handlers.renderSessionSelects?.();
     handlers.renderOverviewMetrics?.();
+    handlers.scheduleTotalMessageSync?.(200);
   });
 
   socket.on('session:revoked', (payload) => {
@@ -175,6 +176,7 @@ export function connectSocket() {
     handlers.renderSessionSelects?.();
     handlers.renderOverviewMetrics?.();
     if (state.activeView === 'integrasi') handlers.renderIntegrationPanel?.();
+    handlers.scheduleTotalMessageSync?.(200);
     showToast(`Akses sesi "${payload.session_id}" dicabut oleh administrator`, 'warn');
   });
 
@@ -206,6 +208,7 @@ export function connectSocket() {
     handlers.scheduleHistoryRefresh?.();
     handlers.handleLiveMessageForHistory?.(logRow, true);
     handlers.handleLiveMessageForInbox?.(logRow, true);
+    handlers.scheduleTotalMessageSync?.(350);
   });
 
   socket.on('message:status', (logRow) => {
@@ -222,6 +225,7 @@ export function connectSocket() {
       }
     } else {
       handlers.scheduleHistoryRefresh?.();
+      handlers.scheduleTotalMessageSync?.(500);
     }
     if (state.historyViewMode !== 'flat') {
       handlers.scheduleHistoryRefresh?.();

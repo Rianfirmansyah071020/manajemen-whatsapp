@@ -243,6 +243,20 @@ class BackupService {
     return { row, filePath: safePath };
   }
 
+  /**
+   * Synchronously checks whether a recorded backup archive still exists on disk.
+   */
+  isBackupFileAvailable(row) {
+    if (!row || row.status !== 'completed' || !row.file_path) return false;
+    try {
+      const backupDir = this.resolveBackupDir();
+      const safePath = this._ensureSafeChildPath(backupDir, row.file_path);
+      return fs.existsSync(safePath);
+    } catch {
+      return false;
+    }
+  }
+
   async deleteBackupRecordAndFile(backupId) {
     const row = db.getBackupHistoryById(backupId);
     if (!row) return false;

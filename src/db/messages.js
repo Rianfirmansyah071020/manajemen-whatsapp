@@ -1314,6 +1314,25 @@ function getUnreadSummaryBySession(actorKey, sessionIds = null) {
 }
 
 
+/**
+ * Counts all message_logs rows accessible under the given session scope.
+ */
+function getTotalMessageCount(sessionIds = null) {
+  if (!isDbOpen()) return 0;
+  const db = getDb();
+  if (Array.isArray(sessionIds)) {
+    if (sessionIds.length === 0) return 0;
+    const ph = sessionIds.map(() => '?').join(', ');
+    const row = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM message_logs WHERE session_id IN (${ph})`)
+      .get(...sessionIds);
+    return Number(row?.cnt || 0);
+  }
+  const row = db.prepare('SELECT COUNT(*) AS cnt FROM message_logs').get();
+  return Number(row?.cnt || 0);
+}
+
+
 function listSessionConversations(sessionId, { q = '', limit = 50 } = {}) {
   return querySessionConversations(sessionId, { q, page: 1, limit }).rows;
 }
@@ -2604,6 +2623,7 @@ module.exports = {
   markAllInboxPeersRead,
   markInboxPeerRead,
   getUnreadSummaryBySession,
+  getTotalMessageCount,
   listSessionConversations,
   queryConversationMessages,
   getConversationMessages,

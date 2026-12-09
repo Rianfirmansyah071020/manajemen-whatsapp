@@ -528,7 +528,7 @@ export function updateAuthChrome() {
   const onDashboard = !onHomePage;
   if (onDashboard) {
     if (mainHeader) {
-      mainHeader.className = 'sticky top-0 z-20 lg:pl-[276px] bg-[var(--header-glass)] backdrop-blur-xl';
+      mainHeader.className = 'sticky top-0 z-30 lg:pl-[276px] bg-[var(--header-glass)] backdrop-blur-xl';
     }
     if (headerInner) {
       headerInner.className =
@@ -680,7 +680,9 @@ export function getDashboardHashState() {
 export function applyDashboardHashState() {
   const hashState = state.currentRoute === '/dashboard' ? getDashboardHashState() : { view: '', sub: '' };
   if (hashState.sub) {
-    if (hashState.view === 'riwayat' && ['main', 'inbox'].includes(hashState.sub)) {
+    if (hashState.view === 'kirim' && ['single', 'bulk', 'schedule'].includes(hashState.sub)) {
+      state.activeSendTab = hashState.sub;
+    } else if (hashState.view === 'riwayat' && ['main', 'inbox'].includes(hashState.sub)) {
       state.activeRiwayatSubtab = hashState.sub;
     } else if (hashState.view === 'kontak' && ['contacts', 'groups', 'blocked'].includes(hashState.sub)) {
       state.activeKontakSubtab = hashState.sub;
@@ -742,6 +744,9 @@ export function switchView(viewId, subtab = '') {
       } catch {}
     }
     viewAbortController = new AbortController();
+  }
+  if (resolved.id === 'kirim' && ['single', 'bulk', 'schedule'].includes(subtab)) {
+    state.activeSendTab = subtab;
   }
   state.activeView = resolved.id;
   syncDashboardHash(resolved.id, subtab);

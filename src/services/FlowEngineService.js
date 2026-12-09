@@ -312,9 +312,13 @@ class FlowEngineService {
       if (type === 'handoff') {
         const defaultMins = Number(db.getGatewaySetting('human_handoff_minutes', '60')) || 60;
         const mins = Math.max(1, Number(step.handoffMinutes || defaultMins));
-        const until = dryRun
-          ? new Date(Date.now() + mins * 60_000).toISOString().slice(0, 19).replace('T', ' ')
-          : db.setConversationHumanHandoff(sessionId, peerKey, { minutes: mins });
+        let until = null;
+        if (dryRun) {
+          until = new Date(Date.now() + mins * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+        } else {
+          const handoffMeta = db.setConversationHumanHandoff(sessionId, peerKey, { active: true, minutes: mins });
+          until = handoffMeta?.human_handled_until || null;
+        }
         if (step.prompt) {
           outgoingMessages.push(
             MessageComposer.composeMessage({

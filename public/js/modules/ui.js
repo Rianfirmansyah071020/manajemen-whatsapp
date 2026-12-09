@@ -444,14 +444,28 @@ export async function openConfirmModal(title, message, onConfirm, options = {}) 
         closeButton: 'app-swal-close',
       },
     });
+    const replayQueuedToasts = () => {
+      if (queuedToastsDuringModal.length === 0) return;
+      const pending = queuedToastsDuringModal.splice(0);
+      const unique = [];
+      const seen = new Set();
+      for (const item of pending) {
+        const key = `${item.variant}:${item.message}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          unique.push(item);
+        }
+      }
+      unique.slice(-3).forEach((item, idx) => {
+        setTimeout(() => showToast(item.message, item.variant), idx * 350);
+      });
+    };
     if (result.isConfirmed) {
-      queuedToastsDuringModal.length = 0;
       if (typeof onConfirm === 'function') await onConfirm();
+      replayQueuedToasts();
       return true;
     }
-    const lastQueued = queuedToastsDuringModal.pop();
-    queuedToastsDuringModal.length = 0;
-    if (lastQueued) showToast(lastQueued.message, lastQueued.variant);
+    replayQueuedToasts();
     return false;
   }
 

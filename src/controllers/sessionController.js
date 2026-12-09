@@ -669,6 +669,28 @@ async function startSession(req, res) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
 
+    const isApiOnlyRole = String(process.env.GATEWAY_ROLE || 'all').trim().toLowerCase() === 'api';
+    if (isApiOnlyRole) {
+      const pubCmd = req.app?.get?.('publishWorkerCommand');
+      if (typeof pubCmd === 'function') {
+        pubCmd('session:start_request', { sessionId });
+      }
+      db.createAuditLog({
+        actor: req.auth.actor || 'system',
+        action: 'session.start_requested',
+        target: sessionId,
+        detail: 'Diteruskan dari node API ke proses worker',
+        ip_address: req.ip || null,
+      });
+      const queueStats = await QueueService.getStats(sessionId);
+      const view = SessionManager.getSessionView(db.getSessionById(sessionId), queueStats.queues);
+      if (req.sessionPermission) view.my_permission = req.sessionPermission;
+      return res.json({
+        success: true,
+        data: redactSessionForAuth(view, req.auth),
+      });
+    }
+
     await SessionManager.startSession(sessionId);
     db.createAuditLog({
       actor: req.auth.actor || 'system',
@@ -678,6 +700,7 @@ async function startSession(req, res) {
     });
     const queueStats = await QueueService.getStats(sessionId);
     const view = SessionManager.getSessionView(db.getSessionById(sessionId), queueStats.queues);
+    if (req.sessionPermission) view.my_permission = req.sessionPermission;
     return res.json({
       success: true,
       data: redactSessionForAuth(view, req.auth),
@@ -696,6 +719,29 @@ async function stopSession(req, res) {
     const existing = db.getSessionById(sessionId);
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
+    }
+
+    const isApiOnlyRole = String(process.env.GATEWAY_ROLE || 'all').trim().toLowerCase() === 'api';
+    if (isApiOnlyRole) {
+      const pubCmd = req.app?.get?.('publishWorkerCommand');
+      if (typeof pubCmd === 'function') {
+        pubCmd('session:stop_request', { sessionId });
+      }
+      const updated = db.updateSessionStatus(sessionId, 'stopped');
+      const queueStats = await QueueService.getStats(sessionId);
+      db.createAuditLog({
+        actor: req.auth.actor || 'system',
+        action: 'session.stop_requested',
+        target: sessionId,
+        detail: 'Diteruskan dari node API ke proses worker',
+        ip_address: req.ip || null,
+      });
+      const view = SessionManager.getSessionView(updated || existing, queueStats.queues);
+      if (req.sessionPermission) view.my_permission = req.sessionPermission;
+      return res.json({
+        success: true,
+        data: redactSessionForAuth(view, req.auth),
+      });
     }
 
     const updated = await SessionManager.stopSession(sessionId);
@@ -805,7 +851,14 @@ async function getSessionQr(req, res) {
         inactiveStatuses.includes(effectiveBefore) ||
         isStaleTransitional)
     ) {
-      await SessionManager.startSession(sessionId);
+      if (isApiOnlyRole) {
+        const pubCmd = req.app?.get?.('publishWorkerCommand');
+        if (typeof pubCmd === 'function') {
+          pubCmd('session:start_request', { sessionId });
+        }
+      } else {
+        await SessionManager.startSession(sessionId);
+      }
     }
 
     const state = SessionManager.getState(sessionId);

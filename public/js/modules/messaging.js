@@ -22,7 +22,7 @@ import {
   toDatetimeLocalValue,
 } from './ui.js';
 import { apiFetch, downloadAuthorizedFile } from './api.js';
-import { switchView } from './router.js';
+import { switchView, syncDashboardHash } from './router.js';
 import { whatsappToPreviewHtml } from './whatsappFormat.js';
 import { getTokenDefaultVarsMap, renderTokenChipBars, requestBackendVariations } from './automation.js';
 import { openInteractiveMapPicker } from './map-picker.js';
@@ -2050,6 +2050,23 @@ async function openCampaignRunsModal(campaignId) {
   await fetchCampaignRunsPage(1);
 }
 
+export function switchSendSubtab(sub = 'single') {
+  const nextSub = ['single', 'bulk', 'schedule'].includes(sub) ? sub : 'single';
+  state.activeSendTab = nextSub;
+  const sendTabs = document.querySelectorAll('[data-send-tab]');
+  setTabActive(sendTabs, (b) => b.dataset.sendTab === nextSub);
+  document.querySelectorAll('[data-send-panel]').forEach((p) => {
+    const show = p.dataset.sendPanel === nextSub;
+    const wasHidden = p.classList.contains('hidden');
+    p.classList.toggle('hidden', !show);
+    if (show && wasHidden) animatePanelEntrance(p);
+  });
+  if (state.activeView === 'kirim') {
+    syncDashboardHash('kirim', nextSub);
+  }
+  window.dispatchEvent(new CustomEvent('gw:subtab-changed'));
+}
+
 export function bindMessagingEvents() {
   initPaginationBar(byId('campaignsPaginationBar'), {
     idPrefix: 'camp',
@@ -2238,15 +2255,7 @@ export function bindMessagingEvents() {
   const sendTabs = document.querySelectorAll('[data-send-tab]');
   sendTabs.forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.activeSendTab = btn.dataset.sendTab;
-      setTabActive(sendTabs, (b) => b.dataset.sendTab === state.activeSendTab);
-      document.querySelectorAll('[data-send-panel]').forEach((p) => {
-        const show = p.dataset.sendPanel === state.activeSendTab;
-        const wasHidden = p.classList.contains('hidden');
-        p.classList.toggle('hidden', !show);
-        if (show && wasHidden) animatePanelEntrance(p);
-      });
-      window.dispatchEvent(new CustomEvent('gw:subtab-changed'));
+      switchSendSubtab(btn.dataset.sendTab);
     });
   });
 
@@ -2884,6 +2893,11 @@ export function bindMessagingEvents() {
       feedback.textContent = `Masuk antrean (${res.data.queueMode}) ID ${res.data.jobId}.`;
       showToast('Pesan dimasukkan ke antrean', 'success');
       byId('singleMessageBody').value = '';
+      const singleTplSel = byId('singleTemplateSelect');
+      if (singleTplSel) {
+        singleTplSel.value = '';
+        window.LiveSelect?.syncSelect(singleTplSel);
+      }
       if (byId('singleCharCountLabel')) byId('singleCharCountLabel').textContent = '0 karakter';
       if (byId('singleDelayMsInput')) byId('singleDelayMsInput').value = '';
       if (byId('singleQuotedIdInput')) byId('singleQuotedIdInput').value = '';
@@ -3384,6 +3398,20 @@ export function bindMessagingEvents() {
     e.preventDefault();
     const editId = byId('campFormId').value.trim();
     const session_id = byId('campSessionSelect').value;
+    const campTitle = byId('campTitleInput').value.trim();
+    const campScheduledAt = byId('campDateInput').value;
+    if (!session_id) {
+      byId('campSessionSelect')?.focus();
+      return showToast('Pilih akun pengirim campaign terlebih dahulu.', 'warn');
+    }
+    if (!campTitle) {
+      byId('campTitleInput')?.focus();
+      return showToast('Judul campaign wajib diisi.', 'warn');
+    }
+    if (!campScheduledAt) {
+      byId('campDateInput')?.focus();
+      return showToast('Waktu eksekusi campaign wajib diisi.', 'warn');
+    }
     const target_mode = byId('campTargetModeSelect').value;
     const tpl = getTemplateByIdAny(byId('campTemplateSelect').value);
     const existingCamp = editId ? state.campaigns.find((x) => String(x.id) === String(editId)) : null;

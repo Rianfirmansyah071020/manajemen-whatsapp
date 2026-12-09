@@ -28,7 +28,7 @@ services:
       GATEWAY_ROLE: "all"
       SQLITE_DB_PATH: "/app/data/gateway.db"
       MEDIA_STORAGE_PATH: "/app/data/media"
-      WA_AUTH_PATH: "/app/data/wwebjs_auth"
+      WA_AUTH_PATH: "/app/.wwebjs_auth"
       WWEBJS_CACHE_PATH: "/app/data/wwebjs_cache"
       GEO_CACHE_DIR: "/app/data/geo_cache"
       AUTO_BACKUP_DIR: "/app/data/backups"

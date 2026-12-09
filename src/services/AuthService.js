@@ -660,17 +660,20 @@ function warnMissingAuthSecrets() {
   const jwtVal = String(process.env.AUTH_TOKEN_SECRET || '').trim();
   const dataEncVal = String(process.env.DATA_ENCRYPTION_KEY || '').trim();
   const isProd = process.env.NODE_ENV === 'production';
-  const usesPlaceholder = masterVal.startsWith('change-this') || jwtVal.startsWith('change-this');
+  const usesPlaceholder =
+    masterVal.startsWith('change-this') ||
+    jwtVal.startsWith('change-this') ||
+    dataEncVal.startsWith('change-this');
 
   if (isProd) {
     if (!masterVal || !jwtVal || usesPlaceholder) {
       const err = new Error(
-        '[Auth] MASTER_API_KEY dan AUTH_TOKEN_SECRET wajib diisi dengan secret kuat (bukan placeholder change-this) saat NODE_ENV=production.'
+        '[Auth] MASTER_API_KEY, AUTH_TOKEN_SECRET, dan DATA_ENCRYPTION_KEY tidak boleh memakai placeholder change-this atau kosong saat NODE_ENV=production.'
       );
       err.code = 'ERR_INSECURE_PRODUCTION_SECRET';
       throw err;
     }
-    if (!dataEncVal || dataEncVal.startsWith('change-this')) {
+    if (!dataEncVal) {
       console.warn(
         '[Crypto] PERINGATAN PRODUKSI: DATA_ENCRYPTION_KEY belum diatur terpisah; sangat disarankan mengisi DATA_ENCRYPTION_KEY agar enkripsi database tidak bergantung pada AUTH_TOKEN_SECRET.'
       );

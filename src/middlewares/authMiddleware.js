@@ -500,12 +500,14 @@ function redactSessionForAuth(sessionView, auth) {
   if (isUserScopedActor && perm !== 'owner' && perm !== 'admin') {
     const rawKey = String(sessionView.api_key || '');
     const masked = rawKey.length >= 4 ? `wa_sk_••••${rawKey.slice(-4)}` : '••••';
+    const isReadOnlyOrAgent = perm === 'viewer' || perm === 'agent';
     return {
       ...baseEnriched,
       api_key: null,
       api_key_masked: masked,
       api_key_redacted: true,
       webhook_secret: null,
+      ...(isReadOnlyOrAgent ? { qrDataUrl: null, hasQr: false } : {}),
     };
   }
   return baseEnriched;
@@ -764,8 +766,7 @@ function enforceSameOriginOnCookieAuth(req, res, next) {
 
   const expectedOrigin = `${String(req.protocol || 'http').toLowerCase()}://${requestHost}`;
   const strictSchemeMatch = parsedOrigin.origin === expectedOrigin;
-  const hostMatch = parsedOrigin.host === requestHost && process.env.COOKIE_SECURE !== 'true';
-  if (strictSchemeMatch || hostMatch || allowedCors.has(parsedOrigin.origin)) {
+  if (strictSchemeMatch || allowedCors.has(parsedOrigin.origin)) {
     return next();
   }
 

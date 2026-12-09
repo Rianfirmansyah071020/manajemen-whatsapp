@@ -218,6 +218,10 @@ class BackupService {
     }
 
     const candidateTmp = path.join(backupDir, `.restore-candidate-${Date.now()}-${process.pid}.db`);
+    const SchedulerService = require('./SchedulerService');
+    const QueueService = require('./QueueService');
+    const wasSchedulerRunning = Boolean(SchedulerService?.timer);
+    const pausedMemorySessions = [];
     try {
       await this._materializePlainSqlite(safeTargetPath, candidateTmp);
       this._verifySqliteIntegrity(candidateTmp);
@@ -227,6 +231,18 @@ class BackupService {
         createdBy: actor || 'system',
         encrypt: false,
       });
+
+      if (typeof SchedulerService?.stopAndDrain === 'function') {
+        await SchedulerService.stopAndDrain(4000).catch(() => {});
+      }
+      if (QueueService?.memoryQueues instanceof Map) {
+        for (const [sid, mq] of QueueService.memoryQueues.entries()) {
+          if (mq && !mq.paused) {
+            mq.paused = true;
+            pausedMemorySessions.push(sid);
+          }
+        }
+      }
 
       db.closeDb();
       for (const suffix of ['', '-wal', '-shm']) {
@@ -243,6 +259,15 @@ class BackupService {
         preRestoreFilename: preRestore?.filename || null,
       };
     } finally {
+      if (QueueService?.memoryQueues instanceof Map) {
+        for (const sid of pausedMemorySessions) {
+          const mq = QueueService.memoryQueues.get(sid);
+          if (mq) mq.paused = false;
+        }
+      }
+      if (wasSchedulerRunning && typeof SchedulerService?.start === 'function' && (typeof db.isDbOpen !== 'function' || db.isDbOpen())) {
+        SchedulerService.start(15000);
+      }
       await fs.promises.rm(candidateTmp, { force: true }).catch(() => {});
     }
   }

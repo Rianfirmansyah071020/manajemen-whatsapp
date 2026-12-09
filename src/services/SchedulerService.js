@@ -333,6 +333,7 @@ class SchedulerService {
         }
       }
 
+      const isContinuingBatch = Boolean(campaign.active_batch_id);
       const batchId = campaign.active_batch_id || crypto.randomUUID();
       const anchorAt = campaign.recurrence_anchor_at || campaign.next_run_at || campaign.scheduled_at;
 
@@ -385,6 +386,7 @@ class SchedulerService {
         active_batch_id: batchId,
         recurrence_anchor_at: anchorAt,
         error_message: null,
+        ...(isContinuingBatch ? {} : { dispatched_count: 0, delivered_count: 0, read_count: 0, failed_count: 0 }),
       });
 
       let campaignMediaItems =
@@ -446,8 +448,8 @@ class SchedulerService {
         interactive: campaignSendOpts.interactive,
       });
 
-      const priorDispatched = campaign.dispatched_count || 0;
-      const priorFailed = campaign.failed_count || 0;
+      const priorDispatched = isContinuingBatch ? campaign.dispatched_count || 0 : 0;
+      const priorFailed = isContinuingBatch ? campaign.failed_count || 0 : 0;
       let dispatchedThisRun = 0;
       let failedThisRun = 0;
       let haltedByOperator = false;

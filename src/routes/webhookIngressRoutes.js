@@ -4,11 +4,18 @@ const express = require('express');
 const db = require('../config/db');
 const SessionManager = require('../services/SessionManager');
 const { CloudApiDriver } = require('../services/drivers/CloudApiDriver');
-const { timingSafeEqualStr } = require('../middlewares/authMiddleware');
+const { timingSafeEqualStr, createApiRateLimiter } = require('../middlewares/authMiddleware');
 const { sendServerError } = require('../utils/errorSanitizer');
 
 const router = express.Router();
 const cloudDriver = new CloudApiDriver();
+const webhookIngressLimiter = createApiRateLimiter({
+  scope: 'webhook-ingress',
+  maxRequests: Number(process.env.WEBHOOK_INGRESS_RATE_LIMIT_MAX || 300),
+  useIpOnly: true,
+});
+
+router.use(webhookIngressLimiter);
 
 router.get('/meta-cloud/:sessionId', (req, res) => {
   try {

@@ -237,6 +237,8 @@ class QueueService {
       const sRow = db.getSessionById(sessionId);
       if (sRow?.queue_manual_paused) {
         this.manualPaused.add(sessionId);
+        this.bullPaused.add(sessionId);
+        queue.pause().catch(() => {});
       } else if (sRow?.status && INACTIVE_SESSION_STATUSES.has(sRow.status)) {
         this.autoPauseReasons.set(sessionId, 'session_inactive');
         this.bullPaused.add(sessionId);
@@ -318,7 +320,10 @@ class QueueService {
       {
         connection: workerConnection,
         concurrency: 1,
-        lockDuration: Number(process.env.BULLMQ_LOCK_DURATION_MS || 90000),
+        lockDuration: Math.max(
+          Number(process.env.BULLMQ_LOCK_DURATION_MS || 120000),
+          (Number(process.env.SESSION_OUTBOUND_SEND_TIMEOUT_MS ?? 90000) || 90000) + 30000
+        ),
       }
     );
 
@@ -799,6 +804,13 @@ class QueueService {
       }
     }
 
+    if (sessionRow?.queue_manual_paused || execOptions.isPaused?.()) {
+      if (sessionRow?.queue_manual_paused) {
+        this.manualPaused.add(sessionId);
+      }
+      return { paused: true };
+    }
+
     const spacingCompleted = await this._applyAntiBanSpacing(
       sessionId,
       payload,
@@ -852,22 +864,28 @@ class QueueService {
     }
 
     const sendTimeoutMs = Number(process.env.SESSION_OUTBOUND_SEND_TIMEOUT_MS ?? 90000);
+    const sendAbort = typeof AbortController === 'function' ? new AbortController() : null;
     const senderPromise = this.sender(sessionId, {
       ...payload,
       _sessionRecord: sessionRow || undefined,
       _skipSessionTouch: true,
+      ...(sendAbort ? { _abortSignal: sendAbort.signal } : {}),
     });
+    let sendTimeoutTimer = null;
     const result =
       Number.isFinite(sendTimeoutMs) && sendTimeoutMs > 0
         ? await Promise.race([
             senderPromise,
             new Promise((_, reject) => {
-              const t = setTimeout(() => {
+              sendTimeoutTimer = setTimeout(() => {
+                if (sendAbort) sendAbort.abort();
                 reject(new Error(`Batas waktu pengiriman pesan melebihi ${Math.round(sendTimeoutMs / 1000)} detik`));
               }, sendTimeoutMs);
-              if (typeof t.unref === 'function') t.unref();
+              if (typeof sendTimeoutTimer.unref === 'function') sendTimeoutTimer.unref();
             }),
-          ])
+          ]).finally(() => {
+            if (sendTimeoutTimer) clearTimeout(sendTimeoutTimer);
+          })
         : await senderPromise;
     this.lastSentAt.set(sessionId, Date.now());
     this.sessionSentBatchCount.set(sessionId, (this.sessionSentBatchCount.get(sessionId) || 0) + 1);
@@ -1344,10 +1362,16 @@ class QueueService {
     }
     for (const [sid, workerBundle] of Array.from(this.bullWorkers.entries())) {
       try {
-        await workerBundle.worker.close();
+        await Promise.race([
+          workerBundle.worker.close(),
+          new Promise((resolve) => setTimeout(resolve, 8000)),
+        ]);
       } catch {}
       try {
-        await workerBundle.connection.quit();
+        await Promise.race([
+          workerBundle.connection.quit(),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
       } catch {
         workerBundle.connection.disconnect();
       }

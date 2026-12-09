@@ -19,32 +19,28 @@ const MIGRATIONS = [
   {
     version: '001',
     name: 'expand_rbac_and_session_drivers',
+    disableForeignKeys: true,
     up(db) {
       const usRow = db
         .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_sessions'")
         .get();
       if (usRow?.sql && (!usRow.sql.includes("'agent'") || !usRow.sql.includes("'viewer'"))) {
-        db.pragma('foreign_keys = OFF');
-        try {
-          db.exec(`
-            CREATE TABLE user_sessions_v2 (
-              user_id INTEGER NOT NULL,
-              session_id TEXT NOT NULL,
-              permission TEXT NOT NULL DEFAULT 'operator' CHECK (permission IN ('owner', 'operator', 'agent', 'viewer')),
-              created_at TEXT NOT NULL DEFAULT (datetime('now')),
-              PRIMARY KEY (user_id, session_id),
-              FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-              FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
-            );
-            INSERT INTO user_sessions_v2 (user_id, session_id, permission, created_at)
-            SELECT user_id, session_id, permission, created_at FROM user_sessions;
-            DROP TABLE user_sessions;
-            ALTER TABLE user_sessions_v2 RENAME TO user_sessions;
-            CREATE INDEX IF NOT EXISTS idx_user_sessions_session ON user_sessions(session_id);
-          `);
-        } finally {
-          db.pragma('foreign_keys = ON');
-        }
+        db.exec(`
+          CREATE TABLE user_sessions_v2 (
+            user_id INTEGER NOT NULL,
+            session_id TEXT NOT NULL,
+            permission TEXT NOT NULL DEFAULT 'operator' CHECK (permission IN ('owner', 'operator', 'agent', 'viewer')),
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (user_id, session_id),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+          );
+          INSERT INTO user_sessions_v2 (user_id, session_id, permission, created_at)
+          SELECT user_id, session_id, permission, created_at FROM user_sessions;
+          DROP TABLE user_sessions;
+          ALTER TABLE user_sessions_v2 RENAME TO user_sessions;
+          CREATE INDEX IF NOT EXISTS idx_user_sessions_session ON user_sessions(session_id);
+        `);
       }
 
       addColumnIfMissing(db, 'sessions', 'driver_type', "TEXT NOT NULL DEFAULT 'wwebjs'");
@@ -169,6 +165,7 @@ const MIGRATIONS = [
   {
     version: '004',
     name: 'chatbot_flows_synonyms_and_campaigns',
+    disableForeignKeys: true,
     up(db) {
       db.exec(`
         CREATE TABLE IF NOT EXISTS chatbot_flows (
@@ -226,72 +223,67 @@ const MIGRATIONS = [
         .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_campaigns'")
         .get();
       if (campRow?.sql && !campRow.sql.includes("'cron'")) {
-        db.pragma('foreign_keys = OFF');
-        try {
-          db.exec(`
-            CREATE TABLE scheduled_campaigns_v2 (
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              session_id TEXT NOT NULL,
-              title TEXT NOT NULL,
-              template_id INTEGER,
-              message_body TEXT NOT NULL,
-              variants_json TEXT NOT NULL DEFAULT '[]',
-              media_url TEXT,
-              media_base64 TEXT,
-              mimetype TEXT,
-              filename TEXT,
-              media_items_json TEXT DEFAULT '[]',
-              send_options_json TEXT DEFAULT '{}',
-              target_mode TEXT NOT NULL DEFAULT 'csv' CHECK (target_mode IN ('tag', 'contacts', 'csv')),
-              tag_id INTEGER,
-              static_targets_json TEXT NOT NULL DEFAULT '[]',
-              recurrence TEXT NOT NULL DEFAULT 'once' CHECK (recurrence IN ('once', 'daily', 'weekly', 'monthly', 'cron')),
-              cron_expression TEXT,
-              scheduled_at TEXT NOT NULL,
-              next_run_at TEXT,
-              recurrence_anchor_at TEXT,
-              active_batch_id TEXT,
-              last_run_at TEXT,
-              first_due_at TEXT,
-              quiet_hours_respect INTEGER NOT NULL DEFAULT 1,
-              status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'paused', 'cancelled', 'failed')),
-              delivery_state TEXT NOT NULL DEFAULT 'pending',
-              total_targets INTEGER NOT NULL DEFAULT 0,
-              dispatched_count INTEGER NOT NULL DEFAULT 0,
-              delivered_count INTEGER NOT NULL DEFAULT 0,
-              read_count INTEGER NOT NULL DEFAULT 0,
-              failed_count INTEGER NOT NULL DEFAULT 0,
-              error_message TEXT,
-              created_by TEXT,
-              created_at TEXT NOT NULL DEFAULT (datetime('now')),
-              updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-              FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE,
-              FOREIGN KEY (template_id) REFERENCES message_templates(id) ON DELETE SET NULL,
-              FOREIGN KEY (tag_id) REFERENCES session_contact_tags(id) ON DELETE SET NULL
-            );
-            INSERT INTO scheduled_campaigns_v2 (
-              id, session_id, title, template_id, message_body, variants_json,
-              media_url, media_base64, mimetype, filename, media_items_json, send_options_json,
-              target_mode, tag_id, static_targets_json, recurrence, cron_expression,
-              scheduled_at, next_run_at, recurrence_anchor_at, active_batch_id, last_run_at, first_due_at,
-              quiet_hours_respect, status, delivery_state, total_targets, dispatched_count, delivered_count, read_count, failed_count,
-              error_message, created_by, created_at, updated_at
-            )
-            SELECT
-              id, session_id, title, template_id, message_body, variants_json,
-              media_url, media_base64, mimetype, filename, COALESCE(media_items_json, '[]'), COALESCE(send_options_json, '{}'),
-              target_mode, tag_id, static_targets_json, recurrence, cron_expression,
-              scheduled_at, next_run_at, recurrence_anchor_at, active_batch_id, last_run_at, first_due_at,
-              quiet_hours_respect, status, COALESCE(delivery_state, 'pending'), total_targets, dispatched_count, COALESCE(delivered_count, 0), COALESCE(read_count, 0), failed_count,
-              error_message, created_by, created_at, updated_at
-            FROM scheduled_campaigns;
-            DROP TABLE scheduled_campaigns;
-            ALTER TABLE scheduled_campaigns_v2 RENAME TO scheduled_campaigns;
-            CREATE INDEX IF NOT EXISTS idx_campaigns_due ON scheduled_campaigns(status, next_run_at);
-          `);
-        } finally {
-          db.pragma('foreign_keys = ON');
-        }
+        db.exec(`
+          CREATE TABLE scheduled_campaigns_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            template_id INTEGER,
+            message_body TEXT NOT NULL,
+            variants_json TEXT NOT NULL DEFAULT '[]',
+            media_url TEXT,
+            media_base64 TEXT,
+            mimetype TEXT,
+            filename TEXT,
+            media_items_json TEXT DEFAULT '[]',
+            send_options_json TEXT DEFAULT '{}',
+            target_mode TEXT NOT NULL DEFAULT 'csv' CHECK (target_mode IN ('tag', 'contacts', 'csv')),
+            tag_id INTEGER,
+            static_targets_json TEXT NOT NULL DEFAULT '[]',
+            recurrence TEXT NOT NULL DEFAULT 'once' CHECK (recurrence IN ('once', 'daily', 'weekly', 'monthly', 'cron')),
+            cron_expression TEXT,
+            scheduled_at TEXT NOT NULL,
+            next_run_at TEXT,
+            recurrence_anchor_at TEXT,
+            active_batch_id TEXT,
+            last_run_at TEXT,
+            first_due_at TEXT,
+            quiet_hours_respect INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'paused', 'cancelled', 'failed')),
+            delivery_state TEXT NOT NULL DEFAULT 'pending',
+            total_targets INTEGER NOT NULL DEFAULT 0,
+            dispatched_count INTEGER NOT NULL DEFAULT 0,
+            delivered_count INTEGER NOT NULL DEFAULT 0,
+            read_count INTEGER NOT NULL DEFAULT 0,
+            failed_count INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT,
+            created_by TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE,
+            FOREIGN KEY (template_id) REFERENCES message_templates(id) ON DELETE SET NULL,
+            FOREIGN KEY (tag_id) REFERENCES session_contact_tags(id) ON DELETE SET NULL
+          );
+          INSERT INTO scheduled_campaigns_v2 (
+            id, session_id, title, template_id, message_body, variants_json,
+            media_url, media_base64, mimetype, filename, media_items_json, send_options_json,
+            target_mode, tag_id, static_targets_json, recurrence, cron_expression,
+            scheduled_at, next_run_at, recurrence_anchor_at, active_batch_id, last_run_at, first_due_at,
+            quiet_hours_respect, status, delivery_state, total_targets, dispatched_count, delivered_count, read_count, failed_count,
+            error_message, created_by, created_at, updated_at
+          )
+          SELECT
+            id, session_id, title, template_id, message_body, variants_json,
+            media_url, media_base64, mimetype, filename, COALESCE(media_items_json, '[]'), COALESCE(send_options_json, '{}'),
+            target_mode, tag_id, static_targets_json, recurrence, cron_expression,
+            scheduled_at, next_run_at, recurrence_anchor_at, active_batch_id, last_run_at, first_due_at,
+            quiet_hours_respect, status, COALESCE(delivery_state, 'pending'), total_targets, dispatched_count, COALESCE(delivered_count, 0), COALESCE(read_count, 0), failed_count,
+            error_message, created_by, created_at, updated_at
+          FROM scheduled_campaigns;
+          DROP TABLE scheduled_campaigns;
+          ALTER TABLE scheduled_campaigns_v2 RENAME TO scheduled_campaigns;
+          CREATE INDEX IF NOT EXISTS idx_campaigns_due ON scheduled_campaigns(status, next_run_at);
+        `);
       }
     },
   },
@@ -354,11 +346,21 @@ function runMigrations(db) {
   const newlyApplied = [];
   for (const mig of MIGRATIONS) {
     if (applied.has(mig.version)) continue;
-    const tx = db.transaction(() => {
-      mig.up(db);
-      insertMigration.run(mig.version, mig.name, computeMigrationChecksum(mig));
-    });
-    tx();
+    const prevFk = mig.disableForeignKeys ? Boolean(db.pragma('foreign_keys', { simple: true })) : null;
+    if (mig.disableForeignKeys) {
+      db.pragma('foreign_keys = OFF');
+    }
+    try {
+      const tx = db.transaction(() => {
+        mig.up(db);
+        insertMigration.run(mig.version, mig.name, computeMigrationChecksum(mig));
+      });
+      tx();
+    } finally {
+      if (mig.disableForeignKeys) {
+        db.pragma(`foreign_keys = ${prevFk ? 'ON' : 'OFF'}`);
+      }
+    }
     newlyApplied.push(mig.version);
   }
   return newlyApplied;

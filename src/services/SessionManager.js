@@ -170,6 +170,41 @@ class SessionManager {
     });
   }
 
+  syncExternalRuntimeEvent(eventName, payload = {}) {
+    const sid = payload?.session_id ? String(payload.session_id) : '';
+    if (!sid || !eventName) return;
+    if (eventName === 'session:qr') {
+      this._setState(sid, {
+        status: 'qr_ready',
+        qrDataUrl: payload.qrDataUrl || null,
+        qrRetries: Number(payload.attempt || 0),
+        qrMaxAttempts: Number(payload.maxAttempts || process.env.MAX_QR_RETRIES || 8),
+        qrExpiresAt: payload.expiresAt || null,
+        lastError: null,
+      });
+    } else if (eventName === 'session:loading') {
+      this._setState(sid, {
+        status: 'connecting',
+        loadingPercent: Number(payload.percent || 0),
+      });
+    } else if (eventName === 'session:ready') {
+      this._setState(sid, {
+        status: 'connected',
+        qrDataUrl: null,
+        qrExpiresAt: null,
+        loadingPercent: 100,
+        lastError: null,
+      });
+    } else if (eventName === 'session:status' && payload.status) {
+      this._setState(sid, {
+        status: payload.status,
+        ...(payload.status === 'qr_ready' ? {} : { qrDataUrl: null, qrExpiresAt: null }),
+        ...(payload.loadingPercent !== undefined ? { loadingPercent: Number(payload.loadingPercent) || 0 } : {}),
+        ...(payload.lastError !== undefined ? { lastError: payload.lastError || null } : {}),
+      });
+    }
+  }
+
   _clearReconnectTimer(sessionId) {
     const timer = this.reconnectTimers.get(sessionId);
     if (timer) {
@@ -1378,15 +1413,7 @@ class SessionManager {
     const phone = resolvedPhone || (isLid ? '' : normalizePhoneDigits(rawPrefix));
     const peerKey = !isGroup && !isLid && phone ? phone : fromJid;
 
-    if (!isGroup && typeof db.isConversationHumanHandled === 'function' && db.isConversationHumanHandled(sessionId, peerKey)) {
-      this._emitLog(
-        sessionId,
-        'info',
-        `Bot & flow dijeda untuk ${peerKey} karena mode penanganan petugas (human-handoff) sedang aktif`
-      );
-      return { skipped: 'human_handoff', peer: peerKey };
-    }
-
+    // Evaluate STOP / resubscribe opt-out compliance before checking human-handoff pause.
     if (!isGroup && text) {
       const autoOptOut = db.getGatewaySetting('auto_optout_enabled', 'true') === 'true';
       if (autoOptOut) {
@@ -1472,7 +1499,18 @@ class SessionManager {
           }
         }
       }
+    }
 
+    if (!isGroup && typeof db.isConversationHumanHandled === 'function' && db.isConversationHumanHandled(sessionId, peerKey)) {
+      this._emitLog(
+        sessionId,
+        'info',
+        `Bot & flow dijeda untuk ${peerKey} karena mode penanganan petugas (human-handoff) sedang aktif`
+      );
+      return { skipped: 'human_handoff', peer: peerKey };
+    }
+
+    if (!isGroup && text) {
       if (typeof FlowEngineService?.processInboundMessage === 'function') {
         const flowRes = await FlowEngineService.processInboundMessage({
           sessionId,
@@ -1665,8 +1703,9 @@ class SessionManager {
         try {
           const urlCheck = await WebhookService.validateResolvedUrl(aiUrl);
           if (urlCheck.ok) {
-            const resp = await fetch(aiUrl, {
+            const reqOpts = {
               method: 'POST',
+              redirect: 'manual',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 session_id: sessionId,
@@ -1677,7 +1716,13 @@ class SessionManager {
                 notifyName: notifyName || null,
               }),
               signal: AbortSignal.timeout(8000),
-            });
+              maxBytes: 512 * 1024,
+              truncateOnLimit: false,
+            };
+            const resp =
+              typeof WebhookService._performHttpRequest === 'function'
+                ? await WebhookService._performHttpRequest(aiUrl, reqOpts, urlCheck.resolvedRecord || null)
+                : await fetch(aiUrl, reqOpts);
             if (resp.ok) {
               const aiData = await resp.json().catch(() => null);
               const aiReply = aiData?.reply ? String(aiData.reply).trim() : '';
@@ -3227,7 +3272,7 @@ class SessionManager {
     });
     const updatedSession = db.incrementMessagesSent(sessionId);
     if (updatedSession) {
-      const { api_key: _ak, webhook_secret: _ws, ...safeSession } = updatedSession;
+      const { api_key: _ak, webhook_secret: _ws, driver_config: _dc, ...safeSession } = updatedSession;
       safeSession.webhook_secret_configured = Boolean(updatedSession.webhook_secret);
       this._emit('session:updated', safeSession);
     }
@@ -3439,10 +3484,14 @@ class SessionManager {
     if ((sessionRecord?.driver_type || 'wwebjs') === 'cloud_api') {
       try {
         const cleanPeer = String(rawPeer || '').trim();
-        const digits = normalizePhoneDigits(cleanPeer.split('@')[0]);
-        if (digits && typeof db.queryPeerThreadMessages === 'function') {
-          const thread = db.queryPeerThreadMessages(sessionId, digits, { direction: 'inbound', limit: 1 });
-          const latestWaId = thread?.rows?.[0]?.wa_message_id;
+        const digits = cleanPeer.endsWith('@lid') ? '' : normalizePhoneDigits(cleanPeer.split('@')[0]);
+        const targetPeer = digits || cleanPeer;
+        if (targetPeer) {
+          const latestMsg =
+            typeof db.getLatestInboundMessageForPeer === 'function'
+              ? db.getLatestInboundMessageForPeer(sessionId, targetPeer)
+              : null;
+          const latestWaId = latestMsg?.wa_message_id;
           if (latestWaId) {
             return await this.cloudApiDriver.markMessageRead(sessionRecord, latestWaId);
           }

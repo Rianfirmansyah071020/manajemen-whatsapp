@@ -32,15 +32,15 @@ router.patch(
   authorizeSessionParam('sessionId', { requireOwner: true, disallowSessionApiKey: true }),
   sessionController.updateSession
 );
-router.post('/:sessionId/start', canWriteSessions, authorizeSessionParam('sessionId'), sessionLifecycleLimiter, sessionController.startSession);
+router.post('/:sessionId/start', canWriteSessions, authorizeSessionParam('sessionId', { minPermission: 'operator' }), sessionLifecycleLimiter, sessionController.startSession);
 router.post('/:sessionId/stop', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionLifecycleLimiter, sessionController.stopSession);
 router.post('/:sessionId/pairing-code', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionLifecycleLimiter, sessionController.requestSessionPairingCode);
-router.post('/:sessionId/sync-history', canWriteSessions, authorizeSessionParam('sessionId'), heavySyncLimiter, sessionController.syncSessionHistory);
+router.post('/:sessionId/sync-history', canWriteSessions, authorizeSessionParam('sessionId', { minPermission: 'operator' }), heavySyncLimiter, sessionController.syncSessionHistory);
 router.get('/:sessionId/device-info', canReadSessions, authorizeSessionParam('sessionId'), sessionController.getSessionDeviceInfo);
 router.post('/:sessionId/logout', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionController.logoutSession);
-router.get('/:sessionId/qr', canReadSessions, authorizeSessionParam('sessionId'), sessionController.getSessionQr);
+router.get('/:sessionId/qr', canReadSessions, authorizeSessionParam('sessionId', { minPermission: 'operator' }), sessionController.getSessionQr);
 router.get('/:sessionId/groups', canReadSessions, authorizeSessionParam('sessionId'), sessionController.getSessionGroups);
-router.post('/:sessionId/groups/sync', canWriteSessions, authorizeSessionParam('sessionId'), heavySyncLimiter, sessionController.syncSessionGroups);
+router.post('/:sessionId/groups/sync', canWriteSessions, authorizeSessionParam('sessionId', { minPermission: 'operator' }), heavySyncLimiter, sessionController.syncSessionGroups);
 router.delete('/:sessionId/groups', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionController.bulkDeleteSessionGroups);
 router.post('/:sessionId/groups/bulk-delete', canWriteSessions, authorizeSessionParam('sessionId', { requireOwner: true }), sessionController.bulkDeleteSessionGroups);
 router.delete('/:sessionId/groups/:groupId', canWriteSessions, authorizeSessionParam('sessionId', { minPermission: 'operator' }), sessionController.deleteSessionGroup);
@@ -101,7 +101,7 @@ router.delete(
   sessionController.deleteSession
 );
 
-const canManageAccess = requireScope(['admin:users', 'sessions:write', '*']);
+const canManageAccess = requireScope(['admin:users', '*']);
 router.get('/:sessionId/access', requireAdmin, canManageAccess, sessionController.getSessionAccess);
 router.put('/:sessionId/access', requireAdmin, canManageAccess, sessionController.upsertSessionAccess);
 router.delete('/:sessionId/access/:userId', requireAdmin, canManageAccess, sessionController.removeSessionAccess);

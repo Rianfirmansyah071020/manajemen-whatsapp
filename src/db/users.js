@@ -636,7 +636,7 @@ function getSessionUsersMap(sessionIds = []) {
 
 function setUserTotpConfig(userId, { enabled, secretEnc, recoveryCodesJson } = {}) {
   const db = getDb();
-  const sets = ["updated_at = datetime('now')"];
+  const sets = ["updated_at = datetime('now')", 'totp_last_step = NULL'];
   const params = { id: Number(userId) };
   if (enabled !== undefined) {
     sets.push('totp_enabled = @totp_enabled');
@@ -657,6 +657,33 @@ function setUserTotpConfig(userId, { enabled, secretEnc, recoveryCodesJson } = {
   }
   db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = @id`).run(params);
   return getUserById(userId);
+}
+
+
+function hasUserRecoveryCode(userId, codeHash) {
+  if (!userId || !codeHash) return false;
+  const db = getDb();
+  const row = db
+    .prepare('SELECT totp_recovery_codes_json FROM users WHERE id = ?')
+    .get(Number(userId));
+  if (!row || !row.totp_recovery_codes_json) return false;
+  const list = parseJsonSafe(row.totp_recovery_codes_json, []);
+  return Array.isArray(list) && list.includes(codeHash);
+}
+
+
+function consumeUserTotpStep(userId, step) {
+  const numericStep = Number(step);
+  if (!userId || !Number.isInteger(numericStep)) return false;
+  const db = getDb();
+  const res = db
+    .prepare(
+      `UPDATE users
+       SET totp_last_step = ?, updated_at = datetime('now')
+       WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)`
+    )
+    .run(numericStep, Number(userId), numericStep);
+  return res.changes > 0;
 }
 
 
@@ -756,5 +783,7 @@ module.exports = {
   countOwnedSessions,
   getAssignableUsersForSession,
   setUserTotpConfig,
+  hasUserRecoveryCode,
+  consumeUserTotpStep,
   consumeUserRecoveryCode,
 };

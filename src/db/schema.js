@@ -473,6 +473,7 @@ function initDb(customPath) {
   ensureColumn(db, 'users', 'totp_enabled', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'users', 'totp_secret_enc', 'TEXT');
   ensureColumn(db, 'users', 'totp_recovery_codes_json', 'TEXT');
+  ensureColumn(db, 'users', 'totp_last_step', 'INTEGER');
   ensureColumn(db, 'sessions', 'api_key_hash', 'TEXT');
   ensureColumn(db, 'sessions', 'created_by_user_id', 'INTEGER');
   ensureColumn(db, 'sessions', 'daily_limit', 'INTEGER NOT NULL DEFAULT 0');

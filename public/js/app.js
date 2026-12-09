@@ -45,6 +45,7 @@ import {
   loadCampaignSessionTargets,
   loadSchedules,
   loadSingleTargetMeta,
+  switchSendSubtab,
   syncBulkTargetModeUi,
   syncCampTargetModeUi,
 } from './modules/messaging.js';
@@ -159,6 +160,7 @@ function wireModuleBridges() {
   });
 
   registerViewLoader('kirim', () => {
+    switchSendSubtab(state.activeSendTab || 'single');
     if (
       state.sessions.length === 0 ||
       state.sessions.some((s) => ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status))

@@ -84,17 +84,22 @@ function wrapRoomScopedEmitter(io) {
 
 const REDIS_SOCKET_CHANNEL = 'wa_gw:socket_events';
 const REDIS_CACHE_CHANNEL = 'wa_gw:cache_invalidate';
+const REDIS_AUTH_CHANNEL = 'wa_gw:auth_events';
+const REDIS_WORKER_CMD_CHANNEL = 'wa_gw:worker_cmd';
+
+function publishRedisChannelMessage(channel, payload) {
+  if (!isRedisAvailable()) return;
+  const c = getSharedCommandClient();
+  if (!c) return;
+  try {
+    c.publish(channel, JSON.stringify(payload)).catch(() => {});
+  } catch {}
+}
 
 function createWorkerSocketPublisher(instanceId) {
   return {
     emit(eventName, payload) {
-      if (!isRedisAvailable()) return;
-      const client = getSharedCommandClient();
-      if (!client) return;
-      try {
-        const serialized = JSON.stringify({ originId: instanceId, eventName, payload });
-        client.publish(REDIS_SOCKET_CHANNEL, serialized).catch(() => {});
-      } catch {}
+      publishRedisChannelMessage(REDIS_SOCKET_CHANNEL, { originId: instanceId, eventName, payload });
     },
     to() {
       return { emit() {} };
@@ -109,23 +114,44 @@ function attachRedisPubSubBridge({ ioBridge = null, role = 'all' } = {}) {
 
   if (typeof db.setCacheInvalidationPublisher === 'function' && cmdClient) {
     db.setCacheInvalidationPublisher((scope = 'all') => {
-      if (!isRedisAvailable()) return;
-      const c = getSharedCommandClient();
-      if (!c) return;
-      c.publish(REDIS_CACHE_CHANNEL, JSON.stringify({ originId: instanceId, scope })).catch(() => {});
+      publishRedisChannelMessage(REDIS_CACHE_CHANNEL, { originId: instanceId, scope });
     });
   }
 
   const sub = createBullMQConnection(() => {}, { commandClient: false });
-  sub.subscribe(REDIS_SOCKET_CHANNEL, REDIS_CACHE_CHANNEL).catch(() => {});
+  const channels =
+    role === 'worker'
+      ? [REDIS_CACHE_CHANNEL, REDIS_WORKER_CMD_CHANNEL]
+      : [REDIS_SOCKET_CHANNEL, REDIS_CACHE_CHANNEL, REDIS_AUTH_CHANNEL];
+  sub.subscribe(...channels).catch((err) => {
+    appendFileLog('warn', `[RedisPubSub] Gagal subscribe channel: ${err?.message || err}`);
+  });
   sub.on('message', (channel, rawMsg) => {
     try {
       const msg = JSON.parse(rawMsg || '{}');
       if (!msg || msg.originId === instanceId) return;
       if (channel === REDIS_CACHE_CHANNEL && typeof db.invalidateRuntimeCaches === 'function') {
         db.invalidateRuntimeCaches(msg.scope || 'all');
-      } else if (channel === REDIS_SOCKET_CHANNEL && ioBridge && msg.eventName) {
-        ioBridge.emit(msg.eventName, msg.payload, { fromPubSub: true });
+      } else if (channel === REDIS_SOCKET_CHANNEL && msg.eventName) {
+        if (role === 'api' && typeof SessionManager.syncExternalRuntimeEvent === 'function') {
+          SessionManager.syncExternalRuntimeEvent(msg.eventName, msg.payload);
+        }
+        if (ioBridge) {
+          ioBridge.emit(msg.eventName, msg.payload, { fromPubSub: true });
+        }
+      } else if (channel === REDIS_AUTH_CHANNEL && ioBridge && msg.action) {
+        if (msg.action === 'disconnectUserSockets') ioBridge.disconnectUserSockets(msg.userId, { localOnly: true });
+        else if (msg.action === 'disconnectUserSocketsByJti') ioBridge.disconnectUserSocketsByJti(msg.userId, msg.jti, { localOnly: true });
+        else if (msg.action === 'disconnectOtherUserSockets') ioBridge.disconnectOtherUserSockets(msg.userId, msg.exceptJti, { localOnly: true });
+        else if (msg.action === 'disconnectSessionKeySockets') ioBridge.disconnectSessionKeySockets(msg.sessionId, { localOnly: true });
+        else if (msg.action === 'disconnectApiKeySockets') ioBridge.disconnectApiKeySockets(msg.apiKeyId, { localOnly: true });
+        else if (msg.action === 'syncUserRooms') ioBridge.syncUserRooms(msg.userId, msg.allowedSessionIds, { localOnly: true });
+      } else if (channel === REDIS_WORKER_CMD_CHANNEL && role === 'worker' && msg.command) {
+        if (msg.command === 'session:start_request' && msg.sessionId) {
+          SessionManager.startSession(msg.sessionId).catch(() => {});
+        } else if (msg.command === 'session:stop_request' && msg.sessionId) {
+          SessionManager.stopSession(msg.sessionId).catch(() => {});
+        }
       }
     } catch {}
   });
@@ -137,12 +163,13 @@ function attachRedisPubSubBridge({ ioBridge = null, role = 'all' } = {}) {
   return {
     instanceId,
     publishSocketEvent(eventName, payload) {
-      if (!isRedisAvailable()) return;
-      const c = getSharedCommandClient();
-      if (!c) return;
-      try {
-        c.publish(REDIS_SOCKET_CHANNEL, JSON.stringify({ originId: instanceId, eventName, payload })).catch(() => {});
-      } catch {}
+      publishRedisChannelMessage(REDIS_SOCKET_CHANNEL, { originId: instanceId, eventName, payload });
+    },
+    publishAuthEvent(action, data = {}) {
+      publishRedisChannelMessage(REDIS_AUTH_CHANNEL, { originId: instanceId, action, ...data });
+    },
+    publishWorkerCommand(command, data = {}) {
+      publishRedisChannelMessage(REDIS_WORKER_CMD_CHANNEL, { originId: instanceId, command, ...data });
     },
     async close() {
       try {
@@ -198,7 +225,7 @@ function createApp(options = {}) {
     }
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
     );
     return runWithCorrelationContext({ correlationId: reqId, method: req.method, path: req.originalUrl || req.url }, next);
   });
@@ -272,7 +299,8 @@ function createApp(options = {}) {
     const canJoinMasterRoom =
       (auth?.type === 'user' && isAdminOrMaster(auth)) ||
       auth?.role === 'master' ||
-      (isAdminOrMaster(auth) && (hasApiScope(auth, '*') || (hasApiScope(auth, 'sessions:read') && hasApiScope(auth, 'messages:read'))));
+      (isAdminOrMaster(auth) &&
+        (hasApiScope(auth, '*') || hasApiScope(auth, 'sessions:read') || hasApiScope(auth, 'messages:read')));
 
     if (canJoinMasterRoom) {
       socket.join('master');
@@ -401,7 +429,10 @@ function createApp(options = {}) {
     to(room) {
       return io.to(room);
     },
-    disconnectUserSockets(userId) {
+    disconnectUserSockets(userId, opts = {}) {
+      if (!opts.localOnly && redisPubSubBridge) {
+        redisPubSubBridge.publishAuthEvent('disconnectUserSockets', { userId });
+      }
       const userRoom = `user:${userId}`;
       const sockets = io.sockets.adapter.rooms.get(userRoom);
       if (!sockets) return;
@@ -413,7 +444,10 @@ function createApp(options = {}) {
         }
       }
     },
-    disconnectUserSocketsByJti(userId, jti) {
+    disconnectUserSocketsByJti(userId, jti, opts = {}) {
+      if (!opts.localOnly && redisPubSubBridge) {
+        redisPubSubBridge.publishAuthEvent('disconnectUserSocketsByJti', { userId, jti });
+      }
       const userRoom = `user:${userId}`;
       const sockets = io.sockets.adapter.rooms.get(userRoom);
       if (!sockets || !jti) return;
@@ -425,7 +459,25 @@ function createApp(options = {}) {
         }
       }
     },
-    disconnectSessionKeySockets(sessionId) {
+    disconnectOtherUserSockets(userId, exceptJti, opts = {}) {
+      if (!opts.localOnly && redisPubSubBridge) {
+        redisPubSubBridge.publishAuthEvent('disconnectOtherUserSockets', { userId, exceptJti });
+      }
+      const userRoom = `user:${userId}`;
+      const sockets = io.sockets.adapter.rooms.get(userRoom);
+      if (!sockets) return;
+      for (const socketId of Array.from(sockets)) {
+        const clientSocket = io.sockets.sockets.get(socketId);
+        if (clientSocket && (!exceptJti || clientSocket.data?.jti !== exceptJti)) {
+          clientSocket.emit('auth:revoked', { reason: 'Konfigurasi keamanan akun berubah, silakan masuk kembali' });
+          clientSocket.disconnect(true);
+        }
+      }
+    },
+    disconnectSessionKeySockets(sessionId, opts = {}) {
+      if (!opts.localOnly && redisPubSubBridge) {
+        redisPubSubBridge.publishAuthEvent('disconnectSessionKeySockets', { sessionId });
+      }
       const room = `session:${sessionId}`;
       const sockets = io.sockets.adapter.rooms.get(room);
       if (!sockets) return;
@@ -437,7 +489,10 @@ function createApp(options = {}) {
         }
       }
     },
-    disconnectApiKeySockets(apiKeyId) {
+    disconnectApiKeySockets(apiKeyId, opts = {}) {
+      if (!opts.localOnly && redisPubSubBridge) {
+        redisPubSubBridge.publishAuthEvent('disconnectApiKeySockets', { apiKeyId });
+      }
       const targetId = Number(apiKeyId);
       if (!targetId) return;
       for (const clientSocket of io.sockets.sockets.values()) {
@@ -447,7 +502,10 @@ function createApp(options = {}) {
         }
       }
     },
-    syncUserRooms(userId, allowedSessionIds) {
+    syncUserRooms(userId, allowedSessionIds, opts = {}) {
+      if (!opts.localOnly && redisPubSubBridge) {
+        redisPubSubBridge.publishAuthEvent('syncUserRooms', { userId, allowedSessionIds });
+      }
       const user = typeof db.isDbOpen === 'function' && db.isDbOpen() ? db.getUserById(userId) : null;
       if (!user || !user.is_active) {
         ioBridge.disconnectUserSockets(userId);
@@ -475,19 +533,27 @@ function createApp(options = {}) {
 
   app.set('disconnectUserSockets', (userId) => ioBridge.disconnectUserSockets(userId));
   app.set('disconnectUserSocketsByJti', (userId, jti) => ioBridge.disconnectUserSocketsByJti(userId, jti));
+  app.set('disconnectOtherUserSockets', (userId, exceptJti) => ioBridge.disconnectOtherUserSockets(userId, exceptJti));
   app.set('disconnectSessionKeySockets', (sessionId) => ioBridge.disconnectSessionKeySockets(sessionId));
   app.set('disconnectApiKeySockets', (apiKeyId) => ioBridge.disconnectApiKeySockets(apiKeyId));
   app.set('ioInstance', io);
   SessionManager.setSocketIO(ioBridge);
   redisPubSubBridge = attachRedisPubSubBridge({ ioBridge, role: resolveGatewayRole() });
-  server.once('close', () => {
+  app.set('publishWorkerCommand', (command, data) => {
+    redisPubSubBridge?.publishWorkerCommand?.(command, data);
+  });
+  app.set('closeRedisPubSubBridge', async () => {
     if (typeof db.setCacheInvalidationPublisher === 'function') {
       db.setCacheInvalidationPublisher(null);
     }
     if (redisPubSubBridge) {
-      redisPubSubBridge.close().catch(() => {});
+      const b = redisPubSubBridge;
       redisPubSubBridge = null;
+      await b.close().catch(() => {});
     }
+  });
+  server.once('close', () => {
+    app.get('closeRedisPubSubBridge')?.().catch(() => {});
   });
 
   app.get(['/livez', '/api/livez'], (_req, res) => {
@@ -819,13 +885,14 @@ async function startWorker(options = {}) {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`\n[Worker Shutdown] Menerima ${signal}, menutup worker dan sesi...`);
+    await SchedulerService.stopAndDrain(5000);
+    await QueueService.shutdown();
+    await WebhookService.drainInFlight(3000);
+    await SessionManager.shutdownAll();
     if (typeof db.setCacheInvalidationPublisher === 'function') {
       db.setCacheInvalidationPublisher(null);
     }
     if (workerBridge) await workerBridge.close().catch(() => {});
-    await SchedulerService.stopAndDrain(5000);
-    await QueueService.shutdown();
-    await SessionManager.shutdownAll();
     await closeRedis();
     db.closeDb();
     await require('./utils/logger').flushFileLogs().catch(() => {});
@@ -910,7 +977,9 @@ async function startServer(options = {}) {
 
     await SchedulerService.stopAndDrain(5000);
     await QueueService.shutdown();
+    await WebhookService.drainInFlight(3000);
     await SessionManager.shutdownAll();
+    await app.get('closeRedisPubSubBridge')?.().catch(() => {});
     await closeRedis();
     db.closeDb();
     await require('./utils/logger').flushFileLogs().catch(() => {});

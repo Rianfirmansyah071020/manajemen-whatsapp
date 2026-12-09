@@ -15,6 +15,18 @@ const registerLimiter = new AuthService.SlidingRateLimiter(
   10 * 60 * 1000
 );
 
+async function enforceLoginIpLimit(req, res, next) {
+  const rate = await loginIpLimiter.checkAndHitAsync(`loginip:${req.ip || 'local'}`);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+    return res.status(429).json({
+      success: false,
+      error: `Terlalu banyak permintaan autentikasi dari IP ini. Coba lagi dalam ${rate.retryAfterSeconds} detik.`,
+    });
+  }
+  return next();
+}
+
 function getPublicRegistrationConfig() {
   const enabled = db.getGatewaySetting('allow_public_registration', 'true') !== 'false';
   const canCreateSessions =
@@ -127,16 +139,31 @@ async function loginWithApiKey(req, res) {
   }
 }
 
-function verifyUserTotpOrRecovery(userRow, rawCode) {
+function verifyUserTotpOrRecovery(
+  userRow,
+  rawCode,
+  { consumeRecovery = true, enforceLoginReplay = false } = {}
+) {
   const cleanCode = String(rawCode || '').trim();
   if (!cleanCode) return { ok: false, usedRecovery: false };
   const secret = userRow?.totp_secret_enc ? cryptoStore.decryptSecret(userRow.totp_secret_enc) : null;
-  if (secret && cryptoStore.verifyTotpToken(secret, cleanCode, { window: 1 })) {
-    return { ok: true, usedRecovery: false };
+  if (secret) {
+    const check = cryptoStore.verifyTotpToken(secret, cleanCode, { window: 1, returnStep: true });
+    if (check?.valid) {
+      if (enforceLoginReplay && !db.consumeUserTotpStep(userRow.id, check.step)) {
+        return { ok: false, usedRecovery: false, replayed: true };
+      }
+      return { ok: true, usedRecovery: false };
+    }
   }
   const codeHash = cryptoStore.hashRecoveryCode(cleanCode);
-  if (codeHash && db.consumeUserRecoveryCode(userRow.id, codeHash)) {
-    return { ok: true, usedRecovery: true };
+  if (codeHash) {
+    const matched = consumeRecovery
+      ? db.consumeUserRecoveryCode(userRow.id, codeHash)
+      : db.hasUserRecoveryCode(userRow.id, codeHash);
+    if (matched) {
+      return { ok: true, usedRecovery: consumeRecovery };
+    }
   }
   return { ok: false, usedRecovery: false };
 }
@@ -180,7 +207,7 @@ async function completeLoginAfterTotpCheck(req, res, userRow, rateKey, supplied2
         },
       });
     }
-    const totpCheck = verifyUserTotpOrRecovery(userRow, supplied2faCode);
+    const totpCheck = verifyUserTotpOrRecovery(userRow, supplied2faCode, { enforceLoginReplay: true });
     if (!totpCheck.ok) {
       await loginLimiter.recordFailureAsync(rateKey);
       db.recordFailedLogin(userRow.id, {
@@ -905,7 +932,7 @@ async function verify2faLogin(req, res) {
         error: `Terlalu banyak percobaan 2FA. Coba lagi dalam ${check.retryAfterSeconds} detik.`,
       });
     }
-    const verified = verifyUserTotpOrRecovery(userRow, code);
+    const verified = verifyUserTotpOrRecovery(userRow, code, { enforceLoginReplay: true });
     if (!verified.ok) {
       await loginLimiter.recordFailureAsync(rateKey);
       db.recordFailedLogin(userRow.id, {
@@ -946,7 +973,9 @@ async function setup2fa(req, res) {
       const currentPwd = String(req.body?.currentPassword || '');
       const currentCode = String(req.body?.currentTotpCode || req.body?.totpCode || req.body?.code || '').trim();
       const pwdOk = currentPwd ? await AuthService.verifyPasswordAsync(currentPwd, userRow.password_hash) : false;
-      const totpOk = currentCode ? verifyUserTotpOrRecovery(userRow, currentCode).ok : false;
+      const totpOk = currentCode
+        ? verifyUserTotpOrRecovery(userRow, currentCode, { consumeRecovery: false }).ok
+        : false;
       if (!pwdOk && !totpOk) {
         return res.status(401).json({
           success: false,
@@ -986,7 +1015,9 @@ async function enable2fa(req, res) {
       const currentPwd = String(req.body?.currentPassword || '');
       const currentCode = String(req.body?.currentTotpCode || '').trim();
       const pwdOk = currentPwd ? await AuthService.verifyPasswordAsync(currentPwd, userRow.password_hash) : false;
-      const totpOk = currentCode ? verifyUserTotpOrRecovery(userRow, currentCode).ok : false;
+      const totpOk = currentCode
+        ? verifyUserTotpOrRecovery(userRow, currentCode, { consumeRecovery: false }).ok
+        : false;
       if (!pwdOk && !totpOk) {
         return res.status(401).json({
           success: false,
@@ -1013,10 +1044,16 @@ async function enable2fa(req, res) {
       secretEnc: cryptoStore.encryptSecret(payload.secret),
       recoveryCodesJson: JSON.stringify(recoveryHashes),
     });
+    const revokedOtherCount = db.revokeAllUserAuthSessions(req.auth.userId, req.auth.jti || null);
+    const disconnectOtherUserSockets = req.app?.get?.('disconnectOtherUserSockets');
+    if (typeof disconnectOtherUserSockets === 'function') {
+      disconnectOtherUserSockets(req.auth.userId, req.auth.jti || null);
+    }
     db.createAuditLog({
       actor: req.auth.actor,
       action: 'auth.2fa_enable',
       target: req.auth.username,
+      detail: `2FA diaktifkan; ${revokedOtherCount} sesi perangkat lain dicabut`,
       ip_address: req.ip || null,
     });
     return res.json({
@@ -1049,7 +1086,7 @@ async function disable2fa(req, res) {
     if (!userRow.totp_enabled) {
       return res.status(400).json({ success: false, error: '2FA tidak aktif pada akun ini' });
     }
-    const verified = verifyUserTotpOrRecovery(userRow, code);
+    const verified = verifyUserTotpOrRecovery(userRow, code, { enforceLoginReplay: false });
     if (!verified.ok) {
       return res.status(401).json({ success: false, error: 'Kode 2FA / recovery code tidak valid' });
     }
@@ -1058,10 +1095,16 @@ async function disable2fa(req, res) {
       secretEnc: null,
       recoveryCodesJson: null,
     });
+    const revokedOtherCount = db.revokeAllUserAuthSessions(req.auth.userId, req.auth.jti || null);
+    const disconnectOtherUserSockets = req.app?.get?.('disconnectOtherUserSockets');
+    if (typeof disconnectOtherUserSockets === 'function') {
+      disconnectOtherUserSockets(req.auth.userId, req.auth.jti || null);
+    }
     db.createAuditLog({
       actor: req.auth.actor,
       action: 'auth.2fa_disable',
       target: req.auth.username,
+      detail: `2FA dinonaktifkan; ${revokedOtherCount} sesi perangkat lain dicabut`,
       ip_address: req.ip || null,
     });
     return res.json({
@@ -1094,5 +1137,7 @@ module.exports = {
   enable2fa,
   disable2fa,
   loginLimiter,
+  loginIpLimiter,
   registerLimiter,
+  enforceLoginIpLimit,
 };

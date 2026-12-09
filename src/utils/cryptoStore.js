@@ -11,6 +11,20 @@ function hasExplicitDataEncryptionKey() {
   return Boolean(explicit && !explicit.startsWith('change-this'));
 }
 
+function resolvePreviousSecretInputs() {
+  const raw = String(process.env.PREVIOUS_DATA_ENCRYPTION_KEY || '').trim();
+  if (!raw) return [];
+  const primary = resolveMasterSecretInput();
+  return Array.from(
+    new Set(
+      raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => Boolean(s) && s !== primary)
+    )
+  );
+}
+
 function resolveMasterSecretInput() {
   const explicit = String(process.env.DATA_ENCRYPTION_KEY || '').trim();
   if (explicit) return explicit;
@@ -110,7 +124,17 @@ function encryptSecret(plaintext) {
 }
 
 function decryptSecret(stored) {
-  return decryptSecretWithKey(stored, null);
+  if (stored === null || stored === undefined) return null;
+  const raw = String(stored);
+  if (!raw) return null;
+  if (!isEncryptedSecret(raw)) return raw;
+  const primaryRes = decryptSecretWithKey(raw, null);
+  if (primaryRes !== null) return primaryRes;
+  for (const prevSecret of resolvePreviousSecretInputs()) {
+    const fallbackRes = decryptSecretWithKey(raw, prevSecret);
+    if (fallbackRes !== null) return fallbackRes;
+  }
+  return null;
 }
 
 function hmacSha256HexWithKey(rawValue, secretOverride = null) {
@@ -190,20 +214,23 @@ function generateTotpCode(secret, counter) {
   return String(binary % 1_000_000).padStart(6, '0');
 }
 
-function verifyTotpToken(secret, code, { window = 1, nowMs = Date.now() } = {}) {
+function verifyTotpToken(secret, code, { window = 1, nowMs = Date.now(), returnStep = false } = {}) {
   const cleanCode = String(code || '').replace(/\s+/g, '');
-  if (!secret || !/^\d{6}$/.test(cleanCode)) return false;
+  if (!secret || !/^\d{6}$/.test(cleanCode)) {
+    return returnStep ? { valid: false, step: null } : false;
+  }
   const currentCounter = Math.floor(nowMs / 1000 / 30);
   const safeWindow = Math.min(Math.max(Number(window) || 0, 0), 3);
   const codeBuf = Buffer.from(cleanCode, 'utf8');
   for (let step = -safeWindow; step <= safeWindow; step += 1) {
-    const candidate = generateTotpCode(secret, currentCounter + step);
+    const targetCounter = currentCounter + step;
+    const candidate = generateTotpCode(secret, targetCounter);
     const candBuf = Buffer.from(candidate, 'utf8');
     if (candBuf.length === codeBuf.length && crypto.timingSafeEqual(candBuf, codeBuf)) {
-      return true;
+      return returnStep ? { valid: true, step: targetCounter } : true;
     }
   }
-  return false;
+  return returnStep ? { valid: false, step: null } : false;
 }
 
 function normalizeRecoveryCode(rawCode) {
@@ -221,10 +248,25 @@ function decryptBinaryBuffer(inputBuffer, secretOverride = null) {
   const iv = buf.subarray(5, 17);
   const authTag = buf.subarray(17, 33);
   const encrypted = buf.subarray(33);
-  const key = deriveAesKey(secretOverride);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAuthTag(authTag);
-  return Buffer.concat([decipher.update(encrypted), decipher.final()]);
+  const decryptWith = (override) => {
+    const key = deriveAesKey(override);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(encrypted), decipher.final()]);
+  };
+  try {
+    return decryptWith(secretOverride);
+  } catch (err) {
+    if (secretOverride !== null) throw err;
+    for (const prevSecret of resolvePreviousSecretInputs()) {
+      try {
+        return decryptWith(prevSecret);
+      } catch {
+        // Try next keyring secret
+      }
+    }
+    throw err;
+  }
 }
 
 function encryptBinaryBuffer(rawBuffer, secretOverride = null) {
@@ -256,6 +298,7 @@ function generateRecoveryCodes(count = 6) {
 module.exports = {
   ENCRYPTED_PREFIX,
   hasExplicitDataEncryptionKey,
+  resolvePreviousSecretInputs,
   isEncryptedSecret,
   encryptSecret,
   decryptSecret,

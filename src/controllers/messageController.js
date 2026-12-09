@@ -2307,8 +2307,8 @@ async function toggleConversationHandoff(req, res) {
     const minutes = active
       ? Math.max(1, Math.min(10080, Math.floor(Number(req.body?.minutes || defaultMins) || defaultMins)))
       : 0;
-    const until = db.setConversationHumanHandoff(sessionId, peer, { minutes });
-    const meta = db.getConversationMeta(sessionId, peer);
+    const meta = db.setConversationHumanHandoff(sessionId, peer, { active, minutes });
+    const until = meta?.human_handled_until || null;
     SessionManager._emit('inbox:meta_updated', meta);
     db.createAuditLog({
       actor: req.auth.actor || 'system',
@@ -2436,25 +2436,42 @@ async function probeMediaUrl(req, res) {
     }
     const ssrf = await WebhookService.validateResolvedUrl(rawUrl);
     if (!ssrf.ok) {
-      return res.status(400).json({ success: false, error: ssrf.error || 'URL media tidak valid atau ditolak SSRF guard' });
+      return res.status(400).json({ success: false, error: ssrf.reason || 'URL media tidak valid atau ditolak SSRF guard' });
     }
 
     let currentUrl = rawUrl;
+    let currentResolved = ssrf.resolvedRecord || null;
     let finalRes = null;
+    const doPinnedProbe = (target, opts, rec) =>
+      typeof WebhookService._performHttpRequest === 'function'
+        ? WebhookService._performHttpRequest(target, opts, rec)
+        : fetch(target, opts);
     for (let hop = 0; hop < 3; hop += 1) {
-      let resp = await fetch(currentUrl, {
-        method: 'HEAD',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(5000),
-      }).catch(() => null);
-
-      if (resp && (resp.status === 405 || resp.status === 501)) {
-        resp = await fetch(currentUrl, {
-          method: 'GET',
-          headers: { Range: 'bytes=0-0' },
+      let resp = await doPinnedProbe(
+        currentUrl,
+        {
+          method: 'HEAD',
           redirect: 'manual',
           signal: AbortSignal.timeout(5000),
-        }).catch(() => null);
+          maxBytes: 128 * 1024,
+          truncateOnLimit: true,
+        },
+        currentResolved
+      ).catch(() => null);
+
+      if (resp && (resp.status === 405 || resp.status === 501)) {
+        resp = await doPinnedProbe(
+          currentUrl,
+          {
+            method: 'GET',
+            headers: { Range: 'bytes=0-0' },
+            redirect: 'manual',
+            signal: AbortSignal.timeout(5000),
+            maxBytes: 128 * 1024,
+            truncateOnLimit: true,
+          },
+          currentResolved
+        ).catch(() => null);
         try {
           await resp?.body?.cancel?.();
         } catch {}
@@ -2481,12 +2498,18 @@ async function probeMediaUrl(req, res) {
           finalRes = resp;
           break;
         }
-        const nextUrl = new URL(locHeader, currentUrl).toString();
+        let nextUrl;
+        try {
+          nextUrl = new URL(locHeader, currentUrl).toString();
+        } catch {
+          return res.status(400).json({ success: false, error: 'Header Location redirect media tidak valid' });
+        }
         const hopCheck = await WebhookService.validateResolvedUrl(nextUrl);
         if (!hopCheck.ok) {
-          return res.status(400).json({ success: false, error: hopCheck.error || 'Redirect URL ditolak SSRF guard' });
+          return res.status(400).json({ success: false, error: hopCheck.reason || 'Redirect URL ditolak SSRF guard' });
         }
         currentUrl = nextUrl;
+        currentResolved = hopCheck.resolvedRecord || null;
         continue;
       }
 

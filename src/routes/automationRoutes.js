@@ -17,7 +17,16 @@ const requireScopeWriteAutomation = requireScope('automation:write');
 function canWriteAutomation(req, res, next) {
   return requireScopeWriteAutomation(req, res, () => {
     if (!req.auth || isAdminOrMaster(req.auth)) return next();
-    if (req.auth.type === 'apikey') return next();
+    const targetSid = req.body?.session_id ? String(req.body.session_id).trim() : '';
+    if (req.auth.type === 'apikey') {
+      if (req.auth.sessionId && targetSid && targetSid !== req.auth.sessionId) {
+        return res.status(403).json({
+          success: false,
+          error: 'Session API key tidak diizinkan mengubah aturan otomasi sesi lain',
+        });
+      }
+      return next();
+    }
     if (req.auth.userId) {
       const targetSid = req.body?.session_id ? String(req.body.session_id).trim() : '';
       if (targetSid) {
@@ -67,7 +76,7 @@ router.delete('/auto-replies/:id', canWriteAutomation, automationController.dele
 
 router.get('/flows', canReadAutomation, automationController.listFlows);
 router.post('/flows', canWriteAutomation, automationController.createFlow);
-router.post('/flows/test', canReadAutomation, automationController.testChatbotFlow);
+router.post('/flows/test', canWriteAutomation, automationController.testChatbotFlow);
 router.get('/flows/:id', canReadAutomation, automationController.getFlow);
 router.put('/flows/:id', canWriteAutomation, automationController.updateFlow);
 router.delete('/flows/:id', canWriteAutomation, automationController.deleteFlow);

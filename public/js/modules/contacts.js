@@ -690,7 +690,7 @@ export function bindContactEvents() {
           return;
         }
       }
-      switchView('kirim');
+      switchView('kirim', 'single');
       applySinglePickedTarget({
         kind: 'group',
         target: sendBtn.dataset.manageGroupSend,

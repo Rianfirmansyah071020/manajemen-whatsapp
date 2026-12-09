@@ -81,14 +81,24 @@ function computeSessionWarmupLimit(sessionRow, now = new Date()) {
 }
 
 
+function safeDecryptField(value) {
+  if (!value) return value;
+  try {
+    return decryptSecret(value);
+  } catch {
+    return null;
+  }
+}
+
+
 function hydrateSessionRow(row) {
   if (!row) return null;
   const parsedEvents = row.webhook_events ? parseJsonSafe(row.webhook_events, null) : null;
-  const plainApiKey = row.api_key ? decryptSecret(row.api_key) : row.api_key;
-  const plainWebhookSecret = row.webhook_secret ? decryptSecret(row.webhook_secret) : null;
-  const plainDriverConfig = row.driver_config_enc
-    ? parseJsonSafe(decryptSecret(row.driver_config_enc), {})
-    : {};
+  const plainApiKey = safeDecryptField(row.api_key);
+  const plainWebhookSecret = safeDecryptField(row.webhook_secret);
+  const decryptedDriverJson = row.driver_config_enc ? safeDecryptField(row.driver_config_enc) : null;
+  const driverDecryptFailed = Boolean(row.driver_config_enc && decryptedDriverJson === null);
+  const plainDriverConfig = decryptedDriverJson ? parseJsonSafe(decryptedDriverJson, {}) : {};
   const { driver_config_enc: _enc, ...rowWithoutEnc } = row;
   const hydrated = {
     ...rowWithoutEnc,
@@ -97,6 +107,7 @@ function hydrateSessionRow(row) {
     driver_type: row.driver_type || 'wwebjs',
     driver_config: plainDriverConfig && typeof plainDriverConfig === 'object' ? plainDriverConfig : {},
     driver_config_configured: Boolean(row.driver_config_enc),
+    ...(driverDecryptFailed ? { driver_config_decrypt_failed: true } : {}),
     idle_hibernate_minutes: Math.max(0, Number(row.idle_hibernate_minutes || 0)),
     last_activity_at: row.last_activity_at || row.last_active || null,
     daily_limit: Number(row.daily_limit || 0),

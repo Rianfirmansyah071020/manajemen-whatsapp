@@ -1,8 +1,11 @@
 const express = require('express');
+const db = require('../config/db');
 const messageController = require('../controllers/messageController');
 const {
   authenticate,
   authorizeSessionParam,
+  isAdminOrMaster,
+  hasMinSessionPermission,
   requireScope,
   createApiRateLimiter,
 } = require('../middlewares/authMiddleware');
@@ -19,6 +22,24 @@ router.use(authenticate);
 const sendAgentAccess = authorizeSessionParam('session_id', { minPermission: 'agent' });
 const sendOperatorAccess = authorizeSessionParam('session_id', { minPermission: 'operator' });
 
+function requireAgentCapableActor(req, res, next) {
+  if (!req.auth) return res.status(401).json({ success: false, error: 'Unauthorized' });
+  if (isAdminOrMaster(req.auth) || (req.auth.type === 'apikey' && req.auth.role === 'session')) {
+    return next();
+  }
+  if (req.auth.userId) {
+    const userSessions = db.getSessionsForUser(req.auth.userId);
+    const hasAgentOrAbove = userSessions.some((s) => hasMinSessionPermission(s.my_permission || s.permission, 'agent'));
+    if (!hasAgentOrAbove) {
+      return res.status(403).json({
+        success: false,
+        error: 'Peran akses Anda tidak memiliki izin agent pada sesi mana pun',
+      });
+    }
+  }
+  return next();
+}
+
 router.post('/send', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.sendMessage);
 router.post('/send-bulk', canSendMessages, sendOperatorAccess, sendRateLimiter, messageController.sendBulkMessages);
 router.post('/react', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.reactMessage);
@@ -26,7 +47,7 @@ router.post('/revoke', canSendMessages, sendAgentAccess, sendRateLimiter, messag
 router.post('/edit', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.editMessage);
 router.post('/forward', canSendMessages, sendAgentAccess, sendRateLimiter, messageController.forwardMessage);
 router.post('/check-numbers', canReadMessages, authorizeSessionParam('session_id'), sendRateLimiter, messageController.checkNumbersRegistered);
-router.post('/probe-media-url', canReadMessages, sendRateLimiter, messageController.probeMediaUrl);
+router.post('/probe-media-url', canSendMessages, sendAgentAccess, requireAgentCapableActor, sendRateLimiter, messageController.probeMediaUrl);
 router.get('/logs', canReadMessages, authorizeSessionParam('session_id'), messageController.getMessageLogs);
 router.get('/logs/grouped', canReadMessages, authorizeSessionParam('session_id'), messageController.getGroupedMessageLogs);
 router.get('/logs/peer-thread', canReadMessages, authorizeSessionParam('session_id'), messageController.getGroupedPeerThread);

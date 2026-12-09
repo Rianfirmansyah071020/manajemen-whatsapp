@@ -42,6 +42,14 @@ class WebhookService {
     return { cleared };
   }
 
+  async drainInFlight(timeoutMs = 3000) {
+    const deadline = Date.now() + Math.max(100, Number(timeoutMs) || 3000);
+    while (this.inFlightCount > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return this.inFlightCount === 0;
+  }
+
   _getCircuitKey(sessionId, rawUrl) {
     try {
       const origin = new URL(rawUrl).origin;
@@ -246,29 +254,33 @@ class WebhookService {
       if (this.isBlockedIpAddress(rawHost, blockPrivate)) {
         return { ok: false, reason: 'Alamat IP tujuan diblokir oleh kebijakan SSRF' };
       }
-      return { ok: true };
+      const family = net.isIPv6(rawHost) ? 6 : 4;
+      const ipRec = { address: rawHost, family };
+      return { ok: true, resolvedRecord: ipRec, records: [ipRec] };
     }
 
     const lookupFn = options.lookupFn || dns.lookup;
     try {
       const records = await lookupFn(rawHost, { all: true });
-      const list = Array.isArray(records) ? records : records?.address ? [records] : [];
+      const rawList = Array.isArray(records) ? records : records?.address ? [records] : [];
+      const list = rawList.filter((rec) => rec?.address && net.isIP(String(rec.address)));
       if (list.length === 0) {
-        return { ok: false, reason: 'Domain host tidak mengembalikan alamat IP' };
+        return { ok: false, reason: 'Domain host tidak mengembalikan alamat IP yang valid' };
       }
       for (const rec of list) {
-        if (rec?.address && this.isBlockedIpAddress(rec.address, blockPrivate)) {
+        if (this.isBlockedIpAddress(rec.address, blockPrivate)) {
           return {
             ok: false,
             reason: `DNS host mengarah ke IP terlarang (${rec.address})`,
           };
         }
       }
+      const firstAddr = String(list[0].address);
       return {
         ok: true,
         resolvedRecord: {
-          address: list[0].address,
-          family: list[0].family || (net.isIPv6(list[0].address) ? 6 : 4),
+          address: firstAddr,
+          family: list[0].family || (net.isIPv6(firstAddr) ? 6 : 4),
         },
         records: list,
       };
@@ -301,18 +313,22 @@ class WebhookService {
         }
       };
 
+      const pinnedAddress =
+        resolvedRecord?.address && net.isIP(String(resolvedRecord.address))
+          ? String(resolvedRecord.address)
+          : '';
       const req = transport.request(
         parsed,
         {
           method,
           headers,
-          lookup: resolvedRecord
+          lookup: pinnedAddress
             ? (_hostname, opts, cb) => {
-                const family = resolvedRecord.family || (net.isIPv6(resolvedRecord.address) ? 6 : 4);
+                const family = resolvedRecord.family || (net.isIPv6(pinnedAddress) ? 6 : 4);
                 if (opts && opts.all) {
-                  return cb(null, [{ address: resolvedRecord.address, family }]);
+                  return cb(null, [{ address: pinnedAddress, family }]);
                 }
-                return cb(null, resolvedRecord.address, family);
+                return cb(null, pinnedAddress, family);
               }
             : undefined,
         },
@@ -339,6 +355,7 @@ class WebhookService {
               arrayBuffer: async () =>
                 slicedBuf.buffer.slice(slicedBuf.byteOffset, slicedBuf.byteOffset + slicedBuf.byteLength),
               text: async () => slicedBuf.toString('utf8'),
+              json: async () => JSON.parse(slicedBuf.toString('utf8')),
             });
           };
 

@@ -8,22 +8,10 @@ const changePasswordLimiter = createApiRateLimiter({
   maxRequests: 15,
   windowMs: 10 * 60 * 1000,
 });
-const loginIpLimiter = createApiRateLimiter({
-  scope: 'auth-login-ip',
-  maxRequests: Number(process.env.LOGIN_IP_RATE_LIMIT_MAX || 40),
-  windowMs: 5 * 60 * 1000,
-  useIpOnly: true,
-});
-const registerIpLimiter = createApiRateLimiter({
-  scope: 'auth-register-ip',
-  maxRequests: Number(process.env.REGISTER_IP_RATE_LIMIT_MAX || 25),
-  windowMs: 10 * 60 * 1000,
-  useIpOnly: true,
-});
 
 router.post('/login', authController.login);
-router.post('/login-key', loginIpLimiter, authController.loginWithApiKey);
-router.post('/2fa/verify-login', loginIpLimiter, authController.verify2faLogin);
+router.post('/login-key', authController.enforceLoginIpLimit, authController.loginWithApiKey);
+router.post('/2fa/verify-login', authController.enforceLoginIpLimit, authController.verify2faLogin);
 router.post('/register', authController.register);
 router.post('/logout', authController.logout);
 router.post('/logout-all', authenticate, authController.logoutAll);

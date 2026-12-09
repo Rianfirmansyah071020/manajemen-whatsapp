@@ -1131,7 +1131,7 @@ function resetTemplateFormFields() {
           state.templateOptions = [t, ...state.templateOptions];
         }
         renderTemplateDropdowns();
-        switchView('kirim');
+        switchView('kirim', 'single');
         const singleBody = byId('singleMessageBody');
         const singleSel = byId('singleTemplateSelect');
         const bulkBody = byId('bulkMessageBody');

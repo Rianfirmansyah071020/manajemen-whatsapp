@@ -73,6 +73,16 @@ function sanitizeProxyUrl(raw) {
   if (!parsed.hostname) {
     return { ok: false, error: 'Hostname proxyUrl wajib diisi' };
   }
+  const cleanHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    cleanHost === '169.254.169.254' ||
+    cleanHost === '169.254.170.2' ||
+    cleanHost.startsWith('169.254.') ||
+    cleanHost === 'metadata.google.internal' ||
+    cleanHost === 'metadata'
+  ) {
+    return { ok: false, error: 'Hostname/IP proxyUrl diblokir oleh kebijakan keamanan SSRF' };
+  }
   const portPart = parsed.port ? `:${parsed.port}` : '';
   const serverUrl = `${parsed.protocol}//${parsed.hostname}${portPart}`;
   const username = parsed.username ? decodeURIComponent(parsed.username) : '';

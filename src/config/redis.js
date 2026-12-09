@@ -143,21 +143,30 @@ function createBullMQConnection(onError, { commandClient = false } = {}) {
 
 async function pingRedis() {
   if (!redisAvailable) return false;
-  const conn = Array.from(trackedConnections).find((c) => c && c.status === 'ready');
-  if (conn && typeof conn.ping === 'function') {
-    try {
-      await Promise.race([
-        conn.ping(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('ping timeout')), 1500)),
-      ]);
-      return true;
-    } catch {
-      redisAvailable = false;
-      redisStatusReason = 'ping failed';
-      return false;
-    }
+  let conn = Array.from(trackedConnections).find((c) => c && c.status === 'ready');
+  if (!conn) {
+    conn = getSharedCommandClient();
   }
-  return redisAvailable;
+  if (!conn || typeof conn.ping !== 'function') {
+    return false;
+  }
+  let timer = null;
+  try {
+    await Promise.race([
+      conn.ping(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('ping timeout')), 1500);
+        if (typeof timer.unref === 'function') timer.unref();
+      }),
+    ]);
+    return true;
+  } catch {
+    redisAvailable = false;
+    redisStatusReason = 'ping failed';
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function getSharedCommandClient() {

@@ -8,16 +8,20 @@ const {
   isEncryptedSecret,
   encryptSecretWithKey,
   decryptSecretWithKey,
+  encryptBinaryBuffer,
+  decryptBinaryBuffer,
   hmacSha256HexWithKey,
 } = require('../src/utils/cryptoStore');
 
 /**
- * Safely rotate the AES-256-GCM master encryption key for all encrypted SQLite columns.
+ * Safely rotate the AES-256-GCM master encryption key for all encrypted SQLite columns
+ * and encrypted WABK1 backup archives.
  * Usage:
  *   OLD_DATA_ENCRYPTION_KEY="old" NEW_DATA_ENCRYPTION_KEY="new" node scripts/rotate-encryption-key.js [--dry-run]
  */
 async function rotateEncryptionKey({
   dbPath = process.env.SQLITE_DB_PATH || './data/gateway.db',
+  backupsDir = process.env.AUTO_BACKUP_DIR || process.env.BACKUP_DIR || null,
   oldSecret = process.env.OLD_DATA_ENCRYPTION_KEY,
   newSecret = process.env.NEW_DATA_ENCRYPTION_KEY,
   dryRun = process.argv.includes('--dry-run'),
@@ -52,6 +56,8 @@ async function rotateEncryptionKey({
       usersScanned: 0,
       usersUpdated: 0,
       webhookEndpointsUpdated: 0,
+      backupsScanned: 0,
+      backupsUpdated: 0,
       backupPath: null,
     };
 
@@ -128,10 +134,37 @@ async function rotateEncryptionKey({
       }
     }
 
+    const resolvedBackupDir = path.resolve(backupsDir || path.join(path.dirname(absPath), 'backups'));
+    const encryptedBackupsToRotate = [];
+    if (fs.existsSync(resolvedBackupDir)) {
+      for (const name of fs.readdirSync(resolvedBackupDir)) {
+        if (!name.endsWith('.enc')) continue;
+        const fullPath = path.join(resolvedBackupDir, name);
+        let st;
+        try {
+          st = fs.statSync(fullPath);
+        } catch {
+          continue;
+        }
+        if (!st.isFile()) continue;
+        const rawBuf = fs.readFileSync(fullPath);
+        if (rawBuf.subarray(0, 5).toString('utf8') !== 'WABK1') continue;
+        report.backupsScanned += 1;
+        let plainBuf;
+        try {
+          plainBuf = decryptBinaryBuffer(rawBuf, oldSecret);
+        } catch {
+          throw new Error(`Gagal mendekripsi file backup terenkripsi ${name} dengan OLD_DATA_ENCRYPTION_KEY.`);
+        }
+        encryptedBackupsToRotate.push({ fullPath, name, reencryptedBuf: encryptBinaryBuffer(plainBuf, newSecret) });
+      }
+    }
+
     if (dryRun) {
       report.sessionsUpdated = sessionUpdates.length;
       report.usersUpdated = userUpdates.length;
       report.webhookEndpointsUpdated = endpointUpdates.length;
+      report.backupsUpdated = encryptedBackupsToRotate.length;
       return report;
     }
 
@@ -171,9 +204,18 @@ async function rotateEncryptionKey({
     });
     tx();
 
+    for (const bk of encryptedBackupsToRotate) {
+      const tmpOut = `${bk.fullPath}.rot-${stamp}.tmp`;
+      const bakOut = `${bk.fullPath}.pre-rotation-${stamp}.bak`;
+      fs.writeFileSync(tmpOut, bk.reencryptedBuf);
+      fs.copyFileSync(bk.fullPath, bakOut);
+      fs.renameSync(tmpOut, bk.fullPath);
+    }
+
     report.sessionsUpdated = sessionUpdates.length;
     report.usersUpdated = userUpdates.length;
     report.webhookEndpointsUpdated = endpointUpdates.length;
+    report.backupsUpdated = encryptedBackupsToRotate.length;
     return report;
   } finally {
     db.close();
@@ -188,6 +230,8 @@ function parseCliArgs(argv = []) {
     else if (arg === '--help' || arg === '-h') parsed.help = true;
     else if (arg.startsWith('--db=')) parsed.dbPath = arg.slice(5);
     else if (arg === '--db' && argv[i + 1]) parsed.dbPath = argv[++i];
+    else if (arg.startsWith('--backups-dir=')) parsed.backupsDir = arg.slice(14);
+    else if (arg === '--backups-dir' && argv[i + 1]) parsed.backupsDir = argv[++i];
     else if (arg.startsWith('--old-key=')) parsed.oldSecret = arg.slice(10);
     else if (arg === '--old-key' && argv[i + 1]) parsed.oldSecret = argv[++i];
     else if (arg.startsWith('--new-key=')) parsed.newSecret = arg.slice(10);

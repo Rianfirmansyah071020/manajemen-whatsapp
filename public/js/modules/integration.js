@@ -533,6 +533,9 @@ export async function loadWebhookLogs(sessionId, page = 1) {
   }
 }
 
+let lastIntegWebhookSessionId = '';
+let integWebhookDirty = false;
+
 export async function renderIntegrationPanel() {
   const select = byId('integrationSessionSelect');
   const sid = select?.value || state.sessions[0]?.session_id || '';
@@ -543,12 +546,17 @@ export async function renderIntegrationPanel() {
   const testBtn = byId('btnTestWebhook');
 
   if (!session) {
+    lastIntegWebhookSessionId = '';
+    integWebhookDirty = false;
     byId('integApiKeyPreview').textContent = 'Belum ada sesi tersedia';
     if (byId('integWebhookStatusBox')) byId('integWebhookStatusBox').innerHTML = '';
     byId('apiSnippetBox').textContent = 'Buat sesi WhatsApp terlebih dahulu untuk melihat contoh integrasi.';
     if (copyBtn) copyBtn.disabled = true;
     if (rotateBtn) rotateBtn.disabled = true;
-    if (webhookInput) webhookInput.disabled = true;
+    if (webhookInput) {
+      webhookInput.disabled = true;
+      webhookInput.value = '';
+    }
     if (testBtn) testBtn.disabled = true;
     state.webhookLogs = [];
     renderWebhookLogs();
@@ -579,9 +587,12 @@ export async function renderIntegrationPanel() {
   if (rotateBtn) rotateBtn.disabled = !isOwnerOrAdmin;
   if (webhookInput) {
     webhookInput.disabled = !isOwnerOrAdmin;
-    if (!webhookInput.value) {
+    const switchedSession = lastIntegWebhookSessionId !== session.session_id;
+    if (switchedSession || !integWebhookDirty || document.activeElement !== webhookInput) {
       webhookInput.value = session.webhook_url || '';
+      integWebhookDirty = false;
     }
+    lastIntegWebhookSessionId = session.session_id;
   }
   if (testBtn) testBtn.disabled = !isOwnerOrAdmin;
   syncIntegTesterPanels();
@@ -992,9 +1003,15 @@ export function bindIntegrationEvents() {
 
   byId('integrationSessionSelect')?.addEventListener('change', (e) => {
     const session = state.sessions.find((s) => s.session_id === e.target.value);
+    lastIntegWebhookSessionId = e.target.value || '';
+    integWebhookDirty = false;
     byId('integWebhookUrlInput').value = session?.webhook_url || '';
     byId('webhookTestResult').classList.add('hidden');
     renderIntegrationPanel();
+  });
+
+  byId('integWebhookUrlInput')?.addEventListener('input', () => {
+    integWebhookDirty = true;
   });
 
   const debouncedWebhookFilter = debounce(() => {

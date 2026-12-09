@@ -11,7 +11,7 @@ const BackupService = require('../services/BackupService');
 const mediaStore = require('../utils/mediaStore');
 const { streamCsvExport } = require('../utils/csvStream');
 const { buildOpenApiSpec, buildPostmanCollection } = require('../utils/openapiSpec');
-const { sendServerError } = require('../utils/errorSanitizer');
+const { sendServerError, sanitizeClientErrorMessage } = require('../utils/errorSanitizer');
 const MessageComposer = require('../services/MessageComposerService');
 const { resolveLoggerDir } = require('../utils/logger');
 
@@ -581,9 +581,9 @@ async function restoreBackup(req, res) {
     return res.json({ success: true, data: result });
   } catch (err) {
     if (err.statusCode) {
-      return res.status(err.statusCode).json({ success: false, error: err.message });
+      return res.status(err.statusCode).json({ success: false, error: sanitizeClientErrorMessage(err) });
     }
-    return res.status(400).json({ success: false, error: err.message });
+    return res.status(400).json({ success: false, error: sanitizeClientErrorMessage(err, 'Restore backup gagal') });
   }
 }
 

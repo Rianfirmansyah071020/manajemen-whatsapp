@@ -2857,7 +2857,7 @@ export function bindSessionEvents() {
         window.LiveSelect?.syncSelect(singleSelect);
       }
       closeModal('groupsModal');
-      switchView('kirim');
+      switchView('kirim', 'single');
       const singleInput = byId('singleTargetInput');
       if (singleInput) singleInput.value = useBtn.dataset.groupUse;
       callbacks.applySinglePickedTarget?.({

@@ -23,6 +23,7 @@ import {
 } from './ui.js';
 import { apiFetch, downloadAuthorizedFile } from './api.js';
 import { switchView } from './router.js';
+import { whatsappToPreviewHtml } from './whatsappFormat.js';
 import { getTokenDefaultVarsMap, renderTokenChipBars, requestBackendVariations } from './automation.js';
 import { openInteractiveMapPicker } from './map-picker.js';
 import {
@@ -524,12 +525,7 @@ function getEstimatedSecondsPerMsg() {
 }
 
 function formatWhatsappPreviewHtml(rawText) {
-  let html = escapeHtml(String(rawText || ''));
-  html = html.replace(/`([^`\n]+)`/g, '<code class="px-1 py-0.5 rounded bg-black/15 font-mono text-xs">$1</code>');
-  html = html.replace(/\*([^\*\n]+)\*/g, '<strong>$1</strong>');
-  html = html.replace(/_([^_\n]+)_/g, '<em>$1</em>');
-  html = html.replace(/~([^~\n]+)~/g, '<del>$1</del>');
-  return html;
+  return whatsappToPreviewHtml(rawText);
 }
 
 export function renderSingleLivePreview() {

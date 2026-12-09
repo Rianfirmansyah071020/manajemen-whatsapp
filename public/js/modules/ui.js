@@ -266,7 +266,8 @@ function getFocusableInModal(modal) {
     'button:not([disabled]):not([tabindex="-1"])',
     'input:not([type="hidden"]):not([disabled]):not([tabindex="-1"])',
     'select:not([disabled]):not([tabindex="-1"]):not([aria-hidden="true"])',
-    'textarea:not([disabled]):not([tabindex="-1"])',
+    'textarea:not([disabled]):not([tabindex="-1"]):not([aria-hidden="true"])',
+    '[contenteditable="true"]:not([tabindex="-1"])',
     '[tabindex]:not([tabindex="-1"])',
   ].join(', ');
   return Array.from(modal.querySelectorAll(selector)).filter((el) => {

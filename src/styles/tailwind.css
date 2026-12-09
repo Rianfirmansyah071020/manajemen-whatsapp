@@ -600,6 +600,372 @@
     border-top-right-radius: 0 !important;
   }
 
+  .app-rte-shell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-control);
+    border-radius: 0.75rem;
+    overflow: hidden;
+    transition:
+      border-color 150ms ease,
+      background-color 150ms ease,
+      box-shadow 150ms ease;
+  }
+
+  .app-rte-shell:hover:not(.is-disabled) {
+    border-color: var(--text-secondary);
+  }
+
+  .app-rte-shell.is-focused:not(.is-disabled) {
+    border-color: var(--brand-primary);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+
+  .app-rte-shell.is-disabled {
+    opacity: 0.58;
+    cursor: not-allowed;
+  }
+
+  .app-rte-shell .app-format-toolbar {
+    border: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    border-radius: 0;
+    padding: 0.3125rem 0.5rem;
+    gap: 0.25rem;
+    background-color: var(--bg-subtle);
+  }
+
+  .app-rte-sep {
+    width: 1px;
+    height: 1.25rem;
+    margin: 0 0.2rem;
+    background-color: var(--border-subtle);
+    flex-shrink: 0;
+  }
+
+  .app-rte-btn {
+    min-height: 36px;
+    min-width: 36px;
+    padding: 0.25rem 0.45rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+    line-height: 1rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background-color: transparent;
+    border: 1px solid transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3rem;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) ease,
+      color var(--dur-fast) ease,
+      border-color var(--dur-fast) ease;
+  }
+
+  .app-rte-btn-pill {
+    padding: 0.25rem 0.625rem;
+  }
+
+  .app-rte-btn:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .app-rte-btn.is-active {
+    background-color: var(--brand-surface);
+    border-color: var(--brand-border-soft);
+    color: var(--brand-surface-text);
+  }
+
+  .app-rte-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .app-rte-mode-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.125rem;
+    border-radius: 0.5rem;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .app-rte-mode-btn {
+    min-height: 36px;
+    padding: 0.2rem 0.625rem;
+    border-radius: 0.375rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    background-color: transparent;
+    border: 0;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+  }
+
+  .app-rte-mode-btn.is-active {
+    background-color: var(--brand-primary);
+    color: var(--brand-ink);
+  }
+
+  .app-rte-compact-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.375rem;
+    padding: 0.25rem 0.5rem;
+    border-top: 1px solid var(--border-subtle);
+    background-color: var(--bg-subtle);
+  }
+
+  .app-rte-findbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.4375rem 0.625rem;
+    border-bottom: 1px solid var(--border-subtle);
+    background-color: var(--bg-subtle);
+  }
+
+  .app-rte-surface-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .app-rte-visual,
+  .app-rte-raw {
+    width: 100%;
+    padding: 0.625rem 0.875rem;
+    background-color: transparent;
+    color: var(--text-primary);
+    font-size: 0.875rem;
+    line-height: 1.45rem;
+    border: 0;
+    outline: none;
+    overflow-y: auto;
+    max-height: 22rem;
+    word-break: break-word;
+  }
+
+  .app-rte-shell.is-compact .app-rte-visual,
+  .app-rte-shell.is-compact .app-rte-raw {
+    font-size: 0.8125rem;
+    line-height: 1.35rem;
+    padding: 0.5rem 0.75rem;
+    max-height: 14rem;
+  }
+
+  .app-rte-raw {
+    resize: vertical;
+    font-size: 0.8125rem;
+  }
+
+  .app-rte-visual:empty::before {
+    content: attr(data-placeholder);
+    color: var(--text-muted);
+    opacity: 0.85;
+    pointer-events: none;
+    white-space: pre-wrap;
+  }
+
+  .app-rte-visual p {
+    margin: 0;
+  }
+
+  .app-rte-visual p[data-wa-variant-sep="1"] {
+    margin: 0.35rem 0;
+    padding: 0.125rem 0.5rem;
+    border-radius: 0.375rem;
+    border: 1px dashed var(--border-control);
+    background-color: var(--bg-subtle);
+    color: var(--text-muted);
+    font-family: "Cascadia Code", "Consolas", ui-monospace, SFMono-Regular, monospace;
+    font-size: 0.75rem;
+    text-align: center;
+  }
+
+  .app-rte-visual strong,
+  .app-rte-visual b {
+    font-weight: 700;
+  }
+
+  .app-rte-visual em,
+  .app-rte-visual i {
+    font-style: italic;
+  }
+
+  .app-rte-visual del,
+  .app-rte-visual s,
+  .app-rte-visual strike {
+    text-decoration: line-through;
+  }
+
+  .app-rte-visual code {
+    font-family: "Cascadia Code", "Consolas", ui-monospace, SFMono-Regular, monospace;
+    font-size: 0.82em;
+    padding: 0.08rem 0.35rem;
+    border-radius: 0.3rem;
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .app-rte-visual pre {
+    margin: 0.35rem 0;
+    padding: 0.55rem 0.75rem;
+    border-radius: 0.5rem;
+    background-color: var(--code-bg);
+    color: var(--code-text);
+    font-family: "Cascadia Code", "Consolas", ui-monospace, SFMono-Regular, monospace;
+    font-size: 0.8125rem;
+    line-height: 1.35rem;
+    white-space: pre-wrap;
+    overflow-x: auto;
+  }
+
+  .app-rte-visual pre code {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: inherit;
+  }
+
+  .app-rte-visual blockquote {
+    margin: 0.3rem 0;
+    padding: 0.25rem 0.75rem;
+    border-left: 3px solid var(--brand-primary);
+    background-color: var(--bg-subtle);
+    border-radius: 0 0.5rem 0.5rem 0;
+    color: var(--text-secondary);
+  }
+
+  .app-rte-visual ul {
+    margin: 0.25rem 0;
+    padding-left: 1.35rem;
+    list-style-type: disc;
+  }
+
+  .app-rte-visual ol {
+    margin: 0.25rem 0;
+    padding-left: 1.45rem;
+    list-style-type: decimal;
+  }
+
+  .app-rte-visual li {
+    margin: 0.08rem 0;
+  }
+
+  .app-rte-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.3125rem 0.75rem;
+    border-top: 1px solid var(--border-subtle);
+    background-color: var(--bg-subtle);
+  }
+
+  .app-rte-hidden-source {
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    overflow: hidden !important;
+    clip-path: inset(50%);
+  }
+
+  .app-rte-shell.is-fullscreen {
+    height: min(82vh, 760px);
+    box-shadow: var(--shadow-float);
+  }
+
+  .app-rte-shell.is-fullscreen .app-rte-visual,
+  .app-rte-shell.is-fullscreen .app-rte-raw {
+    flex: 1 1 auto;
+    min-height: 20rem;
+    max-height: none;
+  }
+
+  .app-swal-popup .app-rte-shell {
+    margin: 0.75rem 1.6rem 0.25rem;
+    width: auto;
+    text-align: left;
+  }
+
+  .app-rte-emoji-cell {
+    min-height: 36px;
+    min-width: 36px;
+    border-radius: 0.5rem;
+    font-size: 1.15rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    transition: background-color var(--dur-fast) ease, transform 120ms ease;
+  }
+
+  .app-rte-emoji-cell:hover {
+    background-color: var(--bg-hover);
+    transform: scale(1.1);
+  }
+
+  .app-rte-cat-pill {
+    min-height: 36px;
+    padding: 0.25rem 0.55rem;
+    border-radius: 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .app-rte-cat-pill.is-active {
+    background-color: var(--brand-surface);
+    border-color: var(--brand-primary);
+    color: var(--brand-surface-text);
+  }
+
+  @media (max-width: 639px), (pointer: coarse) {
+    .app-rte-btn,
+    .app-rte-mode-btn,
+    .app-rte-emoji-cell,
+    .app-rte-cat-pill {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+
+  ::highlight(wa-rte-find-match) {
+    background-color: rgba(251, 191, 36, 0.35);
+    color: inherit;
+  }
+
+  ::highlight(wa-rte-find-active) {
+    background-color: rgba(245, 158, 11, 0.7);
+    color: #0f172a;
+  }
+
   .app-dropzone {
     border: 1.5px dashed var(--border-control);
     border-radius: 0.875rem;

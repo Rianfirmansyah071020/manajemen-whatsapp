@@ -274,6 +274,7 @@
     inputValue = '',
     confirmButtonText = 'Simpan',
     inputType = 'text',
+    richEditor = false,
   } = {}) {
     if (window.Swal && typeof window.Swal.fire === 'function') {
       const res = await window.Swal.fire({
@@ -285,6 +286,23 @@
         showCancelButton: true,
         confirmButtonText,
         cancelButtonText: 'Batal',
+        didOpen: (popup) => {
+          if (richEditor && inputType === 'textarea' && window.RichTextEditor) {
+            const ta = popup.querySelector('textarea.swal2-textarea');
+            if (ta) {
+              ta.dataset.richEditor = 'compact';
+              ta.dataset.richSpintax = 'false';
+              window.RichTextEditor.enhanceTextarea(ta, { variant: 'compact' });
+            }
+          }
+        },
+        preConfirm: () => {
+          if (richEditor && inputType === 'textarea') {
+            const ta = window.Swal.getPopup()?.querySelector('textarea.swal2-textarea');
+            if (ta) return ta.value;
+          }
+          return undefined;
+        },
         customClass: {
           popup: 'app-swal-popup',
           title: 'app-swal-title',
@@ -307,7 +325,7 @@
         ${inputLabel ? `<p class="text-xs app-text-muted">${escapeHtml(inputLabel)}</p>` : ''}
         ${
           inputType === 'textarea'
-            ? `<textarea rows="3" class="app-textarea w-full text-xs" placeholder="${escapeHtml(inputPlaceholder)}">${escapeHtml(inputValue)}</textarea>`
+            ? `<textarea rows="3" ${richEditor ? 'data-rich-editor="compact" data-rich-spintax="false"' : ''} class="app-textarea w-full text-xs" placeholder="${escapeHtml(inputPlaceholder)}">${escapeHtml(inputValue)}</textarea>`
             : `<input type="text" class="app-input w-full text-xs" value="${escapeHtml(inputValue)}" placeholder="${escapeHtml(inputPlaceholder)}" />`
         }
         <div class="flex justify-end gap-2 pt-1">
@@ -317,6 +335,9 @@
       `;
       document.body.appendChild(dlg);
       const field = dlg.querySelector('input, textarea');
+      if (richEditor && inputType === 'textarea' && field && window.RichTextEditor) {
+        window.RichTextEditor.enhanceTextarea(field, { variant: 'compact' });
+      }
       const cleanup = (val) => {
         try {
           if (dlg.open) dlg.close();

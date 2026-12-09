@@ -803,6 +803,10 @@ export async function loadAutoReplies(page = 1) {
 
 function insertSnippetAtCursor(textareaEl, snippet) {
   if (!textareaEl || !snippet) return;
+  if (textareaEl.__richEditor) {
+    textareaEl.__richEditor.insertTextAtCursor(snippet);
+    return;
+  }
   const start = textareaEl.selectionStart ?? textareaEl.value.length;
   const end = textareaEl.selectionEnd ?? start;
   textareaEl.value = `${textareaEl.value.slice(0, start)}${snippet}${textareaEl.value.slice(end)}`;
@@ -1515,7 +1519,7 @@ function resetTemplateFormFields() {
               </div>
             </div>`
               : `
-            <textarea rows="2" data-step-field="prompt" data-step-idx="${idx}" aria-label="Teks balasan langkah ${idx + 1}" placeholder="Tulis pesan / pertanyaan langkah ini..." class="app-textarea text-xs">${escapeHtml(s.prompt || '')}</textarea>`
+            <textarea rows="2" data-rich-editor="compact" data-step-field="prompt" data-step-idx="${idx}" aria-label="Teks balasan langkah ${idx + 1}" placeholder="Tulis pesan / pertanyaan langkah ini..." class="app-textarea text-xs">${escapeHtml(s.prompt || '')}</textarea>`
           }
           ${
             type === 'question'

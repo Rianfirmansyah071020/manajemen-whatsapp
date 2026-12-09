@@ -3920,6 +3920,7 @@ export function bindHistoryEvents() {
       const promptedEdit = await promptDialogValue({
         title: 'Ubah Teks Pesan Terkirim',
         inputType: 'textarea',
+        richEditor: true,
         inputValue: prevText,
         inputLabel: 'Catatan: WhatsApp hanya mengizinkan edit dalam jendela waktu singkat.',
         confirmButtonText: 'Simpan Perubahan',
@@ -4025,27 +4026,45 @@ export function bindHistoryEvents() {
     const tpl = source.find((t) => String(t.id) === e.target.value);
     if (tpl) {
       const replyInput = byId('inboxReplyInput');
-      const val = String(replyInput.value || '');
       const body = String(tpl.body || '');
-      if (val && Number.isFinite(replyInput.selectionStart)) {
-        const start = replyInput.selectionStart;
-        const end = replyInput.selectionEnd ?? start;
-        replyInput.value = val.slice(0, start) + body + val.slice(end);
-        const caret = start + body.length;
-        replyInput.setSelectionRange(caret, caret);
+      if (replyInput.__richEditor) {
+        const ctx = replyInput.__richEditor.getCaretContext();
+        if (ctx.value) {
+          replyInput.__richEditor.replaceRange(ctx.caret, ctx.selectionEnd, body);
+        } else {
+          replyInput.value = body;
+          replyInput.focus();
+        }
       } else {
-        replyInput.value = body;
+        const val = String(replyInput.value || '');
+        if (val && Number.isFinite(replyInput.selectionStart)) {
+          const start = replyInput.selectionStart;
+          const end = replyInput.selectionEnd ?? start;
+          replyInput.value = val.slice(0, start) + body + val.slice(end);
+          const caret = start + body.length;
+          replyInput.setSelectionRange(caret, caret);
+        } else {
+          replyInput.value = body;
+        }
+        replyInput.focus();
       }
       const conv = state.inboxActiveConv;
       if (conv) saveInboxDraft(conv.session_id, conv.peer, replyInput.value);
-      replyInput.focus();
     }
   });
 
   function getSlashContext(replyInput) {
     if (!replyInput) return null;
-    const val = String(replyInput.value || '');
-    const caret = Number.isFinite(replyInput.selectionStart) ? replyInput.selectionStart : val.length;
+    let val;
+    let caret;
+    if (replyInput.__richEditor) {
+      const ctx = replyInput.__richEditor.getCaretContext();
+      val = String(ctx.value || '');
+      caret = Number.isFinite(ctx.caret) ? ctx.caret : val.length;
+    } else {
+      val = String(replyInput.value || '');
+      caret = Number.isFinite(replyInput.selectionStart) ? replyInput.selectionStart : val.length;
+    }
     const before = val.slice(0, caret);
     const match = before.match(/(?:^|\s)\/([^\s\n/]*)$/);
     if (!match) return null;
@@ -4102,11 +4121,15 @@ export function bindHistoryEvents() {
     const ctx = getSlashContext(replyInput);
     const chosen = ctx?.matches?.[idx];
     if (!chosen) return false;
-    const val = String(replyInput.value || '');
     const insertBody = String(chosen.body || '');
-    replyInput.value = val.slice(0, ctx.slashStart) + insertBody + val.slice(ctx.caret);
-    const nextCaret = ctx.slashStart + insertBody.length;
-    replyInput.setSelectionRange(nextCaret, nextCaret);
+    if (replyInput.__richEditor) {
+      replyInput.__richEditor.replaceRange(ctx.slashStart, ctx.caret, insertBody);
+    } else {
+      const val = String(replyInput.value || '');
+      replyInput.value = val.slice(0, ctx.slashStart) + insertBody + val.slice(ctx.caret);
+      const nextCaret = ctx.slashStart + insertBody.length;
+      replyInput.setSelectionRange(nextCaret, nextCaret);
+    }
     if (tplSelect && chosen.id != null) {
       tplSelect.value = String(chosen.id);
     }
@@ -4147,7 +4170,12 @@ export function bindHistoryEvents() {
   byId('inboxReplyInput')?.addEventListener('paste', async (e) => {
     const conv = state.inboxActiveConv;
     if (!conv) return;
-    const files = Array.from(e.clipboardData?.files || []);
+    const cbData = e.clipboardData || e.detail?.clipboardData;
+    const itemFiles = Array.from(cbData?.items || [])
+      .filter((it) => it.kind === 'file')
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    const files = cbData?.files?.length ? Array.from(cbData.files) : itemFiles;
     if (files.length === 0) return;
     e.preventDefault();
     await readFilesIntoMediaSlot(files, 'inbox', { maxMb: 10, maxItems: 10 });

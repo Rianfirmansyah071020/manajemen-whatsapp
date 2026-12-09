@@ -86,13 +86,8 @@ import {
   switchOtomasiSubtab,
 } from './modules/automation.js';
 import { bindIntegrationEvents, renderIntegrationPanel } from './modules/integration.js';
-import {
-  bindSystemEvents,
-  loadSystemAdminData,
-  loadUsersForAdmin,
-  resetUserForm,
-  switchSistemSubtab,
-} from './modules/system.js';
+import { bindSystemEvents, loadSystemAdminData, loadUsersForAdmin, resetUserForm, switchSistemSubtab } from './modules/system.js';
+import { RichTextEditor } from './modules/richTextEditor.js';
 
 const { debounce } = window.GwUtils;
 
@@ -377,6 +372,23 @@ async function init() {
   state.currentRoute = normalizeRoutePath(window.location.pathname);
   syncThemeUI();
   if (window.LiveSelect) window.LiveSelect.init();
+  RichTextEditor.registerTokenProvider((textareaEl) => {
+    const id = textareaEl?.id || '';
+    let sid = '';
+    if (id === 'singleMessageBody') sid = byId('singleSessionSelect')?.value || '';
+    else if (id === 'bulkMessageBody') sid = byId('bulkSessionSelect')?.value || '';
+    else if (id === 'campMessageBody') sid = byId('campSessionSelect')?.value || '';
+    else if (id === 'schedMessageBody') sid = byId('schedSessionSelect')?.value || '';
+    else if (id === 'templateBodyInput' || id === 'templateVariantsInput') sid = byId('templateSessionSelect')?.value || '';
+    else if (id === 'arReplyInput') sid = byId('arSessionSelect')?.value || '';
+    else if (id === 'inboxReplyInput') sid = state.inboxActiveConv?.session_id || '';
+    else if (id === 'integTestMessage') sid = byId('integrationSessionSelect')?.value || '';
+    else if (textareaEl?.dataset?.stepField === 'prompt') sid = byId('flowSessionSelect')?.value || '';
+    return (state.messageTokenOptions || [])
+      .filter((t) => !t.session_id || (sid && t.session_id === sid))
+      .sort((a, b) => (Number(a.sort_order ?? 100) - Number(b.sort_order ?? 100)) || (Number(a.id) - Number(b.id)));
+  });
+  RichTextEditor.init();
   bindTablistKeyboardNavigation(document);
 
   wireModuleBridges();

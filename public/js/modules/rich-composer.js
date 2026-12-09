@@ -794,6 +794,7 @@ export function syncComposerMode({
       bodyEl.removeAttribute('required');
     }
     bodyEl.placeholder = mediaMode ? captionPlaceholder : defaultPlaceholder;
+    bodyEl.__richEditor?.syncStateAttributes();
   }
   if (labelEl) {
     if (mediaMode) {
@@ -1219,10 +1220,16 @@ export function bindContactPresetTray({ trayEl, saveBtnEl, nameEl, phoneEl, orgE
 
 export function bindWaFormatToolbar({ toolbarEl, textareaEl }) {
   if (!toolbarEl || !textareaEl) return;
+  if (toolbarEl.dataset.rteManaged === '1') return;
   toolbarEl.addEventListener('click', (e) => {
+    if (toolbarEl.dataset.rteManaged === '1') return;
     const btn = e.target.closest('button[data-wa-fmt]');
     if (!btn || textareaEl.disabled) return;
     const fmt = btn.dataset.waFmt;
+    if (textareaEl.__richEditor) {
+      textareaEl.__richEditor.applyFormat(fmt === 'list' ? 'ul' : fmt);
+      return;
+    }
     const val = textareaEl.value || '';
     const start = textareaEl.selectionStart ?? val.length;
     const end = textareaEl.selectionEnd ?? val.length;
@@ -1292,11 +1299,12 @@ export function bindDropzoneAndPaste({ dropzoneEl, pasteTargetEl = null, fileInp
 
   const handlePaste = async (e) => {
     if (modeEl && modeEl.value !== 'file') return;
-    const items = Array.from(e.clipboardData?.items || []);
-    const files = items
+    const cbData = e.clipboardData || e.detail?.clipboardData;
+    const itemFiles = Array.from(cbData?.items || [])
       .filter((it) => it.kind === 'file')
       .map((it) => it.getAsFile())
       .filter(Boolean);
+    const files = cbData?.files?.length ? Array.from(cbData.files) : itemFiles;
     if (files.length === 0) return;
     e.preventDefault();
     await ingestFiles(files);

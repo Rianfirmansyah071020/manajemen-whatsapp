@@ -2010,7 +2010,7 @@
                           <button type="button" data-wa-fmt="list" title="Daftar (- item)" class="app-btn app-btn-xs app-btn-ghost">List</button>
                           <button type="button" data-wa-fmt="spintax" title="Sisip Spintax ({A|B})" class="app-btn app-btn-xs app-btn-ghost font-mono">{a|b}</button>
                         </div>
-                        <textarea id="singleMessageBody" rows="5" placeholder="Tulis pesan di sini..." class="app-textarea app-textarea-with-toolbar text-sm"></textarea>
+                        <textarea id="singleMessageBody" rows="5" data-rich-editor="full" data-rich-toolbar-id="singleFormatToolbar" placeholder="Tulis pesan di sini..." class="app-textarea app-textarea-with-toolbar text-sm"></textarea>
                         <p id="singleBodyWarnings" class="hidden mt-1.5 text-xs text-[var(--amber-text)] font-medium"></p>
                         <div id="singleVarChips" class="hidden flex flex-wrap items-center gap-1.5 mt-2"></div>
                         <div id="singleVariationsPreview" class="hidden mt-2 app-card p-3 text-xs space-y-1.5"></div>
@@ -2466,7 +2466,7 @@
                           <button type="button" data-wa-fmt="list" title="Daftar (- item)" class="app-btn app-btn-xs app-btn-ghost">List</button>
                           <button type="button" data-wa-fmt="spintax" title="Sisip Spintax ({A|B})" class="app-btn app-btn-xs app-btn-ghost font-mono">{a|b}</button>
                         </div>
-                        <textarea id="bulkMessageBody" rows="5" placeholder="{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, jadwal Anda di {{poli|Poliklinik}}." class="app-textarea app-textarea-with-toolbar text-sm"></textarea>
+                        <textarea id="bulkMessageBody" rows="5" data-rich-editor="full" data-rich-toolbar-id="bulkFormatToolbar" placeholder="{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, jadwal Anda di {{poli|Poliklinik}}." class="app-textarea app-textarea-with-toolbar text-sm"></textarea>
                       </div>
                       <p id="bulkBodyWarnings" class="hidden text-xs text-[var(--amber-text)] font-medium"></p>
                       <div id="bulkVariationsResult" class="hidden app-card p-3 text-xs space-y-1.5"></div>
@@ -2878,7 +2878,7 @@
                         <button type="button" data-wa-fmt="list" title="Daftar (- item)" class="app-btn app-btn-xs app-btn-ghost">List</button>
                         <button type="button" data-wa-fmt="spintax" title="Sisip Spintax ({A|B})" class="app-btn app-btn-xs app-btn-ghost font-mono">{a|b}</button>
                       </div>
-                      <textarea id="campMessageBody" rows="3" placeholder="{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, kami informasikan jadwal layanan {{keterangan|RSUD}}." class="app-textarea app-textarea-with-toolbar text-sm"></textarea>
+                      <textarea id="campMessageBody" rows="3" data-rich-editor="full" data-rich-toolbar-id="campFormatToolbar" placeholder="{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, kami informasikan jadwal layanan {{keterangan|RSUD}}." class="app-textarea app-textarea-with-toolbar text-sm"></textarea>
                     </div>
                     <div id="campVariationsPreview" class="hidden app-card p-3 text-xs space-y-1.5"></div>
                   </div>
@@ -3186,8 +3186,10 @@
                       <div class="flex flex-wrap items-center gap-1.5" data-token-strip-wrap="schedule">
                         <div id="schedTokensChipBar" class="flex flex-wrap items-center gap-1.5"></div>
                       </div>
-                      <div id="schedFormatToolbar" class="flex flex-wrap items-center gap-1"></div>
-                      <textarea id="schedMessageBody" rows="2" placeholder="Tulis isi pesan terjadwal..." class="app-textarea text-xs"></textarea>
+                      <div>
+                        <div id="schedFormatToolbar" class="app-format-toolbar flex flex-wrap items-center gap-1" role="toolbar" aria-label="Format teks WhatsApp jadwal"></div>
+                        <textarea id="schedMessageBody" rows="2" data-rich-editor="full" data-rich-toolbar-id="schedFormatToolbar" placeholder="Tulis isi pesan terjadwal..." class="app-textarea text-xs"></textarea>
+                      </div>
                     </div>
 
                     <div id="schedLocationBox" class="hidden space-y-2.5 text-xs">
@@ -3927,7 +3929,7 @@
                   <div id="inboxSlashSuggestions" class="hidden app-surface-elevated border border-[var(--border-control)] rounded-xl p-1.5 max-h-40 overflow-y-auto space-y-1 text-xs shadow-lg"></div>
                   <div class="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
                     <label for="inboxReplyInput" class="sr-only">Ketik balasan obrolan</label>
-                    <textarea id="inboxReplyInput" rows="2" placeholder="Ketik balasan (Enter kirim, Ctrl+V tempel gambar, tarik file, / template)..." disabled class="app-textarea flex-1 min-w-0 text-sm"></textarea>
+                    <textarea id="inboxReplyInput" rows="2" data-rich-editor="compact" data-rich-collapsible="true" data-rich-enter-submit="true" data-rich-spintax="false" placeholder="Ketik balasan (Enter kirim, Shift+Enter baris baru, Ctrl+V gambar, / template)..." disabled class="app-textarea flex-1 min-w-0 text-sm"></textarea>
                     <button type="submit" id="btnInboxSend" disabled class="app-btn app-btn-primary text-sm shrink-0">
                       <i data-lucide="send" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
                       <span>Kirim Balasan</span>
@@ -4004,11 +4006,11 @@
                 </div>
                 <div>
                   <label for="templateBodyInput" class="app-label">Isi Pesan Utama</label>
-                  <textarea id="templateBodyInput" rows="4" required placeholder="{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, jadwal kontrol Anda di {{poli|Poliklinik}}." class="app-textarea text-xs"></textarea>
+                  <textarea id="templateBodyInput" rows="4" required data-rich-editor="full" placeholder="{Halo|Selamat {{sapaan_waktu}}} {{nama|Bapak/Ibu}}, jadwal kontrol Anda di {{poli|Poliklinik}}." class="app-textarea text-xs"></textarea>
                 </div>
                 <div>
                   <label for="templateVariantsInput" class="app-label">Varian Tambahan (opsional, pisah baris <code class="font-mono">---</code>)</label>
-                  <textarea id="templateVariantsInput" rows="3" placeholder="{Assalamualaikum|Selamat {{sapaan_waktu}}} {{nama|Ibu/Bapak}}, kami ingatkan kontrol di {{poli|Poli}}.&#10;---&#10;Yth. {{nama|Bapak/Ibu}}, mohon hadir sesuai jadwal {{poli|layanan}} hari ini." class="app-textarea text-xs"></textarea>
+                  <textarea id="templateVariantsInput" rows="3" data-rich-editor="full" data-rich-variants="true" placeholder="{Assalamualaikum|Selamat {{sapaan_waktu}}} {{nama|Ibu/Bapak}}, kami ingatkan kontrol di {{poli|Poli}}.&#10;---&#10;Yth. {{nama|Bapak/Ibu}}, mohon hadir sesuai jadwal {{poli|layanan}} hari ini." class="app-textarea text-xs"></textarea>
                 </div>
                 <div id="templateVariationsPreview" class="hidden app-card p-3 text-xs space-y-1.5"></div>
                 <div class="flex flex-wrap justify-between gap-2 pt-1">
@@ -4088,7 +4090,7 @@
                   </div>
                   <div id="arTokensChipBar" class="flex flex-wrap gap-1.5"></div>
                   <label for="arReplyInput" class="app-label">Teks Balasan Otomatis</label>
-                  <textarea id="arReplyInput" rows="3" required placeholder="Tulis teks balasan otomatis..." class="app-textarea text-xs"></textarea>
+                  <textarea id="arReplyInput" rows="3" required data-rich-editor="full" placeholder="Tulis teks balasan otomatis..." class="app-textarea text-xs"></textarea>
                 </div>
                 <div class="space-y-2">
                   <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
@@ -4631,7 +4633,7 @@
 
                     <div data-integ-panel="text" class="space-y-2">
                       <label for="integTestMessage" class="app-label">Isi Pesan Teks (message)</label>
-                      <textarea id="integTestMessage" rows="3" class="app-textarea text-xs" placeholder="Notifikasi dari sistem eksternal...">Notifikasi antrean dari sistem eksternal</textarea>
+                      <textarea id="integTestMessage" rows="3" data-rich-editor="compact" data-rich-spintax="false" class="app-textarea text-xs" placeholder="Notifikasi dari sistem eksternal...">Notifikasi antrean dari sistem eksternal</textarea>
                     </div>
 
                     <div data-integ-panel="file" class="hidden space-y-2.5">
@@ -6098,7 +6100,7 @@ Reschedule</textarea>
         <form id="waStatusPostForm" class="app-subcard p-3.5 space-y-2.5 text-xs" novalidate>
           <div>
             <label for="waStatusTextInput" class="app-label">Teks / Caption Status</label>
-            <textarea id="waStatusTextInput" rows="2" placeholder="Informasi pelayanan hari ini..." class="app-textarea text-xs"></textarea>
+            <textarea id="waStatusTextInput" rows="2" data-rich-editor="compact" data-rich-spintax="false" placeholder="Informasi pelayanan hari ini..." class="app-textarea text-xs"></textarea>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div>

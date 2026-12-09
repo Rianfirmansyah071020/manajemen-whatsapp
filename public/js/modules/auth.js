@@ -102,6 +102,10 @@ export function resetAuthToLogin(toastMsg = null, nextRoute = null, resetViewCal
     clearInterval(state.qrTimer.timerId);
     state.qrTimer = { sessionId: null, expiresAt: 0, timerId: null };
   }
+  if (state.qrPollTimerId) {
+    clearInterval(state.qrPollTimerId);
+    state.qrPollTimerId = null;
+  }
 
   ['bulk', 'camp'].forEach((k) => {
     state.targetPickers[k].sessionId = '';

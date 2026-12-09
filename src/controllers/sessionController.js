@@ -777,20 +777,50 @@ async function getSessionQr(req, res) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
 
+    const runtimeBefore = SessionManager.getState(sessionId);
+    const effectiveBefore = runtimeBefore?.status || existing.status;
+    const isApiOnlyRole = String(process.env.GATEWAY_ROLE || 'all').trim().toLowerCase() === 'api';
+    const hasActiveRuntime =
+      Boolean(SessionManager.clients?.has?.(sessionId)) ||
+      Boolean(SessionManager.initLocks?.has?.(sessionId)) ||
+      Boolean(SessionManager.launchingClients?.has?.(sessionId));
+    const inactiveStatuses = [
+      'disconnected',
+      'stopped',
+      'qr_timeout',
+      'logged_out',
+      'error',
+      'auth_failed',
+      'hibernated',
+    ];
+    const isStaleTransitional =
+      !isApiOnlyRole &&
+      ['connecting', 'qr_ready', 'authenticated'].includes(effectiveBefore) &&
+      !hasActiveRuntime;
+
     if (
       String(req.query.autoStart || '') === 'true' &&
-      ['disconnected', 'stopped', 'qr_timeout', 'logged_out', 'error', 'auth_failed'].includes(existing.status)
+      (existing.driver_type || 'wwebjs') !== 'cloud_api' &&
+      (inactiveStatuses.includes(existing.status) ||
+        inactiveStatuses.includes(effectiveBefore) ||
+        isStaleTransitional)
     ) {
       await SessionManager.startSession(sessionId);
     }
 
     const state = SessionManager.getState(sessionId);
+    const currentStatus = state.status || existing.status;
+    const isQrReady = currentStatus === 'qr_ready' && Boolean(state.qrDataUrl);
     return res.json({
       success: true,
       data: {
         session_id: sessionId,
-        status: state.status || existing.status,
-        qrDataUrl: state.status === 'qr_ready' ? state.qrDataUrl : null,
+        status: currentStatus,
+        qrDataUrl: isQrReady ? state.qrDataUrl : null,
+        qrAttempt: isQrReady ? Number(state.qrRetries || 0) : 0,
+        qrMaxAttempts: Number(state.qrMaxAttempts || process.env.MAX_QR_RETRIES || 8),
+        qrExpiresAt: isQrReady ? state.qrExpiresAt || null : null,
+        qrIntervalSeconds: 20,
         loadingPercent: state.loadingPercent || 0,
         lastError: state.lastError || null,
       },

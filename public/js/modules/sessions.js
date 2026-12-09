@@ -1101,6 +1101,22 @@ export function patchSessionActivityUi(logRow) {
   });
 }
 
+let qrPollInFlight = false;
+let lastQrModalCache = { sessionId: null, qrDataUrl: null, qrMeta: null };
+
+function parseQrExpiresAtMs(rawExpiresAt, fallbackIntervalSec = 20) {
+  if (typeof rawExpiresAt === 'number' && Number.isFinite(rawExpiresAt) && rawExpiresAt > 0) {
+    return rawExpiresAt;
+  }
+  if (typeof rawExpiresAt === 'string' && rawExpiresAt.trim()) {
+    const asNum = Number(rawExpiresAt);
+    if (Number.isFinite(asNum) && asNum > 0) return asNum;
+    const parsed = Date.parse(rawExpiresAt);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return Date.now() + fallbackIntervalSec * 1000;
+}
+
 function stopQrCountdownTimer() {
   if (state.qrTimer?.timerId) {
     clearInterval(state.qrTimer.timerId);
@@ -1109,13 +1125,86 @@ function stopQrCountdownTimer() {
   byId('qrCountdownWrap')?.classList.add('hidden');
 }
 
-function startQrCountdownTimer(sessionId, payload = {}) {
-  stopQrCountdownTimer();
-  const intervalSec = Math.max(5, Number(payload.qrIntervalSeconds || 20));
-  const expiresAt = Number(payload.expiresAt) || Date.now() + intervalSec * 1000;
-  const attempt = Number(payload.attempt || 0);
-  const maxAttempts = Number(payload.maxAttempts || 0);
+function stopQrModalPolling() {
+  if (state.qrPollTimerId) {
+    clearInterval(state.qrPollTimerId);
+    state.qrPollTimerId = null;
+  }
+  qrPollInFlight = false;
+}
 
+function startQrModalPolling(sessionId) {
+  stopQrModalPolling();
+  const pollOnce = async () => {
+    if (state.activeQrSessionId !== sessionId || byId('qrModal')?.classList.contains('hidden')) {
+      stopQrModalPolling();
+      return;
+    }
+    if (qrPollInFlight) return;
+    qrPollInFlight = true;
+    const pollStartedAt = Date.now();
+    try {
+      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/qr`, {
+        timeoutMs: 8000,
+        keepAliveOnViewSwitch: true,
+      });
+      if (state.activeQrSessionId !== sessionId || byId('qrModal')?.classList.contains('hidden')) {
+        stopQrModalPolling();
+        return;
+      }
+      if ((state.lastQrUiEventAt || 0) > pollStartedAt) {
+        return;
+      }
+      const data = res?.data;
+      if (!data) return;
+      const target = state.sessions.find((s) => s.session_id === sessionId);
+      if (target) {
+        target.status = data.status;
+        target.runtime_status = data.status;
+        target.qrDataUrl = data.qrDataUrl || null;
+        target.hasQr = Boolean(data.qrDataUrl);
+        target.qrAttempt = data.qrAttempt || 0;
+        target.qrMaxAttempts = data.qrMaxAttempts || 0;
+        target.qrExpiresAt = data.qrExpiresAt || null;
+        target.loadingPercent = data.loadingPercent || 0;
+        target.lastError = data.lastError || null;
+      }
+      if (data.status === 'connected') {
+        stopQrModalPolling();
+        showToast(`Akun ${sessionId} terhubung`, 'success');
+        closeModal('qrModal');
+        loadSessions({ silent: true });
+        return;
+      }
+      updateQrModalView(sessionId, data.status, data.qrDataUrl, data.loadingPercent, data.lastError, data);
+      if (['qr_timeout', 'logged_out', 'auth_failed'].includes(data.status)) {
+        stopQrModalPolling();
+      }
+    } catch {
+      // Transient LAN/timeout errors during polling are retried on next interval tick.
+    } finally {
+      qrPollInFlight = false;
+    }
+  };
+  state.qrPollTimerId = setInterval(pollOnce, 2000);
+}
+
+function startQrCountdownTimer(sessionId, payload = {}) {
+  const intervalSec = Math.max(5, Number(payload.qrIntervalSeconds || 20));
+  const expiresAt = parseQrExpiresAtMs(payload.expiresAt ?? payload.qrExpiresAt, intervalSec);
+  const attempt = Number(payload.attempt ?? payload.qrAttempt ?? 0);
+  const maxAttempts = Number(payload.maxAttempts ?? payload.qrMaxAttempts ?? 0);
+
+  if (
+    state.qrTimer?.timerId &&
+    state.qrTimer.sessionId === sessionId &&
+    state.qrTimer.expiresAt === expiresAt &&
+    state.qrTimer.attempt === attempt
+  ) {
+    return;
+  }
+
+  stopQrCountdownTimer();
   const wrap = byId('qrCountdownWrap');
   const attemptEl = byId('qrAttemptText');
   const textEl = byId('qrCountdownText');
@@ -1146,6 +1235,7 @@ function startQrCountdownTimer(sessionId, payload = {}) {
   state.qrTimer = {
     sessionId,
     expiresAt,
+    attempt,
     timerId: setInterval(tick, 1000),
   };
 }
@@ -1189,21 +1279,34 @@ export function updateQrModalView(sessionId, status, qrDataUrl, loadingPercent =
   const subEl = byId('qrSubStatusText');
   if (sub) sub.textContent = `Sesi: ${sessionId} (${status})`;
 
-  if (status === 'qr_ready' && qrDataUrl) {
+  const resolvedQrUrl =
+    status === 'qr_ready'
+      ? qrDataUrl || (lastQrModalCache.sessionId === sessionId ? lastQrModalCache.qrDataUrl : null)
+      : null;
+  const resolvedMeta =
+    qrMeta || (status === 'qr_ready' && lastQrModalCache.sessionId === sessionId ? lastQrModalCache.qrMeta : null);
+
+  if (status === 'qr_ready' && resolvedQrUrl) {
+    lastQrModalCache = { sessionId, qrDataUrl: resolvedQrUrl, qrMeta: resolvedMeta };
     spinner?.classList.add('hidden');
-    img.src = qrDataUrl;
+    if (img.getAttribute('src') !== resolvedQrUrl) {
+      img.src = resolvedQrUrl;
+    }
     img.classList.remove('hidden');
     statusEl.textContent = 'Pindai QR Code ini dari aplikasi WhatsApp';
     subEl.textContent = 'WhatsApp > Perangkat Tertaut > Tautkan Perangkat';
-    startQrCountdownTimer(sessionId, qrMeta || {});
+    startQrCountdownTimer(sessionId, resolvedMeta || {});
   } else if (status === 'connected') {
+    lastQrModalCache = { sessionId: null, qrDataUrl: null, qrMeta: null };
     spinner?.classList.add('hidden');
     stopQrCountdownTimer();
+    stopQrModalPolling();
     img.classList.add('hidden');
     img.removeAttribute('src');
     statusEl.textContent = 'Akun sudah terhubung.';
     subEl.textContent = 'Sesi siap digunakan untuk mengirim dan menerima pesan.';
   } else if (status === 'authenticated') {
+    lastQrModalCache = { sessionId: null, qrDataUrl: null, qrMeta: null };
     spinner?.classList.remove('hidden');
     stopQrCountdownTimer();
     img.classList.add('hidden');
@@ -1211,6 +1314,7 @@ export function updateQrModalView(sessionId, status, qrDataUrl, loadingPercent =
     statusEl.textContent = `Autentikasi berhasil (${loadingPercent}%).`;
     subEl.textContent = 'Sedang menyinkronkan data sesi WhatsApp.';
   } else if (['qr_timeout', 'error', 'auth_failed'].includes(status)) {
+    lastQrModalCache = { sessionId: null, qrDataUrl: null, qrMeta: null };
     spinner?.classList.add('hidden');
     stopQrCountdownTimer();
     img.classList.add('hidden');
@@ -1218,26 +1322,43 @@ export function updateQrModalView(sessionId, status, qrDataUrl, loadingPercent =
     statusEl.textContent = lastError || 'Sesi tidak aktif atau QR kedaluwarsa.';
     subEl.textContent = 'Klik tombol Generate Ulang QR di bawah untuk memulai ulang.';
   } else {
+    lastQrModalCache = { sessionId: null, qrDataUrl: null, qrMeta: null };
     spinner?.classList.remove('hidden');
     stopQrCountdownTimer();
     img.classList.add('hidden');
     img.removeAttribute('src');
     statusEl.textContent = 'Menyiapkan instance browser WhatsApp...';
-    subEl.textContent = 'QR Code akan muncul otomatis dalam beberapa detik.';
+    subEl.textContent = lastError
+      ? `Menyambung ulang (${lastError}).`
+      : 'QR Code akan muncul otomatis dalam beberapa detik.';
   }
 }
 
 export async function openQrModal(sessionId) {
   state.activeQrSessionId = sessionId;
+  stopQrModalPolling();
+  lastQrModalCache = { sessionId: null, qrDataUrl: null, qrMeta: null };
   switchQrTabMode('scan');
   byId('qrPairingCodeBox')?.classList.add('hidden');
   byId('qrPairingError')?.classList.add('hidden');
   updateQrModalView(sessionId, 'connecting', null);
   openModal('qrModal');
   try {
-    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/qr?autoStart=true`);
+    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/qr?autoStart=true`, {
+      timeoutMs: 35000,
+    });
+    if (state.activeQrSessionId !== sessionId || byId('qrModal')?.classList.contains('hidden')) return;
     const data = res.data;
+    if (data.status === 'connected') {
+      showToast(`Akun ${sessionId} terhubung`, 'success');
+      closeModal('qrModal');
+      loadSessions({ silent: true });
+      return;
+    }
     updateQrModalView(sessionId, data.status, data.qrDataUrl, data.loadingPercent, data.lastError, data);
+    if (!['qr_timeout', 'logged_out', 'auth_failed'].includes(data.status)) {
+      startQrModalPolling(sessionId);
+    }
   } catch (err) {
     updateQrModalView(sessionId, 'error', null, 0, err.message);
   }
@@ -3369,13 +3490,22 @@ export function bindSessionEvents() {
   });
 
   byId('btnRegenerateQr')?.addEventListener('click', async () => {
-    if (!state.activeQrSessionId) return;
+    const sid = state.activeQrSessionId;
+    if (!sid) return;
+    stopQrModalPolling();
+    lastQrModalCache = { sessionId: null, qrDataUrl: null, qrMeta: null };
     switchQrTabMode('scan');
-    updateQrModalView(state.activeQrSessionId, 'connecting', null);
+    updateQrModalView(sid, 'connecting', null);
     try {
-      await apiFetch(`/api/sessions/${encodeURIComponent(state.activeQrSessionId)}/start`, { method: 'POST' });
+      await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/start`, {
+        method: 'POST',
+        timeoutMs: 35000,
+      });
+      if (state.activeQrSessionId === sid && !byId('qrModal')?.classList.contains('hidden')) {
+        startQrModalPolling(sid);
+      }
     } catch (err) {
-      updateQrModalView(state.activeQrSessionId, 'error', null, 0, err.message);
+      updateQrModalView(sid, 'error', null, 0, err.message);
     }
   });
 

@@ -406,12 +406,15 @@ class SessionManager {
   }
 
   async _destroyClientInstance(sessionId, targetClient = null) {
-    this._clearInitWatchdogTimer(sessionId);
-    this._clearAuthReadyTimers(sessionId);
     const client = targetClient || this.clients.get(sessionId);
+    const isActiveClient = !targetClient || this.clients.get(sessionId) === client;
+    if (isActiveClient) {
+      this._clearInitWatchdogTimer(sessionId);
+      this._clearAuthReadyTimers(sessionId);
+    }
     if (!client) return;
 
-    if (!targetClient || this.clients.get(sessionId) === client) {
+    if (isActiveClient) {
       this.clients.delete(sessionId);
     }
     try {
@@ -1948,10 +1951,11 @@ class SessionManager {
     const initPromise = (async () => {
       this._clearReconnectTimer(sessionId);
       const prevLaunch = this.launchingClients.get(sessionId);
-      if (prevLaunch) {
-        await prevLaunch.catch(() => {});
-      }
+      // Destroy superseded Chromium first so any hung waitForFunction aborts promptly before bounded drain.
       await this._destroyClientInstance(sessionId);
+      if (prevLaunch) {
+        await raceWithTimeout(prevLaunch.catch(() => {}), 3000, null);
+      }
       if (!this._isCurrentGeneration(sessionId, expectedGen) || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
         return sessionRecord;
       }

@@ -364,7 +364,17 @@ export function closeModal(modalId) {
     modal.removeEventListener('keydown', prevTrap);
     modalTrapListeners.delete(modal);
   }
-  if (modalId === 'qrModal') state.activeQrSessionId = null;
+  if (modalId === 'qrModal') {
+    state.activeQrSessionId = null;
+    if (state.qrTimer?.timerId) {
+      clearInterval(state.qrTimer.timerId);
+      state.qrTimer = { sessionId: null, expiresAt: 0, timerId: null };
+    }
+    if (state.qrPollTimerId) {
+      clearInterval(state.qrPollTimerId);
+      state.qrPollTimerId = null;
+    }
+  }
   if (modalId === 'groupsModal') state.activeGroupsModalSessionId = null;
   if (modalId === 'sessionAccessModal') state.activeAccessSessionId = null;
   if (modalId === 'mobileNavDrawer') {

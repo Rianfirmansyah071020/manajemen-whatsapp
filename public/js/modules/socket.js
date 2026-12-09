@@ -24,8 +24,9 @@ export function connectSocket() {
 
   const socket = window.io({
     ...(state.apiKey ? { auth: { apiKey: state.apiKey } } : {}),
-    reconnectionAttempts: 10,
-    reconnectionDelay: 2000,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 1500,
+    reconnectionDelayMax: 8000,
   });
 
   let hasConnectedOnce = false;
@@ -69,6 +70,7 @@ export function connectSocket() {
       handlers.renderSessions?.();
     }
     if (state.activeQrSessionId === payload.session_id) {
+      state.lastQrUiEventAt = Date.now();
       handlers.updateQrModalView?.(payload.session_id, 'qr_ready', payload.qrDataUrl, 0, '', payload);
     }
   });
@@ -108,12 +110,26 @@ export function connectSocket() {
     handlers.renderSessionSelects?.();
     handlers.renderOverviewMetrics?.();
     if (state.activeQrSessionId === payload.session_id) {
+      state.lastQrUiEventAt = Date.now();
+      if (payload.status === 'connected') {
+        closeModal('qrModal');
+        return;
+      }
+      const qrMeta =
+        payload.status === 'qr_ready'
+          ? {
+              attempt: payload.qrAttempt ?? state.sessions[idx]?.qrAttempt ?? 0,
+              maxAttempts: payload.qrMaxAttempts ?? state.sessions[idx]?.qrMaxAttempts ?? 0,
+              expiresAt: payload.qrExpiresAt || state.sessions[idx]?.qrExpiresAt || 0,
+            }
+          : null;
       handlers.updateQrModalView?.(
         payload.session_id,
         payload.status,
         payload.status === 'qr_ready' ? state.sessions[idx]?.qrDataUrl : null,
         payload.loadingPercent || 0,
-        payload.lastError
+        payload.lastError,
+        qrMeta
       );
     }
   });
@@ -140,7 +156,10 @@ export function connectSocket() {
       }
     }
     showToast(`Akun ${payload.session_id} terhubung (${payload.phone_number || 'OK'})`, 'success');
-    if (state.activeQrSessionId === payload.session_id) closeModal('qrModal');
+    if (state.activeQrSessionId === payload.session_id) {
+      state.lastQrUiEventAt = Date.now();
+      closeModal('qrModal');
+    }
   });
 
   socket.on('session:updated', (payload) => {

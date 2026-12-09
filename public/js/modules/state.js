@@ -221,6 +221,8 @@ export const state = {
   inboxSelectedPeers: new Set(),
   liveLogFilter: { level: 'all', q: '' },
   qrTimer: { sessionId: null, expiresAt: 0, timerId: null },
+  qrPollTimerId: null,
+  lastQrUiEventAt: 0,
   openApiSpec: null,
   targetPickers: {
     bulk: GwPicker.createPickerState(),

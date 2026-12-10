@@ -179,6 +179,7 @@ export function renderSessionSelects() {
 
   const logFilterEl = byId('logSessionFilter');
   const histSessionEl = byId('histSessionSelect');
+  const apiLogSessionEl = byId('apiLogSessionSelect');
   const arFilterEl = byId('arSessionFilter');
   const synSessEl = byId('synSessionSelect');
   const schedFilterEl = byId('schedSessionFilter');
@@ -186,6 +187,7 @@ export function renderSessionSelects() {
   const analyticsFilterEl = byId('analyticsSessionFilter');
   const prevLog = logFilterEl?.value || '';
   const prevHist = histSessionEl?.value || '';
+  const prevApiLogSess = apiLogSessionEl?.value || '';
   const prevArFilter = arFilterEl?.value || '';
   const prevSchedFilter = schedFilterEl?.value || '';
   const prevCampFilter = campFilterEl?.value || '';
@@ -206,6 +208,10 @@ export function renderSessionSelects() {
   if (histSessionEl) {
     histSessionEl.innerHTML = allOptions;
     if (state.sessions.some((s) => s.session_id === prevHist)) histSessionEl.value = prevHist;
+  }
+  if (apiLogSessionEl) {
+    apiLogSessionEl.innerHTML = allOptions;
+    if (state.sessions.some((s) => s.session_id === prevApiLogSess)) apiLogSessionEl.value = prevApiLogSess;
   }
   if (arFilterEl) {
     arFilterEl.innerHTML = allOptions;

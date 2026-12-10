@@ -394,7 +394,11 @@ class SessionManager {
           spec.filename || 'attachment'
         );
       } catch (fetchErr) {
-        if (fetchErr?.nonRetryable === undefined && /diblokir|tidak diizinkan|valid/i.test(fetchErr?.message || '')) {
+        if (
+          fetchErr?.nonRetryable === undefined &&
+          (/diblokir|tidak diizinkan|valid/i.test(fetchErr?.message || '') ||
+            (typeof WebhookService.isTlsCertificateError === 'function' && WebhookService.isTlsCertificateError(fetchErr)))
+        ) {
           fetchErr.nonRetryable = true;
         }
         throw fetchErr;

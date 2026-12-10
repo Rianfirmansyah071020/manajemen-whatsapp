@@ -124,6 +124,7 @@ function throttledTouchApiKey(keyId) {
 function resolveApiKeyCredential(rawKey, clientIp = null) {
   const cleanKey = String(rawKey || '').trim();
   if (!cleanKey) return null;
+  const rawFingerprint = String(hmacSha256Hex(cleanKey) || '').slice(0, 16) || null;
 
   const masterKey = process.env.MASTER_API_KEY;
   if (masterKey && AuthService.timingSafeEqualStr(cleanKey, masterKey)) {
@@ -134,6 +135,10 @@ function resolveApiKeyCredential(rawKey, clientIp = null) {
         role: 'master',
         sessionId: null,
         scopes: ['*'],
+        keyType: 'master_key',
+        keyPrefix: AuthService.maskApiKey(cleanKey, { isMaster: true }),
+        keyFingerprint: rawFingerprint,
+        apiKeyName: 'Master API Key',
         actor: 'apikey:master',
       },
     };
@@ -157,6 +162,8 @@ function resolveApiKeyCredential(rawKey, clientIp = null) {
     if (scopes.length === 0) {
       return { ok: false, error: 'API key tidak memiliki scope izin aktif' };
     }
+    const maskedScopedPrefix = AuthService.maskApiKey(cleanKey);
+    const scopedFingerprint = rawFingerprint || String(scopedKey.key_hash || '').slice(0, 16) || null;
     if (scopedKey.session_id) {
       const sess = db.getSessionById(scopedKey.session_id);
       if (!sess) {
@@ -182,6 +189,10 @@ function resolveApiKeyCredential(rawKey, clientIp = null) {
           session: sess,
           scopes,
           apiKeyId: scopedKey.id,
+          apiKeyName: scopedKey.name || 'Scoped API Key',
+          keyType: 'scoped_key',
+          keyPrefix: maskedScopedPrefix,
+          keyFingerprint: scopedFingerprint,
           actor: `apikey:${sess.session_id}#${scopedKey.id}`,
         },
       };
@@ -205,6 +216,10 @@ function resolveApiKeyCredential(rawKey, clientIp = null) {
           sessionId: null,
           scopes,
           apiKeyId: scopedKey.id,
+          apiKeyName: scopedKey.name || 'Scoped API Key',
+          keyType: 'scoped_key',
+          keyPrefix: maskedScopedPrefix,
+          keyFingerprint: scopedFingerprint,
           actor: `apikey:user:${owner.username}#${scopedKey.id}`,
         },
       };
@@ -221,6 +236,10 @@ function resolveApiKeyCredential(rawKey, clientIp = null) {
         sessionId: session.session_id,
         session,
         scopes: ['*'],
+        keyType: 'session_key',
+        keyPrefix: AuthService.maskApiKey(cleanKey),
+        keyFingerprint: rawFingerprint,
+        apiKeyName: session.account_name ? `Session: ${session.account_name}` : 'Session Key',
         actor: `apikey:${session.session_id}`,
       },
     };
@@ -231,7 +250,11 @@ function resolveApiKeyCredential(rawKey, clientIp = null) {
 
 function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, clientIp = null }) {
   if (apiKeyHeader) {
-    return resolveApiKeyCredential(apiKeyHeader, clientIp);
+    const resolved = resolveApiKeyCredential(apiKeyHeader, clientIp);
+    if (resolved?.ok && resolved.auth) {
+      resolved.auth.authChannel = 'x_api_key';
+    }
+    return resolved;
   }
 
   let bearerToken = '';
@@ -244,6 +267,9 @@ function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, client
     const resolvedKey = resolveApiKeyCredential(bearerToken, clientIp);
     if (resolvedKey && !resolvedKey.ok) {
       return { ok: false, error: resolvedKey.error || 'Invalid API key or token' };
+    }
+    if (resolvedKey?.ok && resolvedKey.auth) {
+      resolvedKey.auth.authChannel = 'bearer';
     }
     return resolvedKey || { ok: false, error: 'Invalid API key or token' };
   }
@@ -259,6 +285,8 @@ function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, client
     return { ok: false, error: 'Sesi login tidak valid atau kedaluwarsa' };
   }
 
+  const jwtChannel = bearerToken ? 'bearer' : 'apikey_cookie';
+
   if (payload.kind === 'apikey') {
     if (payload.role === 'master') {
       const masterKey = String(process.env.MASTER_API_KEY || '');
@@ -272,8 +300,13 @@ function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, client
           role: 'master',
           sessionId: null,
           scopes: ['*'],
+          keyType: 'master_key',
+          keyPrefix: 'master••••',
+          keyFingerprint: String(payload.kh || '').slice(0, 16) || null,
+          apiKeyName: 'Master API Key',
+          authChannel: jwtChannel,
           actor: payload.actor || 'apikey:master',
-          viaCookie: true,
+          viaCookie: !bearerToken,
         },
       };
     }
@@ -292,6 +325,8 @@ function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, client
       if (scopedKey.allowed_ips && !isIpAllowedByRule(clientIp, scopedKey.allowed_ips)) {
         return { ok: false, error: 'Alamat IP tidak diizinkan oleh API key ini' };
       }
+      const cookieScopedPrefix = scopedKey.key_prefix ? `${scopedKey.key_prefix}••••` : 'wa_ak_••••';
+      const cookieScopedFp = String(scopedKey.key_hash || '').slice(0, 16) || null;
       if (scopedKey.user_id) {
         const owner = db.getUserById(scopedKey.user_id);
         if (!owner || !owner.is_active) {
@@ -314,8 +349,13 @@ function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, client
               session: sess,
               scopes: scopedKey.scopes,
               apiKeyId: scopedKey.id,
+              apiKeyName: scopedKey.name || 'Scoped API Key',
+              keyType: 'scoped_key',
+              keyPrefix: cookieScopedPrefix,
+              keyFingerprint: cookieScopedFp,
+              authChannel: jwtChannel,
               actor: `apikey:${sess.session_id}#${scopedKey.id}`,
-              viaCookie: true,
+              viaCookie: !bearerToken,
             },
           };
         }
@@ -332,8 +372,13 @@ function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, client
             sessionId: null,
             scopes: scopedKey.scopes,
             apiKeyId: scopedKey.id,
+            apiKeyName: scopedKey.name || 'Scoped API Key',
+            keyType: 'scoped_key',
+            keyPrefix: cookieScopedPrefix,
+            keyFingerprint: cookieScopedFp,
+            authChannel: jwtChannel,
             actor: `apikey:user:${owner.username}#${scopedKey.id}`,
-            viaCookie: true,
+            viaCookie: !bearerToken,
           },
         };
       }
@@ -352,8 +397,13 @@ function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, client
           sessionId: sess.session_id,
           session: sess,
           scopes: ['*'],
+          keyType: 'session_key',
+          keyPrefix: AuthService.maskApiKey(sess.api_key),
+          keyFingerprint: String(hmacSha256Hex(sess.api_key) || payload.kh || '').slice(0, 16) || null,
+          apiKeyName: sess.account_name ? `Session: ${sess.account_name}` : 'Session Key',
+          authChannel: jwtChannel,
           actor: `apikey:${sess.session_id}`,
-          viaCookie: true,
+          viaCookie: !bearerToken,
         },
       };
     }
@@ -396,6 +446,11 @@ function resolveAuthFromRequest({ apiKeyHeader, authHeader, cookieHeader, client
       canCreateSessions: user.can_create_sessions,
       maxSessions: user.max_sessions,
       scopes: ['*'],
+      keyType: bearerToken ? 'bearer_jwt' : null,
+      keyPrefix: bearerToken ? 'bearer_jwt' : null,
+      keyFingerprint: null,
+      apiKeyName: bearerToken ? `JWT (${user.username})` : null,
+      authChannel: bearerToken ? 'bearer' : 'cookie_user',
       actor: `user:${user.username}`,
     },
   };

@@ -24,6 +24,7 @@ const { escapeHtml, formatStatusLabel, formatTime, formatWaitDuration, debounce,
 
 const historyTracker = createRequestTracker();
 const historyThreadTracker = createRequestTracker();
+const apiLogsTracker = createRequestTracker();
 const inboxListTracker = createRequestTracker();
 const inboxThreadTracker = createRequestTracker();
 let pendingBubbleAnimateId = null;
@@ -538,8 +539,16 @@ function openMessageDetailModal(logId) {
         </div>
         <div>
           <dt class="app-text-muted">Tipe &amp; Pemicu</dt>
-          <dd class="font-mono app-text-secondary mt-0.5">${escapeHtml(row.message_type || 'text')}${row.triggered_by ? ` | ${escapeHtml(row.triggered_by)}` : ''}</dd>
+          <dd class="font-mono app-text-secondary mt-0.5">${escapeHtml(row.message_type || 'text')}${row.triggered_by ? ` | ${escapeHtml(row.triggered_by)}` : ''}${row.source_channel ? ` (${escapeHtml(row.source_channel)})` : ''}</dd>
         </div>
+        ${
+          row.api_key_prefix
+            ? `<div>
+                 <dt class="app-text-muted">Kunci API Pemanggil</dt>
+                 <dd class="font-mono app-text-primary mt-0.5">${escapeHtml(row.api_key_prefix)}</dd>
+               </div>`
+            : ''
+        }
         <div>
           <dt class="app-text-muted">Lampiran (${mediaList.length})</dt>
           <dd class="font-mono app-text-secondary mt-0.5 break-all">${escapeHtml(mediaDesc)}</dd>
@@ -611,6 +620,7 @@ function getHistoryFilterParams() {
   return {
     q: byId('histQueryInput')?.value.trim() || '',
     session_id: byId('histSessionSelect')?.value || '',
+    source: byId('histSourceSelect')?.value || '',
     status: byId('histStatusSelect')?.value || '',
     direction: byId('histDirectionSelect')?.value || '',
     dateFrom: byId('histDateFrom')?.value || '',
@@ -1052,6 +1062,7 @@ export async function openHistoryPeerThread(peerKey, sessionId = '', { keepApply
   if (targetSessionId) params.set('session_id', targetSessionId);
   if (nextApplyFilters) {
     if (filters.q) params.set('q', filters.q);
+    if (filters.source) params.set('source', filters.source);
     if (filters.status) params.set('status', filters.status);
     if (filters.direction) params.set('direction', filters.direction);
     if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);
@@ -1171,6 +1182,7 @@ async function loadOlderHistoryThread() {
   if (targetSessionId) params.set('session_id', targetSessionId);
   if (applyFilters) {
     if (filters.q) params.set('q', filters.q);
+    if (filters.source) params.set('source', filters.source);
     if (filters.status) params.set('status', filters.status);
     if (filters.direction) params.set('direction', filters.direction);
     if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);
@@ -1330,8 +1342,17 @@ export function renderHistoryTable() {
             <div class="flex flex-wrap items-center gap-1.5">
               ${dirBadge}
               <span class="font-mono font-medium app-text-primary">${escapeHtml(row.session_id)}</span>
+              ${
+                row.source_channel === 'api' || String(row.triggered_by || '').startsWith('apikey:')
+                  ? '<span class="app-badge app-badge-sky text-[11px]">API</span>'
+                  : ''
+              }
             </div>
-            ${row.triggered_by ? `<div class="mt-0.5 font-mono text-[11px] app-text-muted">${escapeHtml(row.triggered_by)}</div>` : ''}
+            ${
+              row.triggered_by || row.api_key_prefix
+                ? `<div class="mt-0.5 font-mono text-[11px] app-text-muted">${escapeHtml(row.triggered_by || '')}${row.api_key_prefix ? ` (${escapeHtml(row.api_key_prefix)})` : ''}</div>`
+                : ''
+            }
           </td>
           <td class="font-mono break-all min-w-[140px]">
             <div class="app-text-primary">${escapeHtml(row.target_number)}</div>
@@ -1412,6 +1433,7 @@ export async function loadHistoryTable(page = 1) {
 
   if (filters.q) params.set('q', filters.q);
   if (filters.session_id) params.set('session_id', filters.session_id);
+  if (filters.source) params.set('source', filters.source);
   if (filters.status) params.set('status', filters.status);
   if (filters.direction) params.set('direction', filters.direction);
   if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);
@@ -1437,6 +1459,7 @@ export async function loadHistoryTable(page = 1) {
       if (
         !filters.q &&
         !filters.session_id &&
+        !filters.source &&
         !filters.status &&
         !filters.direction &&
         !filters.dateFrom &&
@@ -1465,6 +1488,7 @@ export async function loadHistoryTable(page = 1) {
       if (
         !filters.q &&
         !filters.session_id &&
+        !filters.source &&
         !filters.status &&
         !filters.direction &&
         !filters.dateFrom &&
@@ -1519,26 +1543,372 @@ export async function loadHistoryTable(page = 1) {
   }
 }
 
-export function switchRiwayatSubtab(subtab, { skipInboxLoad = false } = {}) {
-  state.activeRiwayatSubtab = subtab === 'inbox' ? 'inbox' : 'main';
+function formatApiKeyTypeBadge(keyType) {
+  switch (keyType) {
+    case 'session_key':
+      return '<span class="app-badge app-badge-emerald text-[11px]">Session Key (wa_sk)</span>';
+    case 'scoped_key':
+      return '<span class="app-badge app-badge-indigo text-[11px]">Scoped Key (wa_ak)</span>';
+    case 'master_key':
+      return '<span class="app-badge app-badge-amber text-[11px]">Master Key</span>';
+    case 'bearer_jwt':
+      return '<span class="app-badge app-badge-sky text-[11px]">Bearer JWT</span>';
+    case 'invalid_key':
+      return '<span class="app-badge app-badge-danger text-[11px]">Key Tidak Valid</span>';
+    case 'none':
+      return '<span class="app-badge app-badge-neutral text-[11px]">Tanpa Key</span>';
+    default:
+      return `<span class="app-badge app-badge-neutral text-[11px]">${escapeHtml(keyType || '-')}</span>`;
+  }
+}
+
+function getApiOutcomeBadge(row) {
+  const status = Number(row.http_status || 0);
+  if (row.outcome === 'deduplicated') {
+    return `<span class="app-badge app-badge-sky font-mono text-[11px]">HTTP ${status} (Deduplikasi)</span>`;
+  }
+  if (status >= 200 && status < 300) {
+    return `<span class="app-badge app-badge-emerald font-mono text-[11px]">HTTP ${status} (Diterima)</span>`;
+  }
+  if (status >= 400 && status < 500) {
+    return `<span class="app-badge app-badge-amber font-mono text-[11px]">HTTP ${status} (Ditolak)</span>`;
+  }
+  return `<span class="app-badge app-badge-danger font-mono text-[11px]">HTTP ${status || 500} (Error)</span>`;
+}
+
+function renderApiWaStatusCell(row) {
+  if (row.recipient_count > 1 && row.bulk_status_counts) {
+    const c = row.bulk_status_counts;
+    const sentOk = Number(c.sent || 0) + Number(c.delivered || 0) + Number(c.read || 0) + Number(c.played || 0);
+    return `
+      <div class="text-[11px] font-mono tabular-nums space-y-0.5">
+        <span class="app-badge app-badge-sky">Bulk ${sentOk}/${c.total} terkirim</span>
+        ${c.failed > 0 ? `<div class="text-[var(--danger-text)]">Gagal: ${c.failed}</div>` : ''}
+      </div>
+    `;
+  }
+  if (row.wa_status) {
+    return `<span class="${getMsgStatusBadgeClass(row.wa_status)}">${escapeHtml(formatStatusLabel(row.wa_status))}</span>`;
+  }
+  if (row.outcome === 'rejected' || row.outcome === 'error') {
+    return '<span class="text-[11px] app-text-muted">Tidak masuk antrean</span>';
+  }
+  return '<span class="text-[11px] app-text-muted">-</span>';
+}
+
+function getApiLogFilterParams() {
+  return {
+    q: byId('apiLogQueryInput')?.value.trim() || '',
+    session_id: byId('apiLogSessionSelect')?.value || '',
+    key_type: byId('apiLogKeyTypeSelect')?.value || '',
+    outcome: byId('apiLogOutcomeSelect')?.value || '',
+    wa_status: byId('apiLogWaStatusSelect')?.value || '',
+    dateFrom: byId('apiLogDateFrom')?.value || '',
+    dateTo: byId('apiLogDateTo')?.value || '',
+  };
+}
+
+function renderApiLogsSummary() {
+  const s = state.apiLogsSummary || {};
+  const setTxt = (id, val) => {
+    const el = byId(id);
+    if (el) el.textContent = val;
+  };
+  setTxt('apiStatTotal', String(s.totalRequests || 0));
+  setTxt('apiStatAvgLatency', `Rata-rata ${s.avgDurationMs || 0} ms`);
+  setTxt('apiStatAccepted', String((s.acceptedCount || 0) + (s.deduplicatedCount || 0)));
+  setTxt('apiStatDeduplicated', `Deduplikasi: ${s.deduplicatedCount || 0}`);
+  setTxt('apiStatWaDelivered', String(s.waDeliveredCount || 0));
+  setTxt('apiStatWaFailed', `Gagal kirim WA: ${s.waFailedCount || 0}`);
+  setTxt('apiStatRejected', String((s.rejectedCount || 0) + (s.errorCount || 0)));
+  const top = Array.isArray(s.topKeys) && s.topKeys.length > 0 ? s.topKeys[0] : null;
+  setTxt('apiStatTopKey', top ? `Terbanyak: ${top.key_prefix} (${top.requestCount}x)` : 'Kunci terbanyak: -');
+}
+
+export function renderApiSendLogs() {
+  renderApiLogsSummary();
+  const p = state.apiLogsPagination;
+  syncPaginationBar(byId('apiSendLogsPaginationBar'), p, state.apiLogs.length, 'log API');
+
+  const topLabel = byId('apiLogsTotalLabel');
+  if (topLabel) {
+    if ((p.total || 0) === 0) {
+      topLabel.textContent = '0 permintaan API tercatat sesuai filter.';
+    } else {
+      const start = (p.page - 1) * p.limit + 1;
+      const end = start + Math.max(0, state.apiLogs.length - 1);
+      topLabel.textContent = `Menampilkan ${start}-${end} dari ${p.total} permintaan API.`;
+    }
+  }
+
+  const container = byId('apiSendLogsContainer');
+  if (!container) return;
+  if (!Array.isArray(state.apiLogs) || state.apiLogs.length === 0) {
+    container.innerHTML =
+      '<p class="text-xs app-text-muted py-8 text-center rounded-lg border border-dashed border-[var(--border-subtle)]">Belum ada catatan pengiriman chat melalui API yang cocok dengan filter.</p>';
+    return;
+  }
+
+  const rowsHtml = state.apiLogs
+    .map((row) => {
+      const preview = String(row.content_preview || '').trim();
+      const shortPreview = preview.length > 90 ? `${preview.slice(0, 87)}...` : preview || '-';
+      const keyLabel = row.key_prefix
+        ? `<div class="font-mono text-[11px] app-text-primary mt-0.5">${escapeHtml(row.key_prefix)}${row.api_key_name ? ` <span class="app-text-muted">(${escapeHtml(row.api_key_name)})</span>` : ''}</div>`
+        : '';
+      const callerMeta = `<div class="text-[11px] font-mono app-text-muted mt-0.5">IP: ${escapeHtml(row.ip_address || '-')} | ${escapeHtml(row.auth_channel || '-')}</div>`;
+      const errNote = row.error_message
+        ? `<div class="mt-1 text-[11px] font-medium text-[var(--danger-text)] break-words">${escapeHtml(row.error_message)}</div>`
+        : row.wa_error_message
+          ? `<div class="mt-1 text-[11px] font-medium text-[var(--danger-text)] break-words">WA Error: ${escapeHtml(row.wa_error_message)}</div>`
+          : '';
+      return `
+        <tr>
+          <td class="font-mono whitespace-nowrap tabular-nums">
+            <div class="font-semibold app-text-primary">#${row.id}</div>
+            <div class="text-[11px] app-text-muted">${escapeHtml(formatTime(row.created_at))}</div>
+            <div class="text-[11px] app-text-muted">${Number(row.duration_ms || 0)} ms</div>
+          </td>
+          <td class="whitespace-nowrap">
+            <div class="font-mono font-semibold app-text-primary">${escapeHtml(row.session_id || '-')}</div>
+            <div class="font-mono text-[11px] app-text-secondary">${escapeHtml(row.endpoint)}</div>
+            ${row.request_id ? `<div class="font-mono text-[11px] app-text-muted truncate max-w-[150px]" title="${escapeHtml(row.request_id)}">req: ${escapeHtml(row.request_id)}</div>` : ''}
+          </td>
+          <td class="min-w-[190px]">
+            <div class="flex flex-wrap items-center gap-1">${formatApiKeyTypeBadge(row.key_type)}</div>
+            ${keyLabel}
+            ${callerMeta}
+          </td>
+          <td class="min-w-[190px] max-w-xs">
+            <div class="font-mono text-xs app-text-primary break-all">${escapeHtml(row.target_number || '-')}${row.recipient_count > 1 ? ` <span class="app-badge app-badge-neutral text-[11px]">${row.recipient_count} tujuan</span>` : ''}</div>
+            <p class="text-[11px] app-text-secondary break-words mt-0.5">${row.message_type ? `<span class="font-mono">[${escapeHtml(row.message_type)}]</span> ` : ''}${escapeHtml(shortPreview)}</p>
+            ${errNote}
+          </td>
+          <td class="whitespace-nowrap space-y-1">
+            <div>${getApiOutcomeBadge(row)}</div>
+            <div>${renderApiWaStatusCell(row)}</div>
+          </td>
+          <td class="whitespace-nowrap">
+            <button type="button" data-detail-api-log="${row.id}" class="app-btn app-btn-xs app-btn-secondary">Detail</button>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="app-table-wrap app-scroll-thin">
+      <table class="app-table">
+        <thead>
+          <tr>
+            <th>ID &amp; Waktu</th>
+            <th>Sesi &amp; Endpoint</th>
+            <th>Kunci API &amp; Pemanggil</th>
+            <th>Tujuan &amp; Isi</th>
+            <th>HTTP &amp; Status WA</th>
+            <th>Aksi</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+  refreshIcons(container);
+}
+
+export async function loadApiSendLogs(page = 1) {
+  const token = apiLogsTracker.next();
+  const container = byId('apiSendLogsContainer');
+  if (container && state.apiLogs.length === 0) {
+    container.innerHTML = '<p class="text-xs app-text-muted py-6 text-center">Memuat log pengiriman API...</p>';
+  }
+
+  const limit = Number(state.apiLogsPagination.limit) || 25;
+  const filters = getApiLogFilterParams();
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  if (filters.q) params.set('q', filters.q);
+  if (filters.session_id) params.set('session_id', filters.session_id);
+  if (filters.key_type) params.set('key_type', filters.key_type);
+  if (filters.outcome) params.set('outcome', filters.outcome);
+  if (filters.wa_status) params.set('wa_status', filters.wa_status);
+  if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);
+  if (filters.dateTo) params.set('dateTo', filters.dateTo);
+
+  try {
+    const res = await apiFetch(`/api/messages/api-logs?${params.toString()}`, {
+      signal: apiLogsTracker.signal(),
+    });
+    if (!apiLogsTracker.isLatest(token)) return;
+    state.apiLogs = Array.isArray(res.data) ? res.data : [];
+    state.apiLogsSummary = res.summary || null;
+    state.apiLogsPagination = res.pagination || {
+      total: state.apiLogs.length,
+      page,
+      limit,
+      totalPages: 1,
+    };
+    renderApiSendLogs();
+  } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !apiLogsTracker.isLatest(token)) return;
+    if (container) {
+      container.innerHTML = `<p class="text-xs text-[var(--danger-text)] p-3">Gagal memuat log kirim API: ${escapeHtml(err.message)}</p>`;
+    }
+  }
+}
+
+async function openApiLogDetailModal(apiLogId) {
+  const titleEl = byId('apiLogDetailTitle');
+  const bodyEl = byId('apiLogDetailBody');
+  if (!bodyEl) return;
+  if (titleEl) titleEl.textContent = `Detail Request API #${apiLogId}`;
+  bodyEl.innerHTML = '<p class="text-xs app-text-muted py-4">Memuat detail request...</p>';
+  openModal('apiLogDetailModal');
+
+  try {
+    const res = await apiFetch(`/api/messages/api-logs/${encodeURIComponent(apiLogId)}`);
+    const row = res.data;
+    if (!row) {
+      bodyEl.innerHTML = '<p class="text-xs app-text-muted">Data log tidak ditemukan.</p>';
+      return;
+    }
+    const linkedList = Array.isArray(row.linked_messages) ? row.linked_messages : [];
+    const linkedMarkup =
+      linkedList.length > 0
+        ? `
+          <div class="space-y-1.5">
+            <p class="text-xs font-semibold app-text-secondary">Status Pengiriman WhatsApp Terkait (${linkedList.length})</p>
+            <div class="app-subcard p-2.5 max-h-48 overflow-y-auto app-scroll-thin space-y-1.5 text-[11px]">
+              ${linkedList
+                .map(
+                  (m) => `
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] last:border-0 pb-1 last:pb-0">
+                      <span class="font-mono app-text-primary">#${m.id} → ${escapeHtml(m.target_number)}</span>
+                      <span class="${getMsgStatusBadgeClass(m.status)}">${escapeHtml(formatStatusLabel(m.status))}</span>
+                    </div>
+                  `
+                )
+                .join('')}
+            </div>
+          </div>`
+        : '';
+
+    bodyEl.innerHTML = `
+      <dl class="app-subcard p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs">
+        <div>
+          <dt class="app-text-muted">Waktu Request &amp; Latensi</dt>
+          <dd class="font-mono app-text-primary mt-0.5 tabular-nums">${escapeHtml(formatTime(row.created_at))} (${Number(row.duration_ms || 0)} ms)</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Endpoint &amp; Hasil HTTP</dt>
+          <dd class="mt-0.5 flex flex-wrap items-center gap-1.5"><span class="font-mono app-text-primary">${escapeHtml(row.endpoint)}</span> ${getApiOutcomeBadge(row)}</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Sesi Target</dt>
+          <dd class="font-mono font-semibold app-text-primary mt-0.5">${escapeHtml(row.session_id || '-')}</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Jenis Kunci &amp; Prefix</dt>
+          <dd class="mt-0.5 space-y-0.5">${formatApiKeyTypeBadge(row.key_type)} ${row.key_prefix ? `<span class="font-mono app-text-primary ml-1">${escapeHtml(row.key_prefix)}</span>` : ''}${row.api_key_name ? `<div class="text-[11px] app-text-muted">${escapeHtml(row.api_key_name)}</div>` : ''}</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">IP Pemanggil &amp; Channel</dt>
+          <dd class="font-mono app-text-secondary mt-0.5">${escapeHtml(row.ip_address || '-')} | ${escapeHtml(row.auth_channel || '-')}</dd>
+        </div>
+        <div>
+          <dt class="app-text-muted">Request ID &amp; Job ID</dt>
+          <dd class="font-mono app-text-secondary mt-0.5 break-all">${escapeHtml(row.request_id || '-')} / ${escapeHtml(row.job_id || '-')}</dd>
+        </div>
+        <div class="sm:col-span-2">
+          <dt class="app-text-muted">User-Agent Pemanggil</dt>
+          <dd class="font-mono text-[11px] app-text-muted mt-0.5 break-all">${escapeHtml(row.user_agent || '-')}</dd>
+        </div>
+      </dl>
+      ${
+        row.content_preview
+          ? `<div class="space-y-1.5">
+               <p class="text-xs font-semibold app-text-secondary">Cuplikan Pesan (${escapeHtml(row.message_type || '-')})</p>
+               <div class="app-subcard p-3 text-xs app-text-primary whitespace-pre-wrap break-words">${escapeHtml(row.content_preview)}</div>
+             </div>`
+          : ''
+      }
+      ${
+        row.error_message
+          ? `<div class="app-alert-danger p-3 text-xs font-medium break-words">Error API: ${escapeHtml(row.error_message)}</div>`
+          : ''
+      }
+      ${linkedMarkup}
+    `;
+  } catch (err) {
+    bodyEl.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-3">Gagal memuat detail log API: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+const scheduleApiLogsRefresh = debounce(() => {
+  if (state.authType && state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'api-logs') {
+    loadApiSendLogs(state.apiLogsPagination?.page || 1);
+  }
+}, 400);
+
+export function handleLiveApiSendLogged(entry) {
+  if (!entry) return;
+  if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'api-logs') {
+    scheduleApiLogsRefresh();
+  }
+}
+
+export function handleLiveMessageStatusForApiLogs(logRow) {
+  if (!logRow || !Array.isArray(state.apiLogs) || state.apiLogs.length === 0) return;
+  let patched = false;
+  for (const row of state.apiLogs) {
+    if (Number(row.log_id) === Number(logRow.id)) {
+      row.wa_status = logRow.status;
+      row.wa_error_message = logRow.error_message || null;
+      row.wa_message_id = logRow.wa_message_id || row.wa_message_id;
+      patched = true;
+    } else if (Array.isArray(row.log_ids) && row.log_ids.includes(Number(logRow.id))) {
+      scheduleApiLogsRefresh();
+      return;
+    }
+  }
+  if (patched && state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'api-logs') {
+    renderApiSendLogs();
+  }
+}
+
+export function switchRiwayatSubtab(subtab, { skipInboxLoad = false, skipApiLogsLoad = false } = {}) {
+  const normalized = subtab === 'inbox' ? 'inbox' : subtab === 'api-logs' ? 'api-logs' : 'main';
+  state.activeRiwayatSubtab = normalized;
   if (state.activeView === 'riwayat') syncDashboardHash('riwayat', state.activeRiwayatSubtab);
-  const isInbox = state.activeRiwayatSubtab === 'inbox';
   const mainPanel = byId('riwayatMainPanel');
   const inboxPanel = byId('riwayatInboxPanel');
+  const apiLogsPanel = byId('riwayatApiLogsPanel');
   const mainWasHidden = mainPanel?.classList.contains('hidden');
   const inboxWasHidden = inboxPanel?.classList.contains('hidden');
-  mainPanel?.classList.toggle('hidden', isInbox);
-  inboxPanel?.classList.toggle('hidden', !isInbox);
-  if (!isInbox && mainWasHidden) animatePanelEntrance(mainPanel);
-  if (isInbox && inboxWasHidden) animatePanelEntrance(inboxPanel);
+  const apiWasHidden = apiLogsPanel?.classList.contains('hidden');
+  mainPanel?.classList.toggle('hidden', normalized !== 'main');
+  inboxPanel?.classList.toggle('hidden', normalized !== 'inbox');
+  apiLogsPanel?.classList.toggle('hidden', normalized !== 'api-logs');
+  if (normalized === 'main' && mainWasHidden) animatePanelEntrance(mainPanel);
+  if (normalized === 'inbox' && inboxWasHidden) animatePanelEntrance(inboxPanel);
+  if (normalized === 'api-logs' && apiWasHidden) animatePanelEntrance(apiLogsPanel);
   const tabMain = byId('tabRiwayatMain');
   const tabInbox = byId('tabRiwayatInbox');
-  if (tabMain && tabInbox) setTabActive([tabMain, tabInbox], (b) => (isInbox ? b === tabInbox : b === tabMain));
-  if (isInbox) {
+  const tabApiLogs = byId('tabRiwayatApiLogs');
+  const allTabs = [tabMain, tabInbox, tabApiLogs].filter(Boolean);
+  if (allTabs.length > 0) {
+    setTabActive(allTabs, (b) =>
+      normalized === 'inbox' ? b === tabInbox : normalized === 'api-logs' ? b === tabApiLogs : b === tabMain
+    );
+  }
+  if (normalized === 'inbox') {
     state.inboxMobileThreadOpen = false;
     syncInboxMobilePane();
     if (!skipInboxLoad) {
       loadInboxConversations(1);
+    }
+  } else if (normalized === 'api-logs') {
+    if (!skipApiLogsLoad && state.activeView === 'riwayat') {
+      loadApiSendLogs(state.apiLogsPagination?.page || 1);
     }
   } else {
     syncHistoryLayoutMode();
@@ -2186,8 +2556,8 @@ function renderMessageBubbleHtml(m, { threadRows = [], mode = 'inbox', showSessi
       ? `<span class="px-1.5 py-0.5 rounded bg-black/10 text-[11px] font-mono">${escapeHtml(m.session_id)}</span>`
       : '';
   const triggerTag =
-    isHistory && m.triggered_by
-      ? `<span class="px-1.5 py-0.5 rounded bg-black/10 text-[11px] font-mono">${escapeHtml(m.triggered_by)}</span>`
+    isHistory && (m.triggered_by || m.api_key_prefix)
+      ? `<span class="px-1.5 py-0.5 rounded bg-black/10 text-[11px] font-mono">${escapeHtml(m.triggered_by || '')}${m.api_key_prefix ? ` (${escapeHtml(m.api_key_prefix)})` : ''}</span>`
       : '';
   const errorLine =
     isHistory && m.error_message
@@ -2844,7 +3214,7 @@ export function bindHistoryEvents() {
     }
   }, 300);
   byId('histQueryInput')?.addEventListener('input', debouncedHistorySearch);
-  ['histSessionSelect', 'histStatusSelect', 'histDirectionSelect', 'histDateFrom', 'histDateTo'].forEach((id) => {
+  ['histSessionSelect', 'histSourceSelect', 'histStatusSelect', 'histDirectionSelect', 'histDateFrom', 'histDateTo'].forEach((id) => {
     byId(id)?.addEventListener('change', async () => {
       await loadHistoryTable(1);
       if (state.historyViewMode === 'grouped' && state.historyActiveGroup) {
@@ -2859,6 +3229,7 @@ export function bindHistoryEvents() {
   byId('btnResetHistoryFilter')?.addEventListener('click', async () => {
     byId('histQueryInput').value = '';
     byId('histSessionSelect').value = '';
+    if (byId('histSourceSelect')) byId('histSourceSelect').value = '';
     byId('histStatusSelect').value = '';
     byId('histDirectionSelect').value = '';
     byId('histDateFrom').value = '';
@@ -2947,6 +3318,7 @@ export function bindHistoryEvents() {
 
   byId('btnRetryFilteredHistory')?.addEventListener('click', () => {
     const session_id = byId('histSessionSelect')?.value || undefined;
+    const source = byId('histSourceSelect')?.value || undefined;
     const q = byId('histQueryInput')?.value.trim() || undefined;
     const dateFrom = byId('histDateFrom')?.value || undefined;
     const dateTo = byId('histDateTo')?.value || undefined;
@@ -2960,7 +3332,7 @@ export function bindHistoryEvents() {
         try {
           const res = await apiFetch('/api/messages/retry-filtered', {
             method: 'POST',
-            body: JSON.stringify({ session_id, q, dateFrom, dateTo, limit: 200 }),
+            body: JSON.stringify({ session_id, source, q, dateFrom, dateTo, limit: 200 }),
           });
           const d = res.data || {};
           showToast(
@@ -3106,12 +3478,14 @@ export function bindHistoryEvents() {
     const params = new URLSearchParams();
     const qVal = byId('histQueryInput').value.trim();
     const sVal = byId('histSessionSelect').value;
+    const srcVal = byId('histSourceSelect')?.value || '';
     const stVal = byId('histStatusSelect').value;
     const dirVal = byId('histDirectionSelect').value;
     const dfVal = byId('histDateFrom').value;
     const dtVal = byId('histDateTo').value;
     if (qVal) params.set('q', qVal);
     if (sVal) params.set('session_id', sVal);
+    if (srcVal) params.set('source', srcVal);
     if (stVal) params.set('status', stVal);
     if (dirVal) params.set('direction', dirVal);
     if (dfVal) params.set('dateFrom', dfVal);
@@ -3121,6 +3495,62 @@ export function bindHistoryEvents() {
 
   byId('tabRiwayatMain')?.addEventListener('click', () => switchRiwayatSubtab('main'));
   byId('tabRiwayatInbox')?.addEventListener('click', () => switchRiwayatSubtab('inbox'));
+  byId('tabRiwayatApiLogs')?.addEventListener('click', () => switchRiwayatSubtab('api-logs'));
+
+  initPaginationBar(byId('apiSendLogsPaginationBar'), {
+    idPrefix: 'apiLogs',
+    defaultLimit: state.apiLogsPagination?.limit || 25,
+    ariaLabel: 'Navigasi halaman log pengiriman API',
+    onPageChange: (page) => loadApiSendLogs(page),
+    onLimitChange: (limit) => {
+      state.apiLogsPagination.limit = limit;
+      loadApiSendLogs(1);
+    },
+  });
+
+  byId('apiLogFilterForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    loadApiSendLogs(1);
+  });
+
+  const debouncedApiLogsSearch = debounce(() => loadApiSendLogs(1), 300);
+  byId('apiLogQueryInput')?.addEventListener('input', debouncedApiLogsSearch);
+  ['apiLogSessionSelect', 'apiLogKeyTypeSelect', 'apiLogOutcomeSelect', 'apiLogWaStatusSelect', 'apiLogDateFrom', 'apiLogDateTo'].forEach((id) => {
+    byId(id)?.addEventListener('change', () => loadApiSendLogs(1));
+  });
+
+  byId('btnResetApiLogFilter')?.addEventListener('click', () => {
+    if (byId('apiLogQueryInput')) byId('apiLogQueryInput').value = '';
+    if (byId('apiLogSessionSelect')) byId('apiLogSessionSelect').value = '';
+    if (byId('apiLogKeyTypeSelect')) byId('apiLogKeyTypeSelect').value = '';
+    if (byId('apiLogOutcomeSelect')) byId('apiLogOutcomeSelect').value = '';
+    if (byId('apiLogWaStatusSelect')) byId('apiLogWaStatusSelect').value = '';
+    if (byId('apiLogDateFrom')) byId('apiLogDateFrom').value = '';
+    if (byId('apiLogDateTo')) byId('apiLogDateTo').value = '';
+    loadApiSendLogs(1);
+  });
+
+  byId('btnRefreshApiLogs')?.addEventListener('click', () => loadApiSendLogs(state.apiLogsPagination?.page || 1));
+
+  byId('btnExportApiLogsCsv')?.addEventListener('click', () => {
+    const f = getApiLogFilterParams();
+    const params = new URLSearchParams();
+    if (f.q) params.set('q', f.q);
+    if (f.session_id) params.set('session_id', f.session_id);
+    if (f.key_type) params.set('key_type', f.key_type);
+    if (f.outcome) params.set('outcome', f.outcome);
+    if (f.wa_status) params.set('wa_status', f.wa_status);
+    if (f.dateFrom) params.set('dateFrom', f.dateFrom);
+    if (f.dateTo) params.set('dateTo', f.dateTo);
+    downloadAuthorizedFile(`/api/messages/api-logs/export?${params.toString()}`, 'api-send-logs.csv');
+  });
+
+  byId('apiSendLogsContainer')?.addEventListener('click', (e) => {
+    const detailBtn = e.target.closest('button[data-detail-api-log]');
+    if (detailBtn) {
+      openApiLogDetailModal(detailBtn.dataset.detailApiLog);
+    }
+  });
 
   byId('btnInboxMobileBack')?.addEventListener('click', () => {
     state.inboxMobileThreadOpen = false;

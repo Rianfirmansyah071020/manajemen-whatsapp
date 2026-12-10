@@ -833,16 +833,25 @@ function buildMessageInboxPaths({ jsonReq, jsonAndMultipartReq, okRes, createdRe
       get: { summary: 'Unduh/pratinjau lampiran media pesan', parameters: [idParam('logId'), qInt('index', 'Indeks lampiran (0..N)', 0)], responses: binRes('Media binary') },
     },
     '/api/messages/logs': {
-      get: { summary: 'Riwayat & audit pesan terpaginasi (terindeks FTS5)', parameters: pagedParams([qStr('session_id'), qStr('status'), qStr('direction'), qStr('q'), qStr('dateFrom'), qStr('dateTo')]), responses: okRes('Paged logs') },
+      get: { summary: 'Riwayat & audit pesan terpaginasi (terindeks FTS5)', parameters: pagedParams([qStr('session_id'), qStr('status'), qStr('direction'), qStr('source', 'Filter sumber (api, dashboard, automation, inbound)'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo')]), responses: okRes('Paged logs') },
     },
     '/api/messages/logs/grouped': {
-      get: { summary: 'Riwayat & audit pesan terkelompok per nomor HP pengirim/lawan chat', parameters: pagedParams([qStr('session_id'), qStr('status'), qStr('direction'), qStr('q'), qStr('dateFrom'), qStr('dateTo'), qStr('groupScope')]), responses: okRes('Grouped peer history') },
+      get: { summary: 'Riwayat & audit pesan terkelompok per nomor HP pengirim/lawan chat', parameters: pagedParams([qStr('session_id'), qStr('status'), qStr('direction'), qStr('source'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo'), qStr('groupScope')]), responses: okRes('Grouped peer history') },
     },
     '/api/messages/logs/peer-thread': {
-      get: { summary: 'Riwayat percakapan dua arah untuk nomor HP tertentu pada tab Riwayat & Audit', parameters: [qStr('peer'), qStr('session_id'), qStr('groupScope'), qStr('status'), qStr('direction'), qStr('q'), qStr('dateFrom'), qStr('dateTo'), qBool('applyFilters'), qInt('limit', 'Jumlah pesan per load', 60), qInt('beforeId', 'Cursor log ID sebelumnya')], responses: okRes('Grouped peer thread messages') },
+      get: { summary: 'Riwayat percakapan dua arah untuk nomor HP tertentu pada tab Riwayat & Audit', parameters: [qStr('peer'), qStr('session_id'), qStr('groupScope'), qStr('status'), qStr('direction'), qStr('source'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo'), qBool('applyFilters'), qInt('limit', 'Jumlah pesan per load', 60), qInt('beforeId', 'Cursor log ID sebelumnya')], responses: okRes('Grouped peer thread messages') },
     },
     '/api/messages/logs/export': {
-      get: { summary: 'Ekspor log pesan ke CSV UTF-8 BOM', parameters: [qStr('session_id'), qStr('status'), qStr('direction'), qStr('q'), qStr('dateFrom'), qStr('dateTo')], responses: csvRes('CSV download') },
+      get: { summary: 'Ekspor log pesan ke CSV UTF-8 BOM', parameters: [qStr('session_id'), qStr('status'), qStr('direction'), qStr('source'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo')], responses: csvRes('CSV download') },
+    },
+    '/api/messages/api-logs': {
+      get: { summary: 'Log pemantauan pengiriman & penolakan request chat via REST API / API Key', parameters: pagedParams([qStr('session_id'), qStr('key_type'), qStr('outcome'), qStr('http_status'), qStr('wa_status'), qStr('key_fingerprint'), qStr('q'), qStr('dateFrom'), qStr('dateTo')]), responses: okRes('Paged API send logs') },
+    },
+    '/api/messages/api-logs/export': {
+      get: { summary: 'Ekspor log pengiriman chat via API ke CSV UTF-8 BOM', parameters: [qStr('session_id'), qStr('key_type'), qStr('outcome'), qStr('http_status'), qStr('wa_status'), qStr('key_fingerprint'), qStr('q'), qStr('dateFrom'), qStr('dateTo')], responses: csvRes('CSV download') },
+    },
+    '/api/messages/api-logs/{logId}': {
+      get: { summary: 'Detail lengkap satu request pengiriman API beserta status WhatsApp terkait', parameters: [idParam('logId')], responses: okRes('API send log detail') },
     },
     '/api/messages/analytics': {
       get: { summary: 'Analitik funnel pengiriman, SLA operator, top auto-reply, heatmap jam WIB & kuota sesi', parameters: [qStr('session_id'), qInt('days', 'Rentang hari (1-90)', 7)], responses: okRes('Analytics metrics') },

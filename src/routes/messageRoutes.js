@@ -52,6 +52,9 @@ router.get('/logs', canReadMessages, authorizeSessionParam('session_id'), messag
 router.get('/logs/grouped', canReadMessages, authorizeSessionParam('session_id'), messageController.getGroupedMessageLogs);
 router.get('/logs/peer-thread', canReadMessages, authorizeSessionParam('session_id'), messageController.getGroupedPeerThread);
 router.get('/logs/export', canReadMessages, authorizeSessionParam('session_id'), exportRateLimiter, messageController.exportMessageLogsCsv);
+router.get('/api-logs/export', canReadMessages, authorizeSessionParam('session_id'), exportRateLimiter, messageController.exportApiSendLogsCsv);
+router.get('/api-logs/:logId', canReadMessages, messageController.getApiSendLogDetail);
+router.get('/api-logs', canReadMessages, authorizeSessionParam('session_id'), messageController.getApiSendLogs);
 router.get('/analytics', canReadMessages, authorizeSessionParam('session_id'), messageController.getAnalytics);
 router.get('/analytics/export', canReadMessages, authorizeSessionParam('session_id'), exportRateLimiter, messageController.exportAnalyticsCsvJson);
 router.get('/media/:logId', canReadMessages, messageController.getMessageMedia);

@@ -10,6 +10,9 @@ module.exports = {
       kill_timeout: 15000,
       exp_backoff_restart_delay: 2000,
       max_memory_restart: '1500M',
+      // Node 24+ handles OS System CA automatically via TRUST_SYSTEM_CA=true in WebhookService;
+      // optionally uncomment node_args below if global modules also need OS certificates:
+      // node_args: '--use-system-ca',
       env: {
         NODE_ENV: 'production',
         TZ: 'Asia/Jakarta',

@@ -15,6 +15,7 @@ const {
   buildFts5MatchExpr,
   parseJsonSafe,
   getWibTodayUtcBounds,
+  appendWibDateRangeClauses,
   canonicalPeerKey,
   hydrateMediaItems,
   ensureColumn,
@@ -281,6 +282,8 @@ function createMessageLog({
   job_id = null,
   wa_message_id = null,
   triggered_by = null,
+  source_channel = null,
+  api_key_prefix = null,
   idempotency_key = null,
   quoted_message_id = null,
   poll_options = [],
@@ -296,13 +299,13 @@ function createMessageLog({
     INSERT INTO message_logs (
       session_id, direction, target_number, peer_key, sender_jid,
       message_type, content, media_url, media_mime, media_filename, media_items_json,
-      status, error_message, job_id, wa_message_id, triggered_by,
+      status, error_message, job_id, wa_message_id, triggered_by, source_channel, api_key_prefix,
       idempotency_key, quoted_message_id, poll_options_json, send_options_json
     )
     VALUES (
       @session_id, @direction, @target_number, @peer_key, @sender_jid,
       @message_type, @content, @media_url, @media_mime, @media_filename, @media_items_json,
-      @status, @error_message, @job_id, @wa_message_id, @triggered_by,
+      @status, @error_message, @job_id, @wa_message_id, @triggered_by, @source_channel, @api_key_prefix,
       @idempotency_key, @quoted_message_id, @poll_options_json, @send_options_json
     )
   `);
@@ -323,6 +326,8 @@ function createMessageLog({
     job_id,
     wa_message_id,
     triggered_by,
+    source_channel: source_channel ? String(source_channel).trim() : null,
+    api_key_prefix: api_key_prefix ? String(api_key_prefix).trim() : null,
     idempotency_key: idempotency_key ? String(idempotency_key).trim() : null,
     quoted_message_id: quoted_message_id ? String(quoted_message_id).trim() : null,
     poll_options_json: JSON.stringify(cleanPollOptions),
@@ -343,14 +348,14 @@ function createMessageLogsBulk(entries = []) {
     INSERT INTO message_logs (
       session_id, direction, target_number, peer_key, sender_jid,
       message_type, content, media_url, media_mime, media_filename, media_items_json,
-      status, error_message, job_id, wa_message_id, triggered_by,
+      status, error_message, job_id, wa_message_id, triggered_by, source_channel, api_key_prefix,
       idempotency_key, quoted_message_id, poll_options_json, send_options_json,
       created_at, updated_at
     )
     VALUES (
       @session_id, @direction, @target_number, @peer_key, @sender_jid,
       @message_type, @content, @media_url, @media_mime, @media_filename, @media_items_json,
-      @status, @error_message, @job_id, @wa_message_id, @triggered_by,
+      @status, @error_message, @job_id, @wa_message_id, @triggered_by, @source_channel, @api_key_prefix,
       @idempotency_key, @quoted_message_id, @poll_options_json, @send_options_json,
       @created_at, @updated_at
     )
@@ -380,6 +385,8 @@ function createMessageLogsBulk(entries = []) {
         job_id: e.job_id || null,
         wa_message_id: e.wa_message_id || null,
         triggered_by: e.triggered_by || null,
+        source_channel: e.source_channel ? String(e.source_channel).trim() : null,
+        api_key_prefix: e.api_key_prefix ? String(e.api_key_prefix).trim() : null,
         idempotency_key: e.idempotency_key ? String(e.idempotency_key).trim() : null,
         quoted_message_id: e.quoted_message_id ? String(e.quoted_message_id).trim() : null,
         poll_options_json: JSON.stringify(cleanPollOptions),
@@ -776,12 +783,13 @@ function buildMessageSearchSql(cleanQ, params, tableRef = 'message_logs', paramP
   const likeParam = `${paramPrefix}Like`;
   params[likeParam] = `%${escapeLikePattern(cleanQ.toLowerCase())}%`;
 
+  const triggerOrPrefixMatch = `(LOWER(COALESCE(${tableRef}.triggered_by, '')) LIKE @${likeParam} ESCAPE '\\' OR LOWER(COALESCE(${tableRef}.api_key_prefix, '')) LIKE @${likeParam} ESCAPE '\\')`;
   const msgClause = ftsExpr
     ? (() => {
         params[`${paramPrefix}Fts`] = ftsExpr;
-        return `${tableRef}.id IN (SELECT rowid FROM message_logs_fts WHERE message_logs_fts MATCH @${paramPrefix}Fts)`;
+        return `(${tableRef}.id IN (SELECT rowid FROM message_logs_fts WHERE message_logs_fts MATCH @${paramPrefix}Fts) OR ${triggerOrPrefixMatch})`;
       })()
-    : `(LOWER(COALESCE(${tableRef}.target_number, '')) LIKE @${likeParam} ESCAPE '\\' OR LOWER(COALESCE(${tableRef}.peer_key, '')) LIKE @${likeParam} ESCAPE '\\' OR LOWER(COALESCE(${tableRef}.sender_jid, '')) LIKE @${likeParam} ESCAPE '\\' OR LOWER(COALESCE(${tableRef}.content, '')) LIKE @${likeParam} ESCAPE '\\' OR LOWER(${tableRef}.session_id) LIKE @${likeParam} ESCAPE '\\')`;
+    : `(LOWER(COALESCE(${tableRef}.target_number, '')) LIKE @${likeParam} ESCAPE '\\' OR LOWER(COALESCE(${tableRef}.peer_key, '')) LIKE @${likeParam} ESCAPE '\\' OR LOWER(COALESCE(${tableRef}.sender_jid, '')) LIKE @${likeParam} ESCAPE '\\' OR LOWER(COALESCE(${tableRef}.content, '')) LIKE @${likeParam} ESCAPE '\\' OR LOWER(${tableRef}.session_id) LIKE @${likeParam} ESCAPE '\\' OR ${triggerOrPrefixMatch})`;
 
   const contactNameClause = `EXISTS (
     SELECT 1 FROM session_contacts sc
@@ -800,11 +808,31 @@ function buildMessageSearchSql(cleanQ, params, tableRef = 'message_logs', paramP
 }
 
 
+function buildMessageSourceClause(source, col) {
+  const cleanSource = String(source || '').trim().toLowerCase();
+  if (!cleanSource) return null;
+  if (cleanSource === 'api') {
+    return `${col('direction')} = 'outbound' AND (${col('source_channel')} = 'api' OR COALESCE(${col('triggered_by')}, '') LIKE 'apikey:%' OR ${col('triggered_by')} = 'master')`;
+  }
+  if (cleanSource === 'dashboard') {
+    return `${col('direction')} = 'outbound' AND (${col('source_channel')} = 'dashboard' OR COALESCE(${col('triggered_by')}, '') LIKE 'user:%')`;
+  }
+  if (cleanSource === 'automation') {
+    return `${col('direction')} = 'outbound' AND (${col('source_channel')} = 'automation' OR COALESCE(${col('triggered_by')}, '') LIKE 'autoreply:%' OR ${col('triggered_by')} = 'auto_reply' OR COALESCE(${col('triggered_by')}, '') LIKE 'flow:%' OR COALESCE(${col('triggered_by')}, '') LIKE 'schedule:%' OR COALESCE(${col('triggered_by')}, '') LIKE 'campaign:%' OR ${col('triggered_by')} IN ('call_auto_reject', 'call_auto_reply', 'forward'))`;
+  }
+  if (cleanSource === 'inbound') {
+    return `${col('direction')} = 'inbound'`;
+  }
+  return null;
+}
+
 function buildMessageLogFilterClause({
   session_id,
   session_ids,
   status,
   direction,
+  source,
+  triggered_by,
   q,
   dateFrom,
   dateTo,
@@ -837,37 +865,34 @@ function buildMessageLogFilterClause({
     clauses.push(`${col('direction')} = @direction`);
     params.direction = direction;
   }
+  const sourceClause = buildMessageSourceClause(source, col);
+  if (sourceClause) {
+    clauses.push(`(${sourceClause})`);
+  }
+  if (triggered_by && String(triggered_by).trim()) {
+    clauses.push(`${col('triggered_by')} = @triggered_by`);
+    params.triggered_by = String(triggered_by).trim();
+  }
   if (q && String(q).trim()) {
     const cleanQ = String(q).trim();
     if (includeContactNameSearch) {
       clauses.push(buildMessageSearchSql(cleanQ, params, tableRef || 'message_logs', 'q'));
     } else {
       const ftsExpr = isFts5Available() ? buildFts5MatchExpr(cleanQ) : null;
+      params.qTriggerLike = `%${escapeLikePattern(cleanQ.toLowerCase())}%`;
+      const triggerOrPrefixMatch = `(LOWER(COALESCE(${col('triggered_by')}, '')) LIKE @qTriggerLike ESCAPE '\\' OR LOWER(COALESCE(${col('api_key_prefix')}, '')) LIKE @qTriggerLike ESCAPE '\\')`;
       if (ftsExpr) {
-        clauses.push(`${col('id')} IN (SELECT rowid FROM message_logs_fts WHERE message_logs_fts MATCH @qFts)`);
+        clauses.push(`(${col('id')} IN (SELECT rowid FROM message_logs_fts WHERE message_logs_fts MATCH @qFts) OR ${triggerOrPrefixMatch})`);
         params.qFts = ftsExpr;
       } else {
         clauses.push(
-          `(${col('target_number')} LIKE @q ESCAPE '\\' OR ${col('peer_key')} LIKE @q ESCAPE '\\' OR ${col('content')} LIKE @q ESCAPE '\\' OR ${col('session_id')} LIKE @q ESCAPE '\\')`
+          `(${col('target_number')} LIKE @q ESCAPE '\\' OR ${col('peer_key')} LIKE @q ESCAPE '\\' OR ${col('content')} LIKE @q ESCAPE '\\' OR ${col('session_id')} LIKE @q ESCAPE '\\' OR ${triggerOrPrefixMatch})`
         );
         params.q = `%${escapeLikePattern(cleanQ)}%`;
       }
     }
   }
-  if (dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(String(dateFrom).trim())) {
-    const startMs = Date.parse(`${String(dateFrom).trim()}T00:00:00.000+07:00`);
-    if (Number.isFinite(startMs)) {
-      clauses.push(`${col('created_at')} >= @dateFromStart`);
-      params.dateFromStart = new Date(startMs).toISOString().slice(0, 19).replace('T', ' ');
-    }
-  }
-  if (dateTo && /^\d{4}-\d{2}-\d{2}$/.test(String(dateTo).trim())) {
-    const endMs = Date.parse(`${String(dateTo).trim()}T23:59:59.999+07:00`);
-    if (Number.isFinite(endMs)) {
-      clauses.push(`${col('created_at')} <= @dateToEnd`);
-      params.dateToEnd = new Date(endMs).toISOString().slice(0, 19).replace('T', ' ');
-    }
-  }
+  appendWibDateRangeClauses(clauses, params, col('created_at'), dateFrom, dateTo);
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   return { empty: false, whereSql, clauses, params };
@@ -879,6 +904,8 @@ function queryMessageLogs({
   session_ids,
   status,
   direction,
+  source,
+  triggered_by,
   q,
   dateFrom,
   dateTo,
@@ -886,7 +913,7 @@ function queryMessageLogs({
   limit = 25,
 } = {}) {
   const db = getDb();
-  const filter = buildMessageLogFilterClause({ session_id, session_ids, status, direction, q, dateFrom, dateTo });
+  const filter = buildMessageLogFilterClause({ session_id, session_ids, status, direction, source, triggered_by, q, dateFrom, dateTo });
   if (filter.empty) {
     return { rows: [], total: 0, page: 1, limit: Number(limit) || 25, totalPages: 1 };
   }
@@ -907,13 +934,15 @@ function iterateMessageLogsForExport({
   session_ids,
   status,
   direction,
+  source,
+  triggered_by,
   q,
   dateFrom,
   dateTo,
   maxRows = 50000,
 } = {}) {
   const db = getDb();
-  const filter = buildMessageLogFilterClause({ session_id, session_ids, status, direction, q, dateFrom, dateTo });
+  const filter = buildMessageLogFilterClause({ session_id, session_ids, status, direction, source, triggered_by, q, dateFrom, dateTo });
   if (filter.empty) {
     return { total: 0, iterator: [].values() };
   }
@@ -922,7 +951,7 @@ function iterateMessageLogsForExport({
   const iterator = db
     .prepare(
       `SELECT id, session_id, direction, target_number, sender_jid, message_type,
-              content, status, triggered_by, error_message, created_at
+              content, status, triggered_by, source_channel, api_key_prefix, error_message, created_at
        FROM message_logs ${filter.whereSql}
        ORDER BY id DESC LIMIT @maxRows`
     )
@@ -1697,6 +1726,8 @@ function queryGroupedMessageLogs({
   session_ids,
   status,
   direction,
+  source,
+  triggered_by,
   q,
   dateFrom,
   dateTo,
@@ -1711,6 +1742,8 @@ function queryGroupedMessageLogs({
     session_ids,
     status,
     direction,
+    source,
+    triggered_by,
     q,
     dateFrom,
     dateTo,
@@ -1722,7 +1755,7 @@ function queryGroupedMessageLogs({
   }
 
   const canUseConversationsFastPath =
-    safeScope === 'session_peer' && !status && !direction && !q && !dateFrom && !dateTo;
+    safeScope === 'session_peer' && !status && !direction && !source && !triggered_by && !q && !dateFrom && !dateTo;
   if (canUseConversationsFastPath) {
     const convClauses = ["c.peer_key IS NOT NULL AND c.peer_key != ''"];
     const convParams = {};
@@ -2018,6 +2051,8 @@ function queryGroupedPeerThread({
   groupScope = 'session_peer',
   status,
   direction,
+  source,
+  triggered_by,
   q,
   dateFrom,
   dateTo,
@@ -2093,6 +2128,8 @@ function queryGroupedPeerThread({
     ? buildMessageLogFilterClause({
         status,
         direction,
+        source,
+        triggered_by,
         q,
         dateFrom,
         dateTo,

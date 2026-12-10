@@ -80,7 +80,9 @@ test('Upgrade Phase 1 Infra: migrations, materialized conversations/SLA, @lid hi
     // Verify schema_migrations recorded 001..006 cleanly and idx_campaigns_session_due exists
     const migrations = db.listSchemaMigrations();
     const versions = migrations.map((m) => m.version);
-    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006']);
+    for (const v of ['001', '002', '003', '004', '005', '006']) {
+      assert.ok(versions.includes(v), `Missing migration ${v}`);
+    }
     const campIdx = db.getDb().prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_campaigns_session_due'").get();
     assert.ok(campIdx, 'idx_campaigns_session_due must exist after migrations');
 

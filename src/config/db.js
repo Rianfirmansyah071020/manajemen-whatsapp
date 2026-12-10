@@ -9,6 +9,7 @@ const messages = require('../db/messages');
 const contacts = require('../db/contacts');
 const automation = require('../db/automation');
 const maintenance = require('../db/maintenance');
+const apiLogs = require('../db/apiLogs');
 
 module.exports = {
   initDb: schema.initDb,
@@ -35,4 +36,5 @@ module.exports = {
   ...automation,
   ...tokens,
   ...maintenance,
+  ...apiLogs,
 };

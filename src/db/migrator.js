@@ -316,6 +316,52 @@ const MIGRATIONS = [
       db.exec('CREATE INDEX IF NOT EXISTS idx_campaigns_session_due ON scheduled_campaigns(session_id, status, id DESC)');
     },
   },
+  {
+    version: '007',
+    name: 'api_send_logs_and_message_source',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS api_send_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          request_id TEXT,
+          endpoint TEXT NOT NULL,
+          method TEXT NOT NULL DEFAULT 'POST',
+          session_id TEXT,
+          key_type TEXT NOT NULL DEFAULT 'unknown',
+          api_key_id INTEGER,
+          api_key_name TEXT,
+          key_prefix TEXT,
+          key_fingerprint TEXT,
+          auth_channel TEXT NOT NULL DEFAULT 'none',
+          actor TEXT,
+          ip_address TEXT,
+          user_agent TEXT,
+          target_number TEXT,
+          recipient_count INTEGER NOT NULL DEFAULT 0,
+          message_type TEXT,
+          content_preview TEXT,
+          http_status INTEGER NOT NULL,
+          outcome TEXT NOT NULL DEFAULT 'accepted',
+          error_message TEXT,
+          log_id INTEGER,
+          job_id TEXT,
+          log_ids_json TEXT,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_api_send_logs_created ON api_send_logs(id DESC);
+        CREATE INDEX IF NOT EXISTS idx_api_send_logs_session_id ON api_send_logs(session_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_api_send_logs_created_at ON api_send_logs(created_at);
+        CREATE INDEX IF NOT EXISTS idx_api_send_logs_outcome ON api_send_logs(outcome, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_api_send_logs_key_fp ON api_send_logs(key_fingerprint, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_api_send_logs_log_id ON api_send_logs(log_id);
+      `);
+      addColumnIfMissing(db, 'message_logs', 'source_channel', 'TEXT');
+      addColumnIfMissing(db, 'message_logs', 'api_key_prefix', 'TEXT');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_logs_source_channel ON message_logs(source_channel, id DESC)');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_logs_triggered_by ON message_logs(triggered_by, id DESC)');
+    },
+  },
 ];
 
 function computeMigrationChecksum(m) {

@@ -416,7 +416,42 @@ function initDb(customPath) {
       FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
     );
 
+    CREATE TABLE IF NOT EXISTS api_send_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_id TEXT,
+      endpoint TEXT NOT NULL,
+      method TEXT NOT NULL DEFAULT 'POST',
+      session_id TEXT,
+      key_type TEXT NOT NULL DEFAULT 'unknown',
+      api_key_id INTEGER,
+      api_key_name TEXT,
+      key_prefix TEXT,
+      key_fingerprint TEXT,
+      auth_channel TEXT NOT NULL DEFAULT 'none',
+      actor TEXT,
+      ip_address TEXT,
+      user_agent TEXT,
+      target_number TEXT,
+      recipient_count INTEGER NOT NULL DEFAULT 0,
+      message_type TEXT,
+      content_preview TEXT,
+      http_status INTEGER NOT NULL,
+      outcome TEXT NOT NULL DEFAULT 'accepted',
+      error_message TEXT,
+      log_id INTEGER,
+      job_id TEXT,
+      log_ids_json TEXT,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_global_blocklist_phone ON global_blocklist(phone_number);
+    CREATE INDEX IF NOT EXISTS idx_api_send_logs_created ON api_send_logs(id DESC);
+    CREATE INDEX IF NOT EXISTS idx_api_send_logs_session_id ON api_send_logs(session_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_api_send_logs_created_at ON api_send_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_api_send_logs_outcome ON api_send_logs(outcome, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_api_send_logs_key_fp ON api_send_logs(key_fingerprint, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_api_send_logs_log_id ON api_send_logs(log_id);
 
     CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
     CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username));
@@ -588,9 +623,13 @@ function initDb(customPath) {
   ensureColumn(db, 'webhook_logs', 'status_reason', 'TEXT');
   ensureColumn(db, 'message_logs', 'is_starred', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'message_logs', 'send_options_json', 'TEXT');
+  ensureColumn(db, 'message_logs', 'source_channel', 'TEXT');
+  ensureColumn(db, 'message_logs', 'api_key_prefix', 'TEXT');
   ensureColumn(db, 'inbox_conversations_meta', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'inbox_conversations_meta', 'is_muted', 'INTEGER NOT NULL DEFAULT 0');
   db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_api_key_hash ON sessions(api_key_hash)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_logs_source_channel ON message_logs(source_channel, id DESC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_logs_triggered_by ON message_logs(triggered_by, id DESC)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_logs_session_peer ON message_logs(session_id, peer_key, id DESC)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_logs_peer_id ON message_logs(peer_key, id DESC)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_logs_created_peer ON message_logs(created_at, peer_key)');

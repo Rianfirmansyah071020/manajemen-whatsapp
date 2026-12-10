@@ -251,6 +251,12 @@ export function connectSocket() {
     }
     handlers.handleLiveMessageForHistory?.(logRow, false);
     handlers.handleLiveMessageForInbox?.(logRow, false);
+    handlers.handleLiveMessageStatusForApiLogs?.(logRow);
+  });
+
+  socket.on('api:send_logged', (entry) => {
+    if (!entry) return;
+    handlers.handleLiveApiSendLogged?.(entry);
   });
 
   socket.on('poll:vote', (payload) => {

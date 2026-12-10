@@ -223,6 +223,24 @@ function getWibTodayUtcBounds() {
 }
 
 
+function appendWibDateRangeClauses(clauses, params, colExpr, dateFrom, dateTo) {
+  if (dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(String(dateFrom).trim())) {
+    const startMs = Date.parse(`${String(dateFrom).trim()}T00:00:00.000+07:00`);
+    if (Number.isFinite(startMs)) {
+      clauses.push(`${colExpr} >= @dateFromStart`);
+      params.dateFromStart = new Date(startMs).toISOString().slice(0, 19).replace('T', ' ');
+    }
+  }
+  if (dateTo && /^\d{4}-\d{2}-\d{2}$/.test(String(dateTo).trim())) {
+    const endMs = Date.parse(`${String(dateTo).trim()}T23:59:59.999+07:00`);
+    if (Number.isFinite(endMs)) {
+      clauses.push(`${colExpr} <= @dateToEnd`);
+      params.dateToEnd = new Date(endMs).toISOString().slice(0, 19).replace('T', ' ');
+    }
+  }
+}
+
+
 function canonicalPeerKey(rawTarget) {
   const str = String(rawTarget || '').trim();
   if (!str) return '';
@@ -351,6 +369,7 @@ module.exports = {
   ensureColumn,
   parseJsonSafe,
   getWibTodayUtcBounds,
+  appendWibDateRangeClauses,
   canonicalPeerKey,
   hydrateMediaItems,
   ensureSettingsCache,

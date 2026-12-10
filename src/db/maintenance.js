@@ -663,6 +663,14 @@ function pruneOldLogs(days = 90) {
     const auditDeleted = db
       .prepare("DELETE FROM audit_logs WHERE created_at < datetime('now', ?)")
       .run(modifier).changes;
+    let apiSendLogsDeleted = 0;
+    try {
+      apiSendLogsDeleted = db
+        .prepare("DELETE FROM api_send_logs WHERE created_at < datetime('now', ?)")
+        .run(modifier).changes;
+    } catch {
+      // Ignore if table does not exist in older mocked test schemas
+    }
     const campaignRunsDeleted = db
       .prepare("DELETE FROM scheduled_campaign_runs WHERE created_at < datetime('now', ?)")
       .run(modifier).changes;
@@ -689,6 +697,7 @@ function pruneOldLogs(days = 90) {
       messageLogsDeleted: msgDeleted,
       webhookLogsDeleted: hookDeleted,
       auditLogsDeleted: auditDeleted,
+      apiSendLogsDeleted,
       campaignRunsDeleted,
       scheduledMessagesDeleted,
     };

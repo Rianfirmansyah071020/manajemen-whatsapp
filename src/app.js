@@ -18,6 +18,7 @@ const {
 } = require('./config/redis');
 const { createGzipMiddleware } = require('./middlewares/compressionMiddleware');
 const { createMultipartMessageMiddleware } = require('./middlewares/multipartMessageMiddleware');
+const { createApiSendLoggerMiddleware } = require('./middlewares/apiSendLoggerMiddleware');
 const {
   resolveAuthFromRequest,
   isAdminOrMaster,
@@ -245,6 +246,7 @@ function createApp(options = {}) {
 
   const largeJsonParser = express.json({ limit: process.env.MEDIA_BODY_LIMIT || '45mb' });
   const defaultJsonParser = express.json({ limit: process.env.JSON_BODY_LIMIT || '2mb' });
+  app.use('/api/messages', createApiSendLoggerMiddleware({ getEmitFn: () => app.get('emitSocketEvent') }));
   app.use(['/api/messages/send', '/api/messages/send-bulk'], createMultipartMessageMiddleware());
   app.use(
     [
@@ -537,6 +539,7 @@ function createApp(options = {}) {
   app.set('disconnectSessionKeySockets', (sessionId) => ioBridge.disconnectSessionKeySockets(sessionId));
   app.set('disconnectApiKeySockets', (apiKeyId) => ioBridge.disconnectApiKeySockets(apiKeyId));
   app.set('ioInstance', io);
+  app.set('emitSocketEvent', (eventName, payload) => ioBridge.emit(eventName, payload));
   SessionManager.setSocketIO(ioBridge);
   redisPubSubBridge = attachRedisPubSubBridge({ ioBridge, role: resolveGatewayRole() });
   app.set('publishWorkerCommand', (command, data) => {

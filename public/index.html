@@ -3587,6 +3587,10 @@
               <span>Kotak Masuk Obrolan (Live Inbox)</span>
               <span id="inboxTabUnreadBadge" class="hidden inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[var(--brand-primary)] text-[var(--brand-ink)] font-mono text-[11px] font-bold tabular-nums">0</span>
             </button>
+            <button type="button" role="tab" id="tabRiwayatApiLogs" aria-selected="false" aria-controls="riwayatApiLogsPanel" class="app-tab text-xs sm:text-sm inline-flex items-center gap-1.5">
+              <i data-lucide="activity" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+              <span>Log Kirim API</span>
+            </button>
           </div>
 
           <div id="riwayatMainPanel" role="tabpanel" aria-labelledby="tabRiwayatMain" class="space-y-5">
@@ -3650,14 +3654,24 @@
               </div>
 
               <form id="historyFilterForm" class="app-subcard p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
-                <div class="sm:col-span-2">
+                <div>
                   <label for="histQueryInput" class="app-label">Kata Kunci</label>
-                  <input id="histQueryInput" type="search" placeholder="Cari nomor, nama kontak, atau isi pesan..." class="app-input app-input-pill text-xs" />
+                  <input id="histQueryInput" type="search" placeholder="Cari nomor, kontak, isi, atau apikey..." class="app-input app-input-pill text-xs" />
                 </div>
                 <div>
                   <label for="histSessionSelect" class="app-label">Akun WhatsApp</label>
                   <select id="histSessionSelect" class="app-input text-xs">
                     <option value="">Semua Sesi</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="histSourceSelect" class="app-label">Sumber Kirim</label>
+                  <select id="histSourceSelect" class="app-input text-xs">
+                    <option value="">Semua Sumber</option>
+                    <option value="api">Via REST API / API Key</option>
+                    <option value="dashboard">Dashboard Operator</option>
+                    <option value="automation">Otomasi &amp; Broadcast</option>
+                    <option value="inbound">Pesan Masuk</option>
                   </select>
                 </div>
                 <div>
@@ -3938,6 +3952,113 @@
                 </form>
               </div>
             </div>
+          </div>
+
+          <!-- API Send Monitoring Panel -->
+          <div id="riwayatApiLogsPanel" role="tabpanel" aria-labelledby="tabRiwayatApiLogs" class="hidden app-card p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
+              <div>
+                <h2 class="text-base font-bold app-text-primary">Log Pemantauan Pengiriman Chat via API</h2>
+                <p id="apiLogsTotalLabel" class="text-xs app-text-muted">Memuat riwayat permintaan API...</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button type="button" id="btnExportApiLogsCsv" class="app-btn app-btn-sm app-btn-secondary shrink-0">
+                  <i data-lucide="download" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                  <span>Ekspor CSV</span>
+                </button>
+                <button type="button" id="btnRefreshApiLogs" class="app-btn app-btn-sm app-btn-secondary shrink-0">
+                  <i data-lucide="refresh-cw" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                  <span>Segarkan</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div class="app-subcard p-3.5">
+                <p class="text-[11px] font-semibold app-text-muted">Total Request API</p>
+                <p id="apiStatTotal" class="mt-1 text-xl font-bold font-mono app-text-primary tabular-nums">0</p>
+                <p id="apiStatAvgLatency" class="text-[11px] font-mono app-text-muted tabular-nums">Rata-rata 0 ms</p>
+              </div>
+              <div class="app-subcard p-3.5">
+                <p class="text-[11px] font-semibold app-text-muted">Diterima Antrean (2xx)</p>
+                <p id="apiStatAccepted" class="mt-1 text-xl font-bold font-mono text-[var(--brand-surface-text)] tabular-nums">0</p>
+                <p id="apiStatDeduplicated" class="text-[11px] font-mono app-text-muted tabular-nums">Deduplikasi: 0</p>
+              </div>
+              <div class="app-subcard p-3.5">
+                <p class="text-[11px] font-semibold app-text-muted">Terkirim ke WhatsApp</p>
+                <p id="apiStatWaDelivered" class="mt-1 text-xl font-bold font-mono app-text-primary tabular-nums">0</p>
+                <p id="apiStatWaFailed" class="text-[11px] font-mono app-text-muted tabular-nums">Gagal kirim WA: 0</p>
+              </div>
+              <div class="app-subcard p-3.5">
+                <p class="text-[11px] font-semibold app-text-muted">Ditolak / Error API</p>
+                <p id="apiStatRejected" class="mt-1 text-xl font-bold font-mono text-[var(--danger-text)] tabular-nums">0</p>
+                <p id="apiStatTopKey" class="text-[11px] font-mono app-text-muted truncate">Kunci terbanyak: -</p>
+              </div>
+            </div>
+
+            <form id="apiLogFilterForm" class="app-subcard p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
+              <div>
+                <label for="apiLogQueryInput" class="app-label">Kata Kunci</label>
+                <input id="apiLogQueryInput" type="search" placeholder="Cari nomor, IP, wa_sk_, req ID, error..." class="app-input app-input-pill text-xs" />
+              </div>
+              <div>
+                <label for="apiLogSessionSelect" class="app-label">Akun WhatsApp</label>
+                <select id="apiLogSessionSelect" class="app-input text-xs">
+                  <option value="">Semua Sesi</option>
+                </select>
+              </div>
+              <div>
+                <label for="apiLogKeyTypeSelect" class="app-label">Jenis Kunci API</label>
+                <select id="apiLogKeyTypeSelect" class="app-input text-xs">
+                  <option value="">Semua Kunci</option>
+                  <option value="session_key">Session Key (wa_sk_)</option>
+                  <option value="scoped_key">Scoped Key (wa_ak_)</option>
+                  <option value="master_key">Master API Key</option>
+                  <option value="bearer_jwt">Bearer JWT</option>
+                  <option value="invalid_key">Kunci Tidak Valid</option>
+                  <option value="none">Tanpa Kredensial</option>
+                </select>
+              </div>
+              <div>
+                <label for="apiLogOutcomeSelect" class="app-label">Hasil HTTP API</label>
+                <select id="apiLogOutcomeSelect" class="app-input text-xs">
+                  <option value="">Semua Hasil</option>
+                  <option value="accepted">Diterima (202/200)</option>
+                  <option value="deduplicated">Deduplikasi (200)</option>
+                  <option value="rejected">Ditolak Client (4xx)</option>
+                  <option value="error">Error Server (5xx)</option>
+                </select>
+              </div>
+              <div>
+                <label for="apiLogWaStatusSelect" class="app-label">Status Kirim WA</label>
+                <select id="apiLogWaStatusSelect" class="app-input text-xs">
+                  <option value="">Semua Status WA</option>
+                  <option value="queued">Antre (queued)</option>
+                  <option value="processing">Diproses (processing)</option>
+                  <option value="sent">Terkirim (sent)</option>
+                  <option value="delivered">Tersampaikan (delivered)</option>
+                  <option value="read">Dibaca (read)</option>
+                  <option value="played">Diputar (played)</option>
+                  <option value="failed">Gagal WA (failed)</option>
+                  <option value="none">Ditolak Sebelum Antre</option>
+                </select>
+              </div>
+              <div>
+                <label for="apiLogDateFrom" class="app-label">Dari Tanggal (WIB)</label>
+                <input id="apiLogDateFrom" type="date" class="app-input font-mono text-xs" />
+              </div>
+              <div>
+                <label for="apiLogDateTo" class="app-label">Sampai Tanggal (WIB)</label>
+                <input id="apiLogDateTo" type="date" class="app-input font-mono text-xs" />
+              </div>
+              <div class="flex gap-2">
+                <button type="submit" class="app-btn app-btn-primary flex-1 text-xs">Terapkan</button>
+                <button type="button" id="btnResetApiLogFilter" class="app-btn app-btn-secondary shrink-0 text-xs">Reset</button>
+              </div>
+            </form>
+
+            <div id="apiSendLogsContainer" class="space-y-2"></div>
+            <div id="apiSendLogsPaginationBar"></div>
           </div>
         </section>
 
@@ -4499,7 +4620,11 @@
                       <i data-lucide="key-round" class="w-3.5 h-3.5 text-[var(--brand-surface-text)]" aria-hidden="true"></i>
                       <span>API Key Sesi</span>
                     </span>
-                    <div class="flex gap-2">
+                    <div class="flex flex-wrap gap-2">
+                      <button type="button" id="btnIntegOpenApiLogs" class="app-btn app-btn-sm app-btn-secondary">
+                        <i data-lucide="activity" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span>Pantau Log API</span>
+                      </button>
                       <button type="button" id="btnIntegCopyKey" class="app-btn app-btn-sm app-btn-secondary">
                         <i data-lucide="copy" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
                         <span>Salin Key</span>
@@ -6000,6 +6125,28 @@ Reschedule</textarea>
         <button type="button" id="btnModalCancelMessage" data-cancel-log="" class="hidden app-btn app-btn-amber text-sm">Batalkan Antrean</button>
         <button type="button" id="btnModalRetryMessage" data-retry-log="" class="hidden app-btn app-btn-primary text-sm">Kirim Ulang</button>
         <button type="button" data-close-modal="messageDetailModal" class="app-btn app-btn-secondary text-sm">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: API Send Log Detail -->
+  <div
+    id="apiLogDetailModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="apiLogDetailTitle"
+    class="hidden fixed inset-0 z-50 bg-black/60 p-4 overflow-y-auto flex items-start justify-center app-modal-backdrop"
+  >
+    <div class="w-full max-w-2xl app-modal-panel app-surface-elevated p-5 sm:p-6 space-y-4">
+      <div class="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
+        <h2 id="apiLogDetailTitle" class="text-lg font-bold app-text-primary truncate">Detail Request API</h2>
+        <button type="button" data-close-modal="apiLogDetailModal" aria-label="Tutup detail log API" class="app-btn app-btn-ghost p-0 shrink-0">
+          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div id="apiLogDetailBody" class="space-y-3"></div>
+      <div class="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+        <button type="button" data-close-modal="apiLogDetailModal" class="app-btn app-btn-secondary text-sm">Tutup</button>
       </div>
     </div>
   </div>

@@ -77,7 +77,9 @@ function resolveActiveSearchInputId() {
     return state.activeKontakSubtab === 'groups' ? 'groupSearchInput' : 'contactSearchInput';
   }
   if (state.activeView === 'riwayat') {
-    return state.activeRiwayatSubtab === 'inbox' ? 'inboxSearchInput' : 'histQueryInput';
+    if (state.activeRiwayatSubtab === 'inbox') return 'inboxSearchInput';
+    if (state.activeRiwayatSubtab === 'api-logs') return 'apiLogQueryInput';
+    return 'histQueryInput';
   }
   if (state.activeView === 'otomasi') {
     if (state.activeOtomasiSubtab === 'autoreply') return 'arSearchInput';
@@ -682,7 +684,7 @@ export function applyDashboardHashState() {
   if (hashState.sub) {
     if (hashState.view === 'kirim' && ['single', 'bulk', 'schedule'].includes(hashState.sub)) {
       state.activeSendTab = hashState.sub;
-    } else if (hashState.view === 'riwayat' && ['main', 'inbox'].includes(hashState.sub)) {
+    } else if (hashState.view === 'riwayat' && ['main', 'inbox', 'api-logs'].includes(hashState.sub)) {
       state.activeRiwayatSubtab = hashState.sub;
     } else if (hashState.view === 'kontak' && ['contacts', 'groups', 'blocked'].includes(hashState.sub)) {
       state.activeKontakSubtab = hashState.sub;
@@ -747,6 +749,8 @@ export function switchView(viewId, subtab = '') {
   }
   if (resolved.id === 'kirim' && ['single', 'bulk', 'schedule'].includes(subtab)) {
     state.activeSendTab = subtab;
+  } else if (resolved.id === 'riwayat' && ['main', 'inbox', 'api-logs'].includes(subtab)) {
+    state.activeRiwayatSubtab = subtab;
   }
   state.activeView = resolved.id;
   syncDashboardHash(resolved.id, subtab);

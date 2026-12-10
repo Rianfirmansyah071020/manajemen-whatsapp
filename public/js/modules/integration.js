@@ -12,6 +12,7 @@ import {
   syncPaginationBar,
 } from './ui.js';
 import { apiFetch, copyToClipboard, downloadAuthorizedFile } from './api.js';
+import { switchView } from './router.js';
 import { loadSessions } from './sessions.js';
 import { openInteractiveMapPicker } from './map-picker.js';
 import { openVcardContactPicker } from './rich-composer.js';
@@ -1441,7 +1442,7 @@ export function bindIntegrationEvents() {
       }
 
       const headers = {};
-      if (!state.apiKey && !state.authType && session.api_key) {
+      if (!state.apiKey && session.api_key) {
         headers['X-API-Key'] = session.api_key;
       }
       const data = await apiFetch('/api/messages/send', {
@@ -1479,6 +1480,19 @@ export function bindIntegrationEvents() {
 
   byId('btnCopySnippet')?.addEventListener('click', () => {
     copyToClipboard(byId('apiSnippetBox').textContent, 'Snippet kode');
+  });
+
+  byId('btnIntegOpenApiLogs')?.addEventListener('click', () => {
+    const sid = byId('integrationSessionSelect')?.value || '';
+    const apiLogSessEl = byId('apiLogSessionSelect');
+    if (apiLogSessEl) {
+      if (sid && Array.from(apiLogSessEl.options).some((opt) => opt.value === sid)) {
+        apiLogSessEl.value = sid;
+      } else if (!sid) {
+        apiLogSessEl.value = '';
+      }
+    }
+    switchView('riwayat', 'api-logs');
   });
 
   byId('btnOpenApiSpec')?.addEventListener('click', () => {

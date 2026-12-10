@@ -1,12 +1,25 @@
 const crypto = require('crypto');
 const dns = require('dns').promises;
+const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const net = require('net');
+const tls = require('tls');
 const db = require('../config/db');
 const { appendFileLog } = require('../utils/logger');
 
 const ORIGINAL_GLOBAL_FETCH = globalThis.fetch;
+
+const TLS_CERT_ERROR_CODES = new Set([
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
 
 class WebhookService {
   constructor() {
@@ -15,6 +28,8 @@ class WebhookService {
     this.adminAlertLastSent = new Map();
     this.inFlightCount = 0;
     this.processingDueRetries = false;
+    this._tlsContextCache = null;
+    this._warnedTlsPaths = new Set();
     this.metrics = {
       dispatchedTotal: 0,
       deliveredTotal: 0,
@@ -292,13 +307,205 @@ class WebhookService {
     }
   }
 
+  /**
+   * Returns true when IP belongs to a legitimate private/internal range (never metadata/unspecified).
+   * @param {string} rawIp
+   * @returns {boolean}
+   */
+  isPrivateInternalIp(rawIp) {
+    const clean = String(rawIp || '').toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+    const ip = this._extractMappedIpv4(clean) || clean;
+    if (!ip || !net.isIP(ip)) return false;
+    return !this.isBlockedIpAddress(ip, false) && this.isBlockedIpAddress(ip, true);
+  }
+
+  /**
+   * Detects Node.js/OpenSSL certificate verification errors (direct or wrapped in err.cause).
+   * @param {Error|any} err
+   * @returns {boolean}
+   */
+  isTlsCertificateError(err) {
+    if (!err) return false;
+    const code = String(err.code || err.cause?.code || '');
+    if (TLS_CERT_ERROR_CODES.has(code)) return true;
+    const msg = String(err.message || err.cause?.message || '');
+    return /unable to verify the first certificate|self[- ]signed certificate|unable to get local issuer certificate|certificate has expired|hostname\/ip does not match certificate/i.test(
+      msg
+    );
+  }
+
+  /**
+   * Normalizes opaque TLS errors into actionable diagnostics referencing the failing HTTPS origin.
+   * @param {Error|any} err
+   * @param {string} targetUrl
+   * @returns {Error}
+   */
+  _normalizeTlsRequestError(err, targetUrl) {
+    if (!err || !this.isTlsCertificateError(err)) return err;
+    const rawCode = String(err.code || err.cause?.code || 'TLS_CERT_ERROR');
+    const rawMsg = String(err.cause?.message || err.message || rawCode);
+    let origin = targetUrl;
+    try {
+      origin = new URL(targetUrl).origin;
+    } catch {}
+
+    let friendly;
+    if (rawCode === 'ERR_TLS_CERT_ALTNAME_INVALID') {
+      friendly = `Sertifikat SSL/TLS server HTTPS (${origin}) tidak cocok dengan hostname/IP tujuan (${rawCode}). Periksa sertifikat server, gunakan CUSTOM_CA_CERT_PATH, atau daftarkan host privat di ALLOW_INSECURE_TLS_HOSTS.`;
+    } else if (rawCode === 'CERT_HAS_EXPIRED' || rawCode === 'CERT_NOT_YET_VALID') {
+      friendly = `Sertifikat SSL/TLS server HTTPS (${origin}) kedaluwarsa atau belum berlaku (${rawCode}). Perbarui sertifikat pada server tujuan.`;
+    } else {
+      friendly = `Verifikasi sertifikat SSL/TLS gagal saat mengakses ${origin} (${rawCode}: ${rawMsg}). Pastikan rantai sertifikat penuh/Root CA terpercaya (TRUST_SYSTEM_CA / CUSTOM_CA_CERT_PATH), matikan redirect HTTP->HTTPS di server asal, atau tambahkan host privat ke ALLOW_INSECURE_TLS_HOSTS jika memang diperlukan.`;
+    }
+
+    const normalized = new Error(friendly);
+    normalized.code = rawCode;
+    normalized.cause = err;
+    normalized.tlsTargetUrl = origin;
+    normalized.nonRetryable = true;
+    return normalized;
+  }
+
+  _normalizeHostToken(rawToken) {
+    return String(rawToken || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^\[([^\]]+)\](:\d+)?$/, '$1$2')
+      .replace(/\.+$/, '');
+  }
+
+  /**
+   * Checks whether TLS certificate verification can be relaxed for a verified private LAN host.
+   * Never allows public IPs or unresolved public hostnames to bypass verification.
+   */
+  _isInsecureTlsAllowedForTarget(parsedUrl, resolvedRecord = null) {
+    if (!parsedUrl || parsedUrl.protocol !== 'https:') return false;
+    const cleanHost = this._normalizeHostToken(parsedUrl.hostname);
+    const mappedHostIp = this._extractMappedIpv4(cleanHost) || cleanHost;
+    const rawPinned = String(resolvedRecord?.address || '')
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '')
+      .split('%')[0];
+    const targetIp =
+      rawPinned && net.isIP(rawPinned)
+        ? this._extractMappedIpv4(rawPinned) || rawPinned
+        : net.isIP(mappedHostIp)
+          ? mappedHostIp
+          : '';
+
+    if (!targetIp || !this.isPrivateInternalIp(targetIp)) {
+      return false;
+    }
+
+    if (String(process.env.ALLOW_INSECURE_INTERNAL_TLS || '').toLowerCase() === 'true') {
+      return true;
+    }
+
+    const rawHosts = String(process.env.ALLOW_INSECURE_TLS_HOSTS || '').trim();
+    if (!rawHosts) return false;
+
+    const portSuffix = parsedUrl.port ? `:${parsedUrl.port}` : '';
+    const allowedEntries = rawHosts
+      .split(/[;,]/)
+      .map((item) => this._normalizeHostToken(item))
+      .filter(Boolean);
+
+    return allowedEntries.some((entry) => {
+      if (entry === cleanHost || entry === mappedHostIp || entry === targetIp) return true;
+      if (portSuffix && (entry === `${cleanHost}${portSuffix}` || entry === `${targetIp}${portSuffix}`)) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  /**
+   * Builds and caches a SecureContext combining default CAs, OS System CAs (Node 24+), and custom PEM files.
+   */
+  _getTlsTrustContext() {
+    const trustSystemEnv = String(process.env.TRUST_SYSTEM_CA ?? '').trim().toLowerCase();
+    const trustSystemCa = trustSystemEnv !== 'false' && trustSystemEnv !== '0';
+    const rawCustomPaths = String(process.env.CUSTOM_CA_CERT_PATH || '')
+      .split(/[;,]/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    const fileStats = [];
+    for (const filePath of rawCustomPaths) {
+      try {
+        const st = fs.statSync(filePath);
+        if (st.isFile()) {
+          fileStats.push({ filePath, sig: `${st.mtimeMs}:${st.size}` });
+        }
+      } catch (err) {
+        if (!this._warnedTlsPaths.has(filePath)) {
+          this._warnedTlsPaths.add(filePath);
+          appendFileLog('warn', `[TLS] CUSTOM_CA_CERT_PATH tidak dapat dibaca (${filePath}): ${err.message}`);
+        }
+      }
+    }
+
+    const systemSupported = typeof tls.getCACertificates === 'function';
+    const useSystemCa = trustSystemCa && systemSupported;
+    if (!useSystemCa && fileStats.length === 0) {
+      this._tlsContextCache = null;
+      return null;
+    }
+
+    const cacheKey = `${useSystemCa ? 'sys1' : 'sys0'}|${fileStats.map((f) => `${f.filePath}@${f.sig}`).join('|')}`;
+    if (this._tlsContextCache?.key === cacheKey) {
+      return this._tlsContextCache;
+    }
+
+    const baseCerts = systemSupported ? tls.getCACertificates('default') : tls.rootCertificates;
+    const sysCerts = useSystemCa ? tls.getCACertificates('system') : [];
+    const customPems = [];
+    for (const entry of fileStats) {
+      try {
+        const pem = fs.readFileSync(entry.filePath, 'utf8').trim();
+        if (pem) customPems.push(pem);
+      } catch (err) {
+        if (!this._warnedTlsPaths.has(entry.filePath)) {
+          this._warnedTlsPaths.add(entry.filePath);
+          appendFileLog('warn', `[TLS] Gagal membaca CUSTOM_CA_CERT_PATH (${entry.filePath}): ${err.message}`);
+        }
+      }
+    }
+
+    if (!useSystemCa && customPems.length === 0) {
+      this._tlsContextCache = null;
+      return null;
+    }
+
+    const combinedCa = Array.from(new Set([...baseCerts, ...sysCerts, ...customPems]));
+    const secureContext = tls.createSecureContext({ ca: combinedCa });
+    this._tlsContextCache = { key: cacheKey, secureContext };
+    return this._tlsContextCache;
+  }
+
+  _getHttpsRequestOptions(parsedUrl, resolvedRecord = null) {
+    if (this._isInsecureTlsAllowedForTarget(parsedUrl, resolvedRecord)) {
+      return {
+        agent: false,
+        rejectUnauthorized: false,
+      };
+    }
+    const trustCtx = this._getTlsTrustContext();
+    return {
+      agent: false,
+      rejectUnauthorized: true,
+      ...(trustCtx?.secureContext ? { secureContext: trustCtx.secureContext } : {}),
+    };
+  }
+
   _buildPinnedRequestResponse(
     targetUrl,
     { method = 'GET', headers = {}, body = null, signal, resolvedRecord, maxBytes = 0, truncateOnLimit = false }
   ) {
     return new Promise((resolve, reject) => {
       const parsed = new URL(targetUrl);
-      const transport = parsed.protocol === 'https:' ? https : http;
+      const isHttps = parsed.protocol === 'https:';
+      const transport = isHttps ? https : http;
       let settled = false;
       const safeResolve = (val) => {
         if (!settled) {
@@ -309,7 +516,7 @@ class WebhookService {
       const safeReject = (err) => {
         if (!settled) {
           settled = true;
-          reject(err);
+          reject(this._normalizeTlsRequestError(err, targetUrl));
         }
       };
 
@@ -317,11 +524,13 @@ class WebhookService {
         resolvedRecord?.address && net.isIP(String(resolvedRecord.address))
           ? String(resolvedRecord.address)
           : '';
+      const httpsOptions = isHttps ? this._getHttpsRequestOptions(parsed, resolvedRecord) : {};
       const req = transport.request(
         parsed,
         {
           method,
           headers,
+          ...httpsOptions,
           lookup: pinnedAddress
             ? (_hostname, opts, cb) => {
                 const family = resolvedRecord.family || (net.isIPv6(pinnedAddress) ? 6 : 4);
@@ -414,7 +623,11 @@ class WebhookService {
   async _performHttpRequest(targetUrl, fetchInit = {}, resolvedRecord = null) {
     // Use native pinned lookup when global fetch isn't mocked in tests to prevent DNS rebinding TOCTOU.
     if (globalThis.fetch !== ORIGINAL_GLOBAL_FETCH || !resolvedRecord) {
-      return globalThis.fetch(targetUrl, fetchInit);
+      try {
+        return await globalThis.fetch(targetUrl, fetchInit);
+      } catch (err) {
+        throw this._normalizeTlsRequestError(err, targetUrl);
+      }
     }
     return this._buildPinnedRequestResponse(targetUrl, {
       method: fetchInit.method || 'GET',

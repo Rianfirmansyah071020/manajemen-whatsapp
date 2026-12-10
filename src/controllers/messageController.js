@@ -73,6 +73,15 @@ function getActorKey(auth) {
   return String(auth.actor || 'anonymous');
 }
 
+function resolveOutboundSourceMeta(auth) {
+  if (!auth) return { source_channel: null, api_key_prefix: null };
+  const isApiCall = auth.type === 'apikey' || auth.authChannel === 'bearer';
+  return {
+    source_channel: isApiCall ? 'api' : 'dashboard',
+    api_key_prefix: isApiCall ? auth.keyPrefix || null : null,
+  };
+}
+
 function parseOptionalDelayMs(rawDelay) {
   if (rawDelay === undefined || rawDelay === null || rawDelay === '') {
     return { ok: true, value: undefined };
@@ -368,11 +377,26 @@ async function sendMessage(req, res) {
     }
     const session = sessionRes.session;
     const sessionId = session.session_id;
+    res.locals.apiSendMeta = {
+      session_id: sessionId,
+      target_number: recipient,
+      recipient_count: 1,
+    };
 
     const cleanIdempotencyKey = String(idempotency_key || req.get('Idempotency-Key') || '').trim();
     if (cleanIdempotencyKey) {
       const existingDup = db.findMessageLogByIdempotencyKey(sessionId, cleanIdempotencyKey);
       if (existingDup) {
+        res.locals.apiSendMeta = {
+          session_id: existingDup.session_id,
+          target_number: existingDup.target_number,
+          recipient_count: 1,
+          message_type: existingDup.message_type || 'text',
+          content_preview: existingDup.content || null,
+          log_id: existingDup.id,
+          job_id: existingDup.job_id || null,
+          outcome: 'deduplicated',
+        };
         return res.status(200).json({
           success: true,
           deduplicated: true,
@@ -528,6 +552,7 @@ async function sendMessage(req, res) {
       mediaFlags,
     });
 
+    const outboundSourceMeta = resolveOutboundSourceMeta(req.auth);
     const quotaReserve = reserveQuotaOrError(session, [
       {
         session_id: sessionId,
@@ -541,6 +566,7 @@ async function sendMessage(req, res) {
         media_items: mediaItems,
         status: 'queued',
         triggered_by: req.auth.actor || null,
+        ...outboundSourceMeta,
         idempotency_key: cleanIdempotencyKey || null,
         quoted_message_id: quotedMessageId ? String(quotedMessageId).trim() : null,
         poll_options: validPoll ? validPoll.options : [],
@@ -572,6 +598,17 @@ async function sendMessage(req, res) {
       respectQuietHours: db.parseStrictBoolean(respectQuietHours, false),
       bypassQuietHours: db.parseStrictBoolean(bypassQuietHours, false),
     });
+
+    res.locals.apiSendMeta = {
+      session_id: sessionId,
+      target_number: recipient,
+      recipient_count: 1,
+      message_type: messageType,
+      content_preview: logPreview,
+      log_id: logEntry.id,
+      job_id: jobInfo.jobId || null,
+      outcome: 'accepted',
+    };
 
     if (shouldEnableHumanHandoff(req) && !recipient.endsWith('@g.us') && typeof db.setConversationHumanHandoff === 'function') {
       db.setConversationHumanHandoff(sessionId, recipient, { minutes: resolveHumanHandoffMinutes(req) });
@@ -655,11 +692,25 @@ async function sendBulkMessages(req, res) {
     }
     const session = sessionRes.session;
     const sessionId = session.session_id;
+    res.locals.apiSendMeta = {
+      session_id: sessionId,
+      message_type: 'bulk',
+    };
 
     const cleanBulkIdempotency = String(idempotency_key || req.get('Idempotency-Key') || '').trim();
     if (cleanBulkIdempotency) {
       const existingFirst = db.findMessageLogByIdempotencyKey(sessionId, `${cleanBulkIdempotency}:0`);
       if (existingFirst) {
+        res.locals.apiSendMeta = {
+          session_id: sessionId,
+          target_number: existingFirst.target_number,
+          recipient_count: 0,
+          message_type: 'bulk',
+          content_preview: existingFirst.content || null,
+          log_id: existingFirst.id,
+          job_id: existingFirst.job_id || null,
+          outcome: 'deduplicated',
+        };
         return res.status(200).json({
           success: true,
           deduplicated: true,
@@ -901,6 +952,7 @@ async function sendBulkMessages(req, res) {
       },
       mediaFlags: bulkMediaFlags,
     });
+    const bulkSourceMeta = resolveOutboundSourceMeta(req.auth);
     const logEntries = pendingItems.map((it, idx) => ({
       session_id: sessionId,
       direction: 'outbound',
@@ -917,6 +969,7 @@ async function sendBulkMessages(req, res) {
       ...(cleanBulkIdempotency ? { idempotency_key: `${cleanBulkIdempotency}:${idx}` } : {}),
       status: 'queued',
       triggered_by: req.auth.actor || null,
+      ...bulkSourceMeta,
     }));
 
     const quotaReserve = reserveQuotaOrError(session, logEntries);
@@ -960,6 +1013,18 @@ async function sendBulkMessages(req, res) {
       jobId: jobInfos[i]?.jobId || null,
       to: pendingItems[i].rawTarget,
     }));
+
+    res.locals.apiSendMeta = {
+      session_id: sessionId,
+      target_number: pendingItems.length === 1 ? pendingItems[0].rawTarget : `${pendingItems.length} penerima`,
+      recipient_count: queuedJobs.length,
+      message_type: bulkMsgType,
+      content_preview: bulkRichPreview || pendingItems[0]?.effectiveCaption || pendingItems[0]?.bodyText || null,
+      log_id: insertedLogs[0]?.id || null,
+      job_id: queuedJobs[0]?.jobId || null,
+      log_ids: insertedLogIds,
+      outcome: 'accepted',
+    };
 
     return res.status(202).json({
       success: true,
@@ -1013,10 +1078,150 @@ function parseAuditLogFilters(query = {}) {
   return {
     status: query.status ? String(query.status).trim() : undefined,
     direction: query.direction ? String(query.direction).trim() : undefined,
+    source: query.source ? String(query.source).trim() : undefined,
+    triggered_by: query.triggered_by ? String(query.triggered_by).trim() : undefined,
     q: query.q ? String(query.q).trim() : undefined,
     dateFrom: query.dateFrom ? String(query.dateFrom).trim() : undefined,
     dateTo: query.dateTo ? String(query.dateTo).trim() : undefined,
   };
+}
+
+function parseApiSendLogFilters(query = {}) {
+  return {
+    key_type: query.key_type ? String(query.key_type).trim() : undefined,
+    outcome: query.outcome ? String(query.outcome).trim() : undefined,
+    http_status: query.http_status ? String(query.http_status).trim() : undefined,
+    wa_status: query.wa_status ? String(query.wa_status).trim() : undefined,
+    key_fingerprint: query.key_fingerprint ? String(query.key_fingerprint).trim() : undefined,
+    q: query.q ? String(query.q).trim() : undefined,
+    dateFrom: query.dateFrom ? String(query.dateFrom).trim() : undefined,
+    dateTo: query.dateTo ? String(query.dateTo).trim() : undefined,
+  };
+}
+
+async function getApiSendLogs(req, res) {
+  try {
+    const scope = resolveMessageLogReadScope(req);
+    if (scope.deny) return res.status(scope.deny.status).json({ success: false, error: scope.deny.error });
+
+    const requestedLimit = req.query.limit ? Number(req.query.limit) : 25;
+    const clampedLimit = Math.min(Math.max(Math.floor(requestedLimit) || 25, 1), 200);
+    const filters = parseApiSendLogFilters(req.query);
+    const queryOpts = {
+      session_id: scope.sessionId,
+      session_ids: scope.sessionIds,
+      ...filters,
+    };
+
+    const result = db.queryApiSendLogs({
+      ...queryOpts,
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: clampedLimit,
+    });
+    const summary = db.getApiSendLogSummary(queryOpts);
+
+    return res.json({
+      success: true,
+      data: result.rows,
+      summary,
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: result.totalPages,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function getApiSendLogDetail(req, res) {
+  try {
+    const logId = Number(req.params.logId);
+    if (!Number.isInteger(logId) || logId <= 0) {
+      return res.status(400).json({ success: false, error: 'ID log API tidak valid' });
+    }
+    const row = db.getApiSendLogById(logId);
+    if (!row) {
+      return res.status(404).json({ success: false, error: 'Log pengiriman API tidak ditemukan' });
+    }
+    if (row.session_id) {
+      const deny = assertLogSessionAccess(req.auth, row.session_id);
+      if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
+    } else if (!isAdminOrMaster(req.auth)) {
+      return res.status(403).json({ success: false, error: 'Akses log API tanpa sesi khusus admin' });
+    }
+    return res.json({ success: true, data: row });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function exportApiSendLogsCsv(req, res) {
+  try {
+    const scope = resolveMessageLogReadScope(req);
+    if (scope.deny) return res.status(scope.deny.status).json({ success: false, error: scope.deny.error });
+
+    const maxExportRows = Number(process.env.EXPORT_MAX_ROWS || 50000);
+    const { total, maxRows, iterator } = db.iterateApiSendLogsForExport({
+      session_id: scope.sessionId,
+      session_ids: scope.sessionIds,
+      ...parseApiSendLogFilters(req.query),
+      maxRows: maxExportRows,
+    });
+
+    const headers = [
+      'id',
+      'created_at',
+      'request_id',
+      'method',
+      'endpoint',
+      'session_id',
+      'key_type',
+      'api_key_name',
+      'key_prefix',
+      'auth_channel',
+      'actor',
+      'ip_address',
+      'target_number',
+      'recipient_count',
+      'message_type',
+      'content_preview',
+      'http_status',
+      'outcome',
+      'wa_status',
+      'log_id',
+      'job_id',
+      'error_message',
+      'duration_ms',
+    ];
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="api-send-logs.csv"');
+    res.setHeader('X-Export-Total', String(total));
+    res.setHeader('X-Export-Truncated', total > maxRows ? 'true' : 'false');
+
+    await streamCsvExport(res, {
+      iterator,
+      headerLine: `\uFEFF${headers.map(csvEscape).join(',')}\r\n`,
+      formatBatch: (batch) => batch.map((row) => headers.map((h) => csvEscape(row[h])).join(',')),
+    });
+
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'messages.api_logs_export_csv',
+      target: scope.sessionId || 'all_accessible',
+      detail: `Ekspor log pengiriman API (${total} baris tersedia)`,
+      ip_address: req.ip || null,
+    });
+    return undefined;
+  } catch (err) {
+    if (!res.headersSent) {
+      return sendServerError(res, err);
+    }
+    return res.end();
+  }
 }
 
 async function getMessageLogs(req, res) {
@@ -1148,6 +1353,8 @@ async function exportMessageLogsCsv(req, res) {
       session_ids: sessionIds,
       status: req.query.status ? String(req.query.status).trim() : undefined,
       direction: req.query.direction ? String(req.query.direction).trim() : undefined,
+      source: req.query.source ? String(req.query.source).trim() : undefined,
+      triggered_by: req.query.triggered_by ? String(req.query.triggered_by).trim() : undefined,
       q: req.query.q ? String(req.query.q).trim() : undefined,
       dateFrom: req.query.dateFrom ? String(req.query.dateFrom).trim() : undefined,
       dateTo: req.query.dateTo ? String(req.query.dateTo).trim() : undefined,
@@ -1164,6 +1371,8 @@ async function exportMessageLogsCsv(req, res) {
       'content',
       'status',
       'triggered_by',
+      'source_channel',
+      'api_key_prefix',
       'error_message',
       'created_at',
     ];
@@ -1484,6 +1693,8 @@ async function retryFilteredMessages(req, res) {
         session_ids: sessionIds,
         status: 'failed',
         direction: 'outbound',
+        source: req.body?.source ? String(req.body.source).trim() : undefined,
+        triggered_by: req.body?.triggered_by ? String(req.body.triggered_by).trim() : undefined,
         q: req.body?.q ? String(req.body.q).trim() : undefined,
         dateFrom: req.body?.dateFrom ? String(req.body.dateFrom).trim() : undefined,
         dateTo: req.body?.dateTo ? String(req.body.dateTo).trim() : undefined,
@@ -1792,6 +2003,13 @@ async function reactMessage(req, res) {
     const waMessageId = String(req.body?.waMessageId || req.body?.wa_message_id || '').trim();
     const rawEmoji = req.body?.emoji !== undefined ? req.body.emoji : req.body?.reaction;
     const emoji = rawEmoji === undefined ? '👍' : rawEmoji === null ? '' : String(rawEmoji);
+    res.locals.apiSendMeta = {
+      session_id: sessionId || null,
+      target_number: waMessageId || null,
+      recipient_count: waMessageId ? 1 : 0,
+      message_type: 'react',
+      content_preview: emoji || '(hapus reaksi)',
+    };
     if (!sessionId || !waMessageId) {
       return res.status(400).json({ success: false, error: 'session_id dan waMessageId wajib diisi' });
     }
@@ -1878,6 +2096,13 @@ async function revokeMessage(req, res) {
     const sessionId = resolveSessionId(req);
     const waMessageId = String(req.body?.waMessageId || req.body?.wa_message_id || '').trim();
     const everyone = req.body?.everyone !== false;
+    res.locals.apiSendMeta = {
+      session_id: sessionId || null,
+      target_number: waMessageId || null,
+      recipient_count: waMessageId ? 1 : 0,
+      message_type: 'revoke',
+      content_preview: waMessageId ? `Tarik pesan ${waMessageId}` : null,
+    };
     if (!sessionId || !waMessageId) {
       return res.status(400).json({ success: false, error: 'session_id dan waMessageId wajib diisi' });
     }
@@ -1903,6 +2128,13 @@ async function editMessage(req, res) {
     const sessionId = resolveSessionId(req);
     const waMessageId = String(req.body?.waMessageId || req.body?.wa_message_id || '').trim();
     const newContent = String(req.body?.content ?? req.body?.newContent ?? req.body?.message ?? '').trim();
+    res.locals.apiSendMeta = {
+      session_id: sessionId || null,
+      target_number: waMessageId || null,
+      recipient_count: waMessageId ? 1 : 0,
+      message_type: 'edit',
+      content_preview: newContent || null,
+    };
     if (!sessionId || !waMessageId || !newContent) {
       return res.status(400).json({
         success: false,
@@ -1931,6 +2163,13 @@ async function forwardMessage(req, res) {
     const sessionId = resolveSessionId(req);
     const waMessageId = String(req.body?.waMessageId || req.body?.wa_message_id || '').trim();
     const targetNumber = String(req.body?.to ?? req.body?.target_number ?? req.body?.targetNumber ?? '').trim();
+    res.locals.apiSendMeta = {
+      session_id: sessionId || null,
+      target_number: targetNumber || waMessageId || null,
+      recipient_count: targetNumber ? 1 : 0,
+      message_type: 'forward',
+      content_preview: waMessageId ? `Teruskan ${waMessageId}` : null,
+    };
     if (!sessionId || !waMessageId || !targetNumber) {
       return res.status(400).json({
         success: false,
@@ -2446,7 +2685,9 @@ async function probeMediaUrl(req, res) {
       typeof WebhookService._performHttpRequest === 'function'
         ? WebhookService._performHttpRequest(target, opts, rec)
         : fetch(target, opts);
+    let lastProbeError = null;
     for (let hop = 0; hop < 3; hop += 1) {
+      lastProbeError = null;
       let resp = await doPinnedProbe(
         currentUrl,
         {
@@ -2457,9 +2698,13 @@ async function probeMediaUrl(req, res) {
           truncateOnLimit: true,
         },
         currentResolved
-      ).catch(() => null);
+      ).catch((err) => {
+        lastProbeError = err;
+        return null;
+      });
 
       if (resp && (resp.status === 405 || resp.status === 501)) {
+        lastProbeError = null;
         resp = await doPinnedProbe(
           currentUrl,
           {
@@ -2471,7 +2716,10 @@ async function probeMediaUrl(req, res) {
             truncateOnLimit: true,
           },
           currentResolved
-        ).catch(() => null);
+        ).catch((err) => {
+          lastProbeError = err;
+          return null;
+        });
         try {
           await resp?.body?.cancel?.();
         } catch {}
@@ -2488,6 +2736,12 @@ async function probeMediaUrl(req, res) {
             contentType: '',
             contentLength: null,
             mediaKind: 'unknown',
+            ...(lastProbeError?.message
+              ? {
+                  error: lastProbeError.message,
+                  errorCode: lastProbeError.code || null,
+                }
+              : {}),
           },
         });
       }
@@ -2545,6 +2799,9 @@ module.exports = {
   getGroupedMessageLogs,
   getGroupedPeerThread,
   exportMessageLogsCsv,
+  getApiSendLogs,
+  getApiSendLogDetail,
+  exportApiSendLogsCsv,
   retryMessage,
   retryBulkMessages,
   retryFilteredMessages,

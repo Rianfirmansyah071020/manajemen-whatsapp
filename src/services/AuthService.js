@@ -183,6 +183,18 @@ function hashApiKey(rawKey) {
   return crypto.createHash('sha256').update(String(rawKey || '')).digest('hex');
 }
 
+function maskApiKey(rawKey, { isMaster = false } = {}) {
+  const clean = String(rawKey || '').trim();
+  if (isMaster) return 'master••••';
+  if (!clean) return null;
+  if (clean.startsWith('wa_sk_') || clean.startsWith('wa_ak_')) {
+    if (clean.length <= 14) return `${clean.slice(0, 8)}••••`;
+    return `${clean.slice(0, 12)}••••${clean.slice(-4)}`;
+  }
+  if (clean.length <= 8) return `${clean.slice(0, 2)}••••`;
+  return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
+}
+
 function generateApiKeySecret(prefix = 'wa_ak_') {
   return `${prefix}${crypto.randomBytes(24).toString('hex')}`;
 }
@@ -707,6 +719,7 @@ module.exports = {
   verifyDummyPassword,
   verifyDummyPasswordAsync,
   hashApiKey,
+  maskApiKey,
   generateApiKeySecret,
   isDefaultAdminPasswordHash,
   isDefaultAdminPasswordHashAsync,

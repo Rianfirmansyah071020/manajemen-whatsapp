@@ -501,6 +501,58 @@ test('SIMRS HTTP->HTTPS redirect TLS verification, System/Custom CA trust, scope
       ),
       null
     );
+
+    // 12. Interactive TLS hosts manager endpoints (/api/system/tls-hosts & /probe) + UI contracts
+    process.env.ALLOW_INSECURE_TLS_HOSTS = '192.168.25.20';
+    const overviewResp = await fetch(`${appBaseUrl}/api/system/tls-hosts`, { headers: adminHeaders });
+    assert.equal(overviewResp.status, 200);
+    const overviewJson = await overviewResp.json();
+    assert.deepEqual(overviewJson.data.envHosts, ['192.168.25.20']);
+    assert.deepEqual(overviewJson.data.dbHosts, ['127.0.0.1', '192.168.25.16']);
+    assert.ok(overviewJson.data.effectiveHosts.includes('192.168.25.20'));
+    assert.ok(overviewJson.data.effectiveHosts.includes('192.168.25.16'));
+
+    delete process.env.CUSTOM_CA_CERT_PATH;
+    const probeUntrustedResp = await fetch(`${appBaseUrl}/api/system/tls-hosts/probe`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ host: `127.0.0.1:${httpsPort}` }),
+    });
+    assert.equal(probeUntrustedResp.status, 200);
+    const probeUntrustedJson = await probeUntrustedResp.json();
+    assert.equal(probeUntrustedJson.data.reachable, true);
+    assert.equal(probeUntrustedJson.data.trustedByCa, false);
+    assert.ok(probeUntrustedJson.data.errorCode);
+    assert.ok(probeUntrustedJson.data.subject);
+
+    process.env.CUSTOM_CA_CERT_PATH = certPath;
+    const probeTrustedResp = await fetch(`${appBaseUrl}/api/system/tls-hosts/probe`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ host: `127.0.0.1:${httpsPort}` }),
+    });
+    assert.equal(probeTrustedResp.status, 200);
+    const probeTrustedJson = await probeTrustedResp.json();
+    assert.equal(probeTrustedJson.data.reachable, true);
+    assert.equal(probeTrustedJson.data.trustedByCa, true);
+    assert.equal(probeTrustedJson.data.errorCode, null);
+
+    for (const badHost of ['8.8.8.8', '169.254.169.254', '*.rs.internal']) {
+      const rejProbe = await fetch(`${appBaseUrl}/api/system/tls-hosts/probe`, {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ host: badHost }),
+      });
+      assert.equal(rejProbe.status, 400, `probe should reject ${badHost}`);
+    }
+
+    const updatedHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
+    const updatedSysJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'modules', 'system.js'), 'utf8');
+    for (const reqId of ['tlsHostAddInput', 'btnAddTlsHost', 'btnProbeTlsHost', 'tlsHostsList', 'tlsProbeResultBox', 'tlsTrustStatusSummary']) {
+      assert.ok(updatedHtml.includes(`id="${reqId}"`), `Missing #${reqId} in public/index.html`);
+    }
+    assert.ok(updatedSysJs.includes('/api/system/tls-hosts'));
+    assert.ok(updatedSysJs.includes('/api/system/tls-hosts/probe'));
   } finally {
     await new Promise((resolve) => appServer.close(resolve));
     await new Promise((resolve) => httpRedirectServer.close(resolve));

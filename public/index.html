@@ -5386,17 +5386,27 @@ Reschedule</textarea>
                     <i data-lucide="shield-check" class="w-3.5 h-3.5 text-[var(--brand-surface-text)]" aria-hidden="true"></i>
                     <span>TLS Server Intranet &amp; Media HTTPS Privat</span>
                   </legend>
+                  <input id="setAllowInsecureTlsHosts" type="hidden" />
                   <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
-                    <div>
-                      <label for="setAllowInsecureTlsHosts" class="app-label">Host/IP LAN Privat Bebas Verifikasi TLS (pisah koma)</label>
-                      <input id="setAllowInsecureTlsHosts" type="text" placeholder="192.168.25.16, simgos.rs.internal" class="app-input font-mono text-xs" />
-                      <p class="mt-1 text-[11px] app-text-muted">Digabung dengan <code class="font-mono">ALLOW_INSECURE_TLS_HOSTS</code> di <code class="font-mono">.env</code>. Hanya berlaku untuk IP LAN privat RFC1918 (host publik tetap wajib sertifikat TLS valid).</p>
+                    <div class="space-y-1.5">
+                      <label for="tlsHostAddInput" class="app-label">Tambah Host/IP LAN Privat Bebas Verifikasi TLS</label>
+                      <div class="flex flex-wrap sm:flex-nowrap gap-2">
+                        <input id="tlsHostAddInput" type="text" placeholder="192.168.25.16 atau simgos.rs.internal:8443" class="app-input font-mono text-xs flex-1 min-w-0" />
+                        <button type="button" id="btnAddTlsHost" class="app-btn app-btn-sm app-btn-primary shrink-0">Tambah IP</button>
+                        <button type="button" id="btnProbeTlsHost" class="app-btn app-btn-sm app-btn-secondary shrink-0">Uji TLS</button>
+                      </div>
+                      <p class="text-[11px] app-text-muted">Kelola host/IP yang dikecualikan dari verifikasi TLS. Hanya berlaku untuk IP LAN privat RFC1918 (host publik tetap wajib sertifikat TLS valid).</p>
                     </div>
-                    <label class="min-h-[44px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer lg:pt-5">
-                      <input id="setAllowInsecureInternalTls" type="checkbox" class="app-checkbox" />
-                      <span>Lewati verifikasi sertifikat TLS untuk seluruh IP LAN privat (RFC1918)</span>
-                    </label>
+                    <div class="space-y-2 lg:pt-4">
+                      <label class="min-h-[44px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer">
+                        <input id="setAllowInsecureInternalTls" type="checkbox" class="app-checkbox" />
+                        <span>Lewati verifikasi sertifikat TLS untuk seluruh IP LAN privat (RFC1918)</span>
+                      </label>
+                      <div id="tlsTrustStatusSummary" class="flex flex-wrap items-center gap-1.5 text-[11px]"></div>
+                    </div>
                   </div>
+                  <div id="tlsHostsList" class="app-scroll-thin max-h-48 overflow-y-auto space-y-1.5 text-xs"></div>
+                  <div id="tlsProbeResultBox" class="hidden app-subcard p-3 text-xs space-y-1.5"></div>
                 </fieldset>
               </div>
 

@@ -21,6 +21,158 @@ const { debounce, escapeHtml, formatTime, formatUptime, parseIsoOrSqliteUtc } = 
 const usersTracker = createRequestTracker();
 const auditTracker = createRequestTracker();
 
+let tlsOverviewState = {
+  envHosts: [],
+  dbHosts: [],
+  effectiveHosts: [],
+  allowAllInternalEnv: false,
+  allowAllInternalDb: false,
+  trustSystemCa: true,
+  customCaConfigured: false,
+};
+
+function renderTlsHostsOverview() {
+  const summaryBox = byId('tlsTrustStatusSummary');
+  const listBox = byId('tlsHostsList');
+  if (summaryBox) {
+    const badges = [
+      `<span class="app-badge ${tlsOverviewState.trustSystemCa ? 'app-badge-emerald' : 'app-badge-neutral'} text-[11px]">System CA: ${tlsOverviewState.trustSystemCa ? 'Aktif' : 'Nonaktif'}</span>`,
+      ...(tlsOverviewState.customCaConfigured
+        ? ['<span class="app-badge app-badge-indigo text-[11px]">Custom CA (.env): Aktif</span>']
+        : []),
+      ...(tlsOverviewState.allowAllInternalEnv
+        ? ['<span class="app-badge app-badge-amber text-[11px]">.env Bypass Semua IP LAN Aktif</span>']
+        : []),
+    ];
+    summaryBox.innerHTML = badges.join('');
+  }
+  if (!listBox) return;
+
+  const envSet = new Set(tlsOverviewState.envHosts);
+  const dbSet = new Set(tlsOverviewState.dbHosts);
+  const rows = tlsOverviewState.effectiveHosts || [];
+  if (rows.length === 0) {
+    listBox.innerHTML =
+      '<p class="text-[11px] app-text-muted">Belum ada IP/host LAN dalam daftar pengecualian TLS (semua memakai System/Custom CA).</p>';
+    return;
+  }
+  listBox.innerHTML = rows
+    .map((host) => {
+      const fromDb = dbSet.has(host);
+      const fromEnv = envSet.has(host);
+      return `
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+          <div class="min-w-0 flex flex-wrap items-center gap-1.5">
+            <span class="font-mono font-bold app-text-primary">${escapeHtml(host)}</span>
+            ${fromDb ? '<span class="app-badge app-badge-sky text-[11px]">Dashboard</span>' : ''}
+            ${fromEnv ? '<span class="app-badge app-badge-amber text-[11px]">Dari .env</span>' : ''}
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" data-probe-tls-host="${escapeHtml(host)}" class="app-btn app-btn-xs app-btn-secondary">Uji TLS</button>
+            ${
+              fromDb
+                ? `<button type="button" data-remove-tls-host="${escapeHtml(host)}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>`
+                : '<span class="text-[11px] app-text-muted">Ubah di .env</span>'
+            }
+          </div>
+        </div>`;
+    })
+    .join('');
+}
+
+async function loadTlsHostsOverview() {
+  try {
+    const res = await apiFetch('/api/system/tls-hosts');
+    const data = res.data || {};
+    tlsOverviewState = {
+      envHosts: Array.isArray(data.envHosts) ? data.envHosts : [],
+      dbHosts: Array.isArray(data.dbHosts) ? data.dbHosts : [],
+      effectiveHosts: Array.isArray(data.effectiveHosts) ? data.effectiveHosts : [],
+      allowAllInternalEnv: Boolean(data.allowAllInternalEnv),
+      allowAllInternalDb: Boolean(data.allowAllInternalDb),
+      trustSystemCa: data.trustSystemCa !== false,
+      customCaConfigured: Boolean(data.customCaConfigured),
+    };
+    if (byId('setAllowInsecureTlsHosts')) {
+      byId('setAllowInsecureTlsHosts').value = tlsOverviewState.dbHosts.join(',');
+    }
+    renderTlsHostsOverview();
+  } catch (err) {
+    const listBox = byId('tlsHostsList');
+    if (listBox) listBox.innerHTML = `<p class="text-[11px] text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+async function saveDbTlsHosts(nextHosts, toastMessage) {
+  const res = await apiFetch('/api/system/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ allow_insecure_tls_hosts: nextHosts.join(',') }),
+  });
+  const savedStr = String(res.data?.allow_insecure_tls_hosts || '');
+  if (byId('setAllowInsecureTlsHosts')) byId('setAllowInsecureTlsHosts').value = savedStr;
+  await loadTlsHostsOverview();
+  if (toastMessage) showToast(toastMessage, 'success');
+}
+
+async function probeTlsHost(rawHost) {
+  const host = String(rawHost || '').trim();
+  if (!host) return showToast('Masukkan IP atau hostname LAN terlebih dahulu', 'warn');
+  const box = byId('tlsProbeResultBox');
+  if (box) {
+    box.classList.remove('hidden');
+    box.innerHTML = '<p class="text-[11px] app-text-muted">Menguji koneksi dan sertifikat TLS ke host tujuan...</p>';
+  }
+  try {
+    const res = await apiFetch('/api/system/tls-hosts/probe', {
+      method: 'POST',
+      body: JSON.stringify({ host }),
+    });
+    const d = res.data || {};
+    if (!box) return;
+    const isTracked = (tlsOverviewState.effectiveHosts || []).includes(d.host);
+    const statusBadge = d.trustedByCa
+      ? '<span class="app-badge app-badge-emerald text-[11px]">Terpercaya oleh Root CA</span>'
+      : d.reachable
+        ? `<span class="app-badge app-badge-amber text-[11px]">Perlu Pengecualian / Install CA (${escapeHtml(d.errorCode || 'TLS')})</span>`
+        : `<span class="app-badge app-badge-danger text-[11px]">Gagal Terhubung (${escapeHtml(d.errorCode || 'ERR')})</span>`;
+    const metaLines = [
+      d.issuer ? `Issuer: ${escapeHtml(d.issuer)}` : null,
+      d.subject ? `Subject: ${escapeHtml(d.subject)}` : null,
+      d.subjectAltName ? `SAN: ${escapeHtml(d.subjectAltName)}` : null,
+      d.validTo ? `Berlaku s.d.: ${escapeHtml(d.validTo)}` : null,
+    ].filter(Boolean);
+    box.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="font-mono font-bold app-text-primary">${escapeHtml(d.host || host)}</span>
+          <span class="text-[11px] app-text-muted">(IP: ${escapeHtml(d.resolvedIp || '-')})</span>
+          ${statusBadge}
+        </div>
+        ${
+          !d.trustedByCa && d.reachable && !isTracked && d.host
+            ? `<button type="button" data-quick-add-tls-host="${escapeHtml(d.host)}" class="app-btn app-btn-xs app-btn-primary">Tambahkan ke Daftar</button>`
+            : ''
+        }
+      </div>
+      ${
+        d.trustedByCa
+          ? '<p class="text-[11px] text-[var(--emerald-text)]">Sertifikat HTTPS host ini sudah dipercaya System/Custom CA dan aman tanpa bypass verifikasi TLS.</p>'
+          : d.errorMessage
+            ? `<p class="text-[11px] app-text-secondary">${escapeHtml(d.errorMessage)}</p>`
+            : ''
+      }
+      ${metaLines.length > 0 ? `<p class="font-mono text-[11px] app-text-muted break-all">${metaLines.join(' | ')}</p>` : ''}
+    `;
+  } catch (err) {
+    if (box) {
+      box.classList.remove('hidden');
+      box.innerHTML = `<p class="text-[11px] text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
+    } else {
+      showToast(err.message, 'error');
+    }
+  }
+}
+
 export function switchSistemSubtab(tab) {
   const valid = ['users', 'settings', 'metrics'].includes(tab) ? tab : 'users';
   state.activeSistemSubtab = valid;
@@ -472,6 +624,7 @@ export async function loadSystemAdminData() {
     loadBackupHistory();
     loadGatewayLogFiles();
     loadGlobalBlocklist(1);
+    loadTlsHostsOverview();
     byId('setDefaultDailyLimit').value = cfg.default_daily_limit ?? '0';
     byId('setAllowRegistration').checked = cfg.allow_public_registration !== 'false';
     byId('setRegCanCreate').checked = cfg.registration_default_can_create !== 'false';
@@ -962,6 +1115,64 @@ export function bindSystemEvents() {
     } catch (err) {
       showToast(err.message, 'error');
       rmBtn.disabled = false;
+    }
+  });
+
+  const handleAddTlsHost = async (candidateRaw) => {
+    const hostInput = byId('tlsHostAddInput');
+    const hostVal = String(candidateRaw !== undefined ? candidateRaw : hostInput?.value || '').trim();
+    if (!hostVal) return showToast('Masukkan IP/host LAN privat terlebih dahulu', 'warn');
+    if (hostVal.includes(',') || hostVal.includes(';')) {
+      return showToast('Tambahkan satu IP/host per langkah agar mudah dikelola', 'warn');
+    }
+    const nextList = Array.from(new Set([...(tlsOverviewState.dbHosts || []), hostVal]));
+    try {
+      await saveDbTlsHosts(nextList, `Host TLS "${hostVal}" ditambahkan`);
+      if (candidateRaw === undefined && hostInput) hostInput.value = '';
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  byId('btnAddTlsHost')?.addEventListener('click', () => {
+    handleAddTlsHost();
+  });
+
+  byId('tlsHostAddInput')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleAddTlsHost();
+    }
+  });
+
+  byId('btnProbeTlsHost')?.addEventListener('click', () => {
+    const rawHost = byId('tlsHostAddInput')?.value.trim() || tlsOverviewState.effectiveHosts?.[0] || '';
+    probeTlsHost(rawHost);
+  });
+
+  byId('tlsHostsList')?.addEventListener('click', async (e) => {
+    const probeBtn = e.target.closest('button[data-probe-tls-host]');
+    if (probeBtn) {
+      await probeTlsHost(probeBtn.dataset.probeTlsHost);
+      return;
+    }
+    const rmBtn = e.target.closest('button[data-remove-tls-host]');
+    if (!rmBtn) return;
+    const targetHost = rmBtn.dataset.removeTlsHost;
+    const nextList = (tlsOverviewState.dbHosts || []).filter((h) => h !== targetHost);
+    rmBtn.disabled = true;
+    try {
+      await saveDbTlsHosts(nextList, `${targetHost} dihapus dari daftar pengecualian TLS Dashboard`);
+    } catch (err) {
+      showToast(err.message, 'error');
+      rmBtn.disabled = false;
+    }
+  });
+
+  byId('tlsProbeResultBox')?.addEventListener('click', (e) => {
+    const addBtn = e.target.closest('button[data-quick-add-tls-host]');
+    if (addBtn) {
+      handleAddTlsHost(addBtn.dataset.quickAddTlsHost);
     }
   });
 }

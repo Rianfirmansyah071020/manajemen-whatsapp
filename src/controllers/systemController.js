@@ -2,6 +2,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const tls = require('tls');
 const crypto = require('crypto');
 const db = require('../config/db');
 const { getRedisStatus } = require('../config/redis');
@@ -16,9 +17,9 @@ const { sendServerError, sanitizeClientErrorMessage } = require('../utils/errorS
 const MessageComposer = require('../services/MessageComposerService');
 const { resolveLoggerDir } = require('../utils/logger');
 
-function validateInsecureTlsHostsSetting(rawValue) {
+function parseCanonicalTlsHostList(rawValue) {
   const raw = String(rawValue || '').trim();
-  if (!raw) return { ok: true, value: '' };
+  if (!raw) return { ok: true, hosts: [] };
   const items = raw
     .split(/[;,]/)
     .map((s) => s.trim())
@@ -67,7 +68,85 @@ function validateInsecureTlsHostsSetting(rawValue) {
       normalized.push(canonical);
     }
   }
-  return { ok: true, value: normalized.join(',') };
+  return { ok: true, hosts: normalized };
+}
+
+function validateInsecureTlsHostsSetting(rawValue) {
+  const parsed = parseCanonicalTlsHostList(rawValue);
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  return { ok: true, value: parsed.hosts.join(',') };
+}
+
+function extractSafeTlsHostTokens(rawValue) {
+  const parsed = parseCanonicalTlsHostList(rawValue);
+  if (parsed.ok) return parsed.hosts;
+  return String(rawValue || '')
+    .split(/[;,]/)
+    .map((s) => WebhookService._normalizeHostToken(s))
+    .filter(Boolean);
+}
+
+function formatX509DistinguishedName(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const parts = ['CN', 'O', 'OU', 'C']
+    .filter((k) => obj[k])
+    .map((k) => `${k}=${Array.isArray(obj[k]) ? obj[k][0] : obj[k]}`);
+  return parts.length > 0 ? parts.join(', ') : null;
+}
+
+function probeTlsSocket({ host, port, resolvedIp, family, rejectUnauthorized, secureContext }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (payload) => {
+      if (!settled) {
+        settled = true;
+        resolve(payload);
+      }
+    };
+    const sock = tls.connect(
+      {
+        host: resolvedIp,
+        port: Number(port) || 443,
+        rejectUnauthorized,
+        ...(secureContext ? { secureContext } : {}),
+        ...(!net.isIP(host) ? { servername: host } : {}),
+        timeout: 5000,
+      },
+      () => {
+        const peer = sock.getPeerCertificate(false);
+        const authorized = Boolean(sock.authorized);
+        const authErr = sock.authorizationError ? String(sock.authorizationError) : null;
+        sock.end();
+        finish({
+          connected: true,
+          authorized,
+          authError: authErr,
+          subject: formatX509DistinguishedName(peer?.subject),
+          issuer: formatX509DistinguishedName(peer?.issuer),
+          subjectAltName: peer?.subjectaltname || null,
+          validFrom: peer?.valid_from || null,
+          validTo: peer?.valid_to || null,
+        });
+      }
+    );
+    sock.on('error', (err) => {
+      finish({
+        connected: false,
+        authorized: false,
+        errorCode: String(err?.code || 'TLS_ERROR'),
+        errorMessage: String(err?.message || 'Koneksi TLS gagal'),
+      });
+    });
+    sock.on('timeout', () => {
+      sock.destroy();
+      finish({
+        connected: false,
+        authorized: false,
+        errorCode: 'ETIMEDOUT',
+        errorMessage: 'Waktu koneksi TLS ke host tujuan habis (timeout)',
+      });
+    });
+  });
 }
 
 async function getMetrics(req, res) {
@@ -894,6 +973,137 @@ function getPostmanCollection(req, res) {
   return res.json(buildPostmanCollection(origin));
 }
 
+async function getTlsHostsOverview(req, res) {
+  try {
+    const dbHosts = extractSafeTlsHostTokens(db.getGatewaySetting('allow_insecure_tls_hosts', ''));
+    const envHosts = extractSafeTlsHostTokens(process.env.ALLOW_INSECURE_TLS_HOSTS || '');
+    const effectiveHosts = Array.from(new Set([...envHosts, ...dbHosts]));
+    const allowAllInternalEnv = String(process.env.ALLOW_INSECURE_INTERNAL_TLS || '').toLowerCase() === 'true';
+    const allowAllInternalDb =
+      String(db.getGatewaySetting('allow_insecure_internal_tls', 'false')).toLowerCase() === 'true';
+    const trustSystemEnv = String(process.env.TRUST_SYSTEM_CA ?? '').trim().toLowerCase();
+    const trustSystemCa = trustSystemEnv !== 'false' && trustSystemEnv !== '0';
+    const customCaConfigured = Boolean(String(process.env.CUSTOM_CA_CERT_PATH || '').trim());
+
+    return res.json({
+      success: true,
+      data: {
+        envHosts,
+        dbHosts,
+        effectiveHosts,
+        allowAllInternalEnv,
+        allowAllInternalDb,
+        trustSystemCa,
+        customCaConfigured,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function probeTlsHostCertificate(req, res) {
+  try {
+    const rawInput = String(req.body?.host || '').trim();
+    if (!rawInput) {
+      return res.status(400).json({ success: false, error: 'Parameter host/IP wajib diisi' });
+    }
+    const normalizedInput = rawInput.includes(',') || rawInput.includes(';') ? '' : rawInput;
+    const hostCheck = validateInsecureTlsHostsSetting(normalizedInput);
+    if (!hostCheck.ok || !hostCheck.value) {
+      return res.status(400).json({
+        success: false,
+        error: hostCheck.error || 'Masukkan satu host/IP LAN privat yang valid (mis. 192.168.25.16)',
+      });
+    }
+
+    const canonicalHost = hostCheck.value;
+    const httpsUrl = `https://${canonicalHost}/`;
+    const parsedUrl = new URL(httpsUrl);
+    const ssrf = await WebhookService.validateResolvedUrl(httpsUrl, { blockPrivate: false });
+    if (!ssrf.ok || !ssrf.resolvedRecord?.address) {
+      return res.status(400).json({
+        success: false,
+        error: ssrf.reason || 'Host/IP tidak dapat di-resolve',
+      });
+    }
+
+    const resolvedIp = String(ssrf.resolvedRecord.address);
+    if (!WebhookService.isPrivateInternalIp(resolvedIp)) {
+      return res.status(400).json({
+        success: false,
+        error: `Uji TLS hanya diizinkan untuk host/IP LAN privat (hasil resolve: ${resolvedIp})`,
+      });
+    }
+
+    const cleanHostName = WebhookService._normalizeHostToken(parsedUrl.hostname);
+    const trustCtx = WebhookService._getTlsTrustContext();
+    const strictRes = await probeTlsSocket({
+      host: cleanHostName,
+      port: parsedUrl.port ? Number(parsedUrl.port) : 443,
+      resolvedIp,
+      family: ssrf.resolvedRecord.family || 4,
+      rejectUnauthorized: true,
+      secureContext: trustCtx?.secureContext || null,
+    });
+
+    const allowlistedInConfig = WebhookService._isInsecureTlsAllowedForTarget(parsedUrl, ssrf.resolvedRecord);
+    if (strictRes.connected && strictRes.authorized) {
+      return res.json({
+        success: true,
+        data: {
+          host: canonicalHost,
+          resolvedIp,
+          reachable: true,
+          trustedByCa: true,
+          allowlistedInConfig,
+          subject: strictRes.subject,
+          issuer: strictRes.issuer,
+          subjectAltName: strictRes.subjectAltName,
+          validFrom: strictRes.validFrom,
+          validTo: strictRes.validTo,
+          errorCode: null,
+          errorMessage: null,
+        },
+      });
+    }
+
+    const errProbe = { code: strictRes.errorCode, message: strictRes.errorMessage };
+    const isCertErr = WebhookService.isTlsCertificateError(errProbe);
+    let certMeta = null;
+    if (isCertErr) {
+      certMeta = await probeTlsSocket({
+        host: cleanHostName,
+        port: parsedUrl.port ? Number(parsedUrl.port) : 443,
+        resolvedIp,
+        family: ssrf.resolvedRecord.family || 4,
+        rejectUnauthorized: false,
+        secureContext: null,
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        host: canonicalHost,
+        resolvedIp,
+        reachable: isCertErr,
+        trustedByCa: false,
+        allowlistedInConfig,
+        subject: certMeta?.subject || null,
+        issuer: certMeta?.issuer || null,
+        subjectAltName: certMeta?.subjectAltName || null,
+        validFrom: certMeta?.validFrom || null,
+        validTo: certMeta?.validTo || null,
+        errorCode: strictRes.errorCode || 'TLS_ERROR',
+        errorMessage: strictRes.errorMessage || 'Verifikasi sertifikat TLS gagal',
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 module.exports = {
   getMetrics,
   getSettings,
@@ -917,4 +1127,6 @@ module.exports = {
   listGlobalBlocklist,
   addGlobalBlocklistEntry,
   removeGlobalBlocklistEntry,
+  getTlsHostsOverview,
+  probeTlsHostCertificate,
 };

@@ -10,6 +10,8 @@ router.use(authenticate, requireAdmin, requireScope(['admin:system', '*']));
 router.get('/metrics', systemController.getMetrics);
 router.get('/settings', systemController.getSettings);
 router.put('/settings', systemController.updateSettings);
+router.get('/tls-hosts', systemController.getTlsHostsOverview);
+router.post('/tls-hosts/probe', heavyAdminLimiter, systemController.probeTlsHostCertificate);
 router.get('/audit-logs', systemController.getAuditLogs);
 router.get('/audit-logs/export', heavyAdminLimiter, systemController.exportAuditLogsCsv);
 router.post('/logs/prune', heavyAdminLimiter, systemController.pruneLogs);

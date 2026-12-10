@@ -705,6 +705,11 @@ function initDb(customPath) {
       ? 'true'
       : 'false'
   );
+  seedSetting.run('allow_insecure_tls_hosts', String(process.env.ALLOW_INSECURE_TLS_HOSTS ?? '').trim());
+  seedSetting.run(
+    'allow_insecure_internal_tls',
+    String(process.env.ALLOW_INSECURE_INTERNAL_TLS ?? 'false').toLowerCase() === 'true' ? 'true' : 'false'
+  );
   seedSetting.run('allow_public_registration', String(process.env.ALLOW_PUBLIC_REGISTRATION ?? 'true'));
   seedSetting.run(
     'registration_default_can_create',

@@ -467,6 +467,8 @@ export async function loadSystemAdminData() {
     if (byId('setAutoBackupCron')) byId('setAutoBackupCron').value = cfg.auto_backup_cron ?? '';
     if (byId('setMaxBrowserRssMb')) byId('setMaxBrowserRssMb').value = cfg.max_browser_rss_mb ?? '0';
     if (byId('setChromiumCachePruneEnabled')) byId('setChromiumCachePruneEnabled').checked = cfg.chromium_cache_prune_enabled !== 'false';
+    if (byId('setAllowInsecureTlsHosts')) byId('setAllowInsecureTlsHosts').value = cfg.allow_insecure_tls_hosts ?? '';
+    if (byId('setAllowInsecureInternalTls')) byId('setAllowInsecureInternalTls').checked = cfg.allow_insecure_internal_tls === 'true';
     loadBackupHistory();
     loadGatewayLogFiles();
     loadGlobalBlocklist(1);
@@ -768,6 +770,8 @@ export function bindSystemEvents() {
           auto_backup_cron: byId('setAutoBackupCron')?.value.trim() || '',
           max_browser_rss_mb: Math.max(0, Number(byId('setMaxBrowserRssMb')?.value || 0)),
           chromium_cache_prune_enabled: byId('setChromiumCachePruneEnabled') ? Boolean(byId('setChromiumCachePruneEnabled').checked) : true,
+          allow_insecure_tls_hosts: byId('setAllowInsecureTlsHosts')?.value.trim() || '',
+          allow_insecure_internal_tls: Boolean(byId('setAllowInsecureInternalTls')?.checked),
           default_daily_limit: Math.max(0, Number(byId('setDefaultDailyLimit').value || 0)),
           allow_public_registration: allowReg,
           registration_default_can_create: regCanCreate,

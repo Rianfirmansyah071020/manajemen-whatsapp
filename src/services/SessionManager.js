@@ -383,11 +383,31 @@ class SessionManager {
           maxBytes: MAX_OUTBOUND_MEDIA_FETCH_BYTES,
           timeoutMs: 20000,
         });
+        const fetchedMime = mediaStore.sanitizeMimeType(fetched.mimetype || '', '');
+        if (
+          fetchedMime &&
+          fetchedMime !== 'application/octet-stream' &&
+          !mediaStore.isAllowedMediaMime(fetchedMime)
+        ) {
+          const err = new Error(
+            `URL media mengembalikan tipe konten tidak didukung (${fetchedMime}) dari ${fetched.url || rawUrl}. Pastikan URL langsung mengarah ke file media/dokumen (bukan halaman HTML/redirect).`
+          );
+          err.nonRetryable = true;
+          throw err;
+        }
         const guessedMime =
           spec.mimetype ||
-          fetched.mimetype ||
-          mediaStore.inferMimeFromFilename(spec.filename || rawUrl) ||
+          fetchedMime ||
+          mediaStore.inferMimeFromFilename(spec.filename || fetched.url || rawUrl) ||
           'application/octet-stream';
+        const magicCheckMime = guessedMime === 'application/octet-stream' ? 'application/pdf' : guessedMime;
+        if (!mediaStore.verifyMagicBytes(fetched.buffer, magicCheckMime, false)) {
+          const err = new Error(
+            `Konten file dari ${fetched.url || rawUrl} tidak valid atau berupa halaman HTML/eksekutabel yang diblokir.`
+          );
+          err.nonRetryable = true;
+          throw err;
+        }
         return new MessageMedia(
           guessedMime,
           fetched.buffer.toString('base64'),

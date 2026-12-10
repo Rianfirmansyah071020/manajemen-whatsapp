@@ -2685,45 +2685,59 @@ async function probeMediaUrl(req, res) {
       typeof WebhookService._performHttpRequest === 'function'
         ? WebhookService._performHttpRequest(target, opts, rec)
         : fetch(target, opts);
-    let lastProbeError = null;
-    for (let hop = 0; hop < 3; hop += 1) {
-      lastProbeError = null;
+    const probeBaseHeaders = {
+      'User-Agent': 'wa-multi-gateway/1.0',
+      Accept: '*/*',
+    };
+    const probeSingleUrl = async (target, rec) => {
+      let errObj = null;
+      let usedGet = false;
       let resp = await doPinnedProbe(
-        currentUrl,
+        target,
         {
           method: 'HEAD',
+          headers: probeBaseHeaders,
           redirect: 'manual',
           signal: AbortSignal.timeout(5000),
           maxBytes: 128 * 1024,
           truncateOnLimit: true,
         },
-        currentResolved
+        rec
       ).catch((err) => {
-        lastProbeError = err;
+        errObj = err;
         return null;
       });
 
-      if (resp && (resp.status === 405 || resp.status === 501)) {
-        lastProbeError = null;
+      if (resp && (resp.status === 405 || resp.status === 501 || resp.status === 404)) {
+        errObj = null;
+        usedGet = true;
+        try {
+          await resp?.body?.cancel?.();
+        } catch {}
         resp = await doPinnedProbe(
-          currentUrl,
+          target,
           {
             method: 'GET',
-            headers: { Range: 'bytes=0-0' },
+            headers: { ...probeBaseHeaders, Range: 'bytes=0-0' },
             redirect: 'manual',
             signal: AbortSignal.timeout(5000),
             maxBytes: 128 * 1024,
             truncateOnLimit: true,
           },
-          currentResolved
+          rec
         ).catch((err) => {
-          lastProbeError = err;
+          errObj = err;
           return null;
         });
-        try {
-          await resp?.body?.cancel?.();
-        } catch {}
       }
+      return { resp, errObj, usedGet };
+    };
+
+    let lastProbeError = null;
+    for (let hop = 0; hop < 3; hop += 1) {
+      const probed = await probeSingleUrl(currentUrl, currentResolved);
+      lastProbeError = probed.errObj;
+      const resp = probed.resp;
 
       if (!resp) {
         return res.json({
@@ -2747,6 +2761,9 @@ async function probeMediaUrl(req, res) {
       }
 
       if (resp.status >= 300 && resp.status < 400) {
+        try {
+          await resp?.body?.cancel?.();
+        } catch {}
         const locHeader = resp.headers.get('location');
         if (!locHeader) {
           finalRes = resp;
@@ -2771,6 +2788,66 @@ async function probeMediaUrl(req, res) {
       break;
     }
 
+    let redirectedFromHttpPathLoss = false;
+    let recoveredFromHttpRedirect = false;
+    if (
+      finalRes &&
+      !finalRes.ok &&
+      (finalRes.status === 404 || finalRes.status === 400 || finalRes.status === 405) &&
+      currentUrl !== rawUrl &&
+      typeof WebhookService._buildHttpsPathRecoveryUrl === 'function'
+    ) {
+      const recoveryUrl = WebhookService._buildHttpsPathRecoveryUrl(rawUrl, currentUrl, currentResolved);
+      if (recoveryUrl) {
+        redirectedFromHttpPathLoss = true;
+        const recovCheck = await WebhookService.validateResolvedUrl(recoveryUrl);
+        if (recovCheck.ok) {
+          const recovProbe = await probeSingleUrl(recoveryUrl, recovCheck.resolvedRecord || null);
+          if (recovProbe.resp) {
+            try {
+              await finalRes?.body?.cancel?.();
+            } catch {}
+            finalRes = recovProbe.resp;
+            currentUrl = recoveryUrl;
+            if (finalRes.ok || finalRes.status === 206) {
+              recoveredFromHttpRedirect = true;
+            }
+          } else if (recovProbe.errObj?.message) {
+            return res.json({
+              success: true,
+              data: {
+                url: rawUrl,
+                finalUrl: recoveryUrl,
+                reachable: false,
+                status: 0,
+                contentType: '',
+                contentLength: null,
+                mediaKind: 'unknown',
+                redirectedFromHttpPathLoss: true,
+                error: recovProbe.errObj.message,
+                errorCode: recovProbe.errObj.code || null,
+              },
+            });
+          }
+        }
+      }
+    }
+
+    let probeErrorMessage = lastProbeError?.message || null;
+    if (finalRes && !finalRes.ok && finalRes.status !== 206) {
+      const detail =
+        typeof WebhookService._extractMediaHttpErrorDetail === 'function'
+          ? await WebhookService._extractMediaHttpErrorDetail(finalRes)
+          : '';
+      const baseMsg = `HTTP ${finalRes.status}${detail ? `: ${detail}` : ''}`;
+      probeErrorMessage = redirectedFromHttpPathLoss
+        ? `${baseMsg} (redirect HTTP->HTTPS di host asal memotong path URL; dicoba langsung ke ${currentUrl})`
+        : baseMsg;
+    }
+    try {
+      await finalRes?.body?.cancel?.();
+    } catch {}
+
     const ctype = String(finalRes?.headers?.get?.('content-type') || '').split(';')[0].trim().toLowerCase();
     const clenRaw = finalRes?.headers?.get?.('content-length');
     const contentLength = clenRaw !== null && clenRaw !== undefined && Number.isFinite(Number(clenRaw)) ? Number(clenRaw) : null;
@@ -2784,6 +2861,9 @@ async function probeMediaUrl(req, res) {
         contentType: ctype,
         contentLength,
         mediaKind: classifyProbedMimeKind(ctype),
+        ...(redirectedFromHttpPathLoss ? { redirectedFromHttpPathLoss: true } : {}),
+        ...(recoveredFromHttpRedirect ? { recoveredFromHttpRedirect: true } : {}),
+        ...(probeErrorMessage ? { error: probeErrorMessage } : {}),
       },
     });
   } catch (err) {

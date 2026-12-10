@@ -173,6 +173,63 @@ test('SIMRS HTTP->HTTPS redirect TLS verification, System/Custom CA trust, scope
       }
       return;
     }
+    if (req.url === '/dokumen/apigility-accept-check.pdf') {
+      if (!req.headers.accept) {
+        res.writeHead(406, { 'Content-Type': 'application/problem+json' });
+        res.end(JSON.stringify({ status: 406, title: 'Not Acceptable' }));
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Length': String(pdfPayload.length),
+      });
+      res.end(req.method === 'HEAD' ? undefined : pdfPayload);
+      return;
+    }
+    if (req.url === '/dokumen/html-redirect-page') {
+      const htmlBuf = Buffer.from('<!DOCTYPE html><html><body>API RS</body></html>', 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': String(htmlBuf.length),
+      });
+      res.end(req.method === 'HEAD' ? undefined : htmlBuf);
+      return;
+    }
+    if (req.url === '/dokumen/html-masquerade.pdf') {
+      const htmlBuf = Buffer.from('<!doctype html><html><body>Redirect Login</body></html>', 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(htmlBuf.length),
+      });
+      res.end(req.method === 'HEAD' ? undefined : htmlBuf);
+      return;
+    }
+    if (req.url === '/webservice/index.php') {
+      const htmlBuf = Buffer.from('<!DOCTYPE html><html><head><title>API RSUD PROF H MUHAMMAD YAMIN SH</title></head></html>', 'utf8');
+      res.writeHead(404, {
+        'Content-Type': 'text/html; charset=UTF-8',
+        'Content-Length': String(htmlBuf.length),
+      });
+      res.end(req.method === 'HEAD' ? undefined : htmlBuf);
+      return;
+    }
+    if (req.url === '/webservice/notifikasi-wa/dokumen/unduh/valid-token/Surat_Sakit.pdf') {
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Length': String(pdfPayload.length),
+      });
+      res.end(req.method === 'HEAD' ? undefined : pdfPayload);
+      return;
+    }
+    if (req.url === '/webservice/notifikasi-wa/dokumen/unduh/expired-token/Surat_Sakit.pdf') {
+      const jsonErr = Buffer.from(JSON.stringify({ status: 404, success: false, detail: 'Token tidak berlaku' }), 'utf8');
+      res.writeHead(404, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': String(jsonErr.length),
+      });
+      res.end(req.method === 'HEAD' ? undefined : jsonErr);
+      return;
+    }
     res.writeHead(404).end();
   });
   await new Promise((resolve) => httpsServer.listen(0, '127.0.0.1', resolve));
@@ -181,6 +238,12 @@ test('SIMRS HTTP->HTTPS redirect TLS verification, System/Custom CA trust, scope
   const httpsOrigin = `https://127.0.0.1:${httpsPort}`;
 
   const httpRedirectServer = http.createServer((req, res) => {
+    if (String(req.url || '').startsWith('/webservice/notifikasi-wa/dokumen/unduh/valid-token') ||
+        String(req.url || '').startsWith('/webservice/notifikasi-wa/dokumen/unduh/expired-token')) {
+      res.writeHead(301, { Location: `https://127.0.0.1:${httpsPort}/webservice/index.php` });
+      res.end();
+      return;
+    }
     res.writeHead(302, { Location: httpsUrl });
     res.end();
   });
@@ -308,6 +371,136 @@ test('SIMRS HTTP->HTTPS redirect TLS verification, System/Custom CA trust, scope
     assert.equal(probeOkJson.data.finalUrl, httpsUrl);
     assert.equal(probeOkJson.data.contentType, 'application/pdf');
     assert.equal(probeOkJson.data.mediaKind, 'document');
+
+    // 8. Default Accept: */* prevents HTTP 406 Not Acceptable on Apigility/SIMGOS endpoints
+    const acceptCheckUrl = `https://127.0.0.1:${httpsPort}/dokumen/apigility-accept-check.pdf`;
+    const fetchedAcceptCheck = await WebhookService._fetchBufferWithSsrfGuard(acceptCheckUrl);
+    assert.deepEqual(fetchedAcceptCheck.buffer, pdfPayload);
+    const probeAcceptResp = await fetch(`${appBaseUrl}/api/messages/probe-media-url`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ url: acceptCheckUrl }),
+    });
+    const probeAcceptJson = await probeAcceptResp.json();
+    assert.equal(probeAcceptJson.data.reachable, true);
+    assert.equal(probeAcceptJson.data.status, 200);
+
+    // 9. HTML responses / HTML disguised as PDF are rejected with nonRetryable diagnostic
+    await assert.rejects(
+      () =>
+        SessionManager._buildMessageMedia({
+          mediaUrl: `https://127.0.0.1:${httpsPort}/dokumen/html-redirect-page`,
+          filename: 'Surat_Sakit.pdf',
+        }),
+      (err) => {
+        assert.equal(err.nonRetryable, true);
+        assert.match(err.message, /text\/html/i);
+        return true;
+      }
+    );
+    await assert.rejects(
+      () =>
+        SessionManager._buildMessageMedia({
+          mediaUrl: `https://127.0.0.1:${httpsPort}/dokumen/html-masquerade.pdf`,
+          filename: 'Surat_Sakit.pdf',
+        }),
+      (err) => {
+        assert.equal(err.nonRetryable, true);
+        assert.match(err.message, /HTML|eksekutabel|tidak valid/i);
+        return true;
+      }
+    );
+
+    // 10. DB settings allow_insecure_tls_hosts validation & live runtime effect without env restart
+    delete process.env.ALLOW_INSECURE_TLS_HOSTS;
+    const rejectPublicPut = await fetch(`${appBaseUrl}/api/system/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ allow_insecure_tls_hosts: '8.8.8.8,192.168.25.16' }),
+    });
+    assert.equal(rejectPublicPut.status, 400);
+
+    const rejectWildcardPut = await fetch(`${appBaseUrl}/api/system/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ allow_insecure_tls_hosts: '*.rs.internal' }),
+    });
+    assert.equal(rejectWildcardPut.status, 400);
+
+    const validPut = await fetch(`${appBaseUrl}/api/system/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        allow_insecure_tls_hosts: '127.0.0.1, 192.168.25.16',
+        allow_insecure_internal_tls: false,
+      }),
+    });
+    assert.equal(validPut.status, 200);
+    const validPutJson = await validPut.json();
+    assert.equal(validPutJson.data.allow_insecure_tls_hosts, '127.0.0.1,192.168.25.16');
+
+    const fetchedViaDbSetting = await WebhookService._fetchBufferWithSsrfGuard(httpUrl);
+    assert.deepEqual(fetchedViaDbSetting.buffer, pdfPayload);
+
+    const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
+    const systemJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'modules', 'system.js'), 'utf8');
+    assert.ok(indexHtml.includes('id="setAllowInsecureTlsHosts"'));
+    assert.ok(indexHtml.includes('id="setAllowInsecureInternalTls"'));
+    assert.ok(systemJs.includes('allow_insecure_tls_hosts'));
+    assert.ok(systemJs.includes('allow_insecure_internal_tls'));
+
+    // 11. Same-host private LAN HTTP->HTTPS path recovery & server JSON error detail diagnostics
+    const brokenRedirectValidUrl = `http://127.0.0.1:${httpPort}/webservice/notifikasi-wa/dokumen/unduh/valid-token/Surat_Sakit.pdf`;
+    const brokenRedirectExpiredUrl = `http://127.0.0.1:${httpPort}/webservice/notifikasi-wa/dokumen/unduh/expired-token/Surat_Sakit.pdf`;
+
+    const recoveredFetch = await WebhookService._fetchBufferWithSsrfGuard(brokenRedirectValidUrl);
+    assert.deepEqual(recoveredFetch.buffer, pdfPayload);
+    assert.equal(recoveredFetch.mimetype, 'application/pdf');
+    assert.equal(
+      recoveredFetch.url,
+      `https://127.0.0.1:${httpsPort}/webservice/notifikasi-wa/dokumen/unduh/valid-token/Surat_Sakit.pdf`
+    );
+
+    await assert.rejects(
+      () => WebhookService._fetchBufferWithSsrfGuard(brokenRedirectExpiredUrl),
+      (err) => {
+        assert.equal(err.nonRetryable, true);
+        assert.match(err.message, /HTTP 404: Token tidak berlaku/);
+        return true;
+      }
+    );
+
+    const probeRecoveredResp = await fetch(`${appBaseUrl}/api/messages/probe-media-url`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ url: brokenRedirectValidUrl }),
+    });
+    const probeRecoveredJson = await probeRecoveredResp.json();
+    assert.equal(probeRecoveredJson.data.reachable, true);
+    assert.equal(probeRecoveredJson.data.recoveredFromHttpRedirect, true);
+    assert.equal(probeRecoveredJson.data.status, 200);
+    assert.equal(probeRecoveredJson.data.contentType, 'application/pdf');
+
+    const probeExpiredResp = await fetch(`${appBaseUrl}/api/messages/probe-media-url`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ url: brokenRedirectExpiredUrl }),
+    });
+    const probeExpiredJson = await probeExpiredResp.json();
+    assert.equal(probeExpiredJson.data.reachable, false);
+    assert.equal(probeExpiredJson.data.status, 404);
+    assert.equal(probeExpiredJson.data.redirectedFromHttpPathLoss, true);
+    assert.match(probeExpiredJson.data.error || '', /Token tidak berlaku/);
+
+    // Security check: never attempt path recovery on non-private/public IPs
+    assert.equal(
+      WebhookService._buildHttpsPathRecoveryUrl(
+        'http://8.8.8.8/webservice/notifikasi-wa/dokumen/unduh/abc/doc.pdf',
+        'https://8.8.8.8/webservice/index.php',
+        { address: '8.8.8.8', family: 4 }
+      ),
+      null
+    );
   } finally {
     await new Promise((resolve) => appServer.close(resolve));
     await new Promise((resolve) => httpRedirectServer.close(resolve));

@@ -5380,6 +5380,24 @@ Reschedule</textarea>
                   </div>
                   <div id="backupHistoryContainer" class="pt-2 border-t border-[var(--border-subtle)] space-y-1.5 text-xs"></div>
                 </fieldset>
+
+                <fieldset class="app-subcard p-4 space-y-3 lg:col-span-2">
+                  <legend class="text-xs font-bold app-text-primary px-1 inline-flex items-center gap-1.5">
+                    <i data-lucide="shield-check" class="w-3.5 h-3.5 text-[var(--brand-surface-text)]" aria-hidden="true"></i>
+                    <span>TLS Server Intranet &amp; Media HTTPS Privat</span>
+                  </legend>
+                  <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
+                    <div>
+                      <label for="setAllowInsecureTlsHosts" class="app-label">Host/IP LAN Privat Bebas Verifikasi TLS (pisah koma)</label>
+                      <input id="setAllowInsecureTlsHosts" type="text" placeholder="192.168.25.16, simgos.rs.internal" class="app-input font-mono text-xs" />
+                      <p class="mt-1 text-[11px] app-text-muted">Digabung dengan <code class="font-mono">ALLOW_INSECURE_TLS_HOSTS</code> di <code class="font-mono">.env</code>. Hanya berlaku untuk IP LAN privat RFC1918 (host publik tetap wajib sertifikat TLS valid).</p>
+                    </div>
+                    <label class="min-h-[44px] flex items-center gap-2 text-xs font-medium app-text-secondary cursor-pointer lg:pt-5">
+                      <input id="setAllowInsecureInternalTls" type="checkbox" class="app-checkbox" />
+                      <span>Lewati verifikasi sertifikat TLS untuk seluruh IP LAN privat (RFC1918)</span>
+                    </label>
+                  </div>
+                </fieldset>
               </div>
 
               <div class="flex justify-end pt-2 border-t border-[var(--border-subtle)]">

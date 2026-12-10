@@ -1,4 +1,5 @@
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
@@ -14,6 +15,60 @@ const { buildOpenApiSpec, buildPostmanCollection } = require('../utils/openapiSp
 const { sendServerError, sanitizeClientErrorMessage } = require('../utils/errorSanitizer');
 const MessageComposer = require('../services/MessageComposerService');
 const { resolveLoggerDir } = require('../utils/logger');
+
+function validateInsecureTlsHostsSetting(rawValue) {
+  const raw = String(rawValue || '').trim();
+  if (!raw) return { ok: true, value: '' };
+  const items = raw
+    .split(/[;,]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (items.length > 50) {
+    return { ok: false, error: 'Maksimal 50 host/IP pada allow_insecure_tls_hosts' };
+  }
+  const normalized = [];
+  for (const item of items) {
+    if (/[*?#/@\\\s]|^https?:\/\//i.test(item)) {
+      return {
+        ok: false,
+        error: `Format host TLS "${item}" tidak valid (gunakan hostname/IP privat tanpa skema URL, path, atau wildcard)`,
+      };
+    }
+    const candidate = net.isIPv6(item.replace(/^\[|\]$/g, '')) && !item.startsWith('[')
+      ? `[${item}]`
+      : item;
+    let parsed;
+    try {
+      parsed = new URL(`https://${candidate}`);
+    } catch {
+      return { ok: false, error: `Format host/IP TLS "${item}" tidak valid` };
+    }
+    if (!parsed.hostname || parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.username || parsed.password) {
+      return { ok: false, error: `Format host/IP TLS "${item}" tidak valid` };
+    }
+    const cleanHost = WebhookService._normalizeHostToken(parsed.hostname);
+    if (!cleanHost || cleanHost.length > 253) {
+      return { ok: false, error: `Hostname TLS "${item}" tidak valid` };
+    }
+    if (net.isIP(cleanHost) && !WebhookService.isPrivateInternalIp(cleanHost)) {
+      return {
+        ok: false,
+        error: `IP "${cleanHost}" bukan IP LAN privat; bypass verifikasi TLS dilarang untuk IP publik atau metadata`,
+      };
+    }
+    const canonical = net.isIPv6(cleanHost)
+      ? parsed.port
+        ? `[${cleanHost}]:${parsed.port}`
+        : cleanHost
+      : parsed.port
+        ? `${cleanHost}:${parsed.port}`
+        : cleanHost;
+    if (!normalized.includes(canonical)) {
+      normalized.push(canonical);
+    }
+  }
+  return { ok: true, value: normalized.join(',') };
+}
 
 async function getMetrics(req, res) {
   try {
@@ -382,6 +437,19 @@ async function updateSettings(req, res) {
     if (body.chromium_cache_prune_enabled !== undefined) {
       patch.chromium_cache_prune_enabled =
         db.parseStrictBoolean(body.chromium_cache_prune_enabled, true) === true ? 'true' : 'false';
+    }
+
+    if (body.allow_insecure_tls_hosts !== undefined) {
+      const tlsHostsCheck = validateInsecureTlsHostsSetting(body.allow_insecure_tls_hosts);
+      if (!tlsHostsCheck.ok) {
+        return res.status(400).json({ success: false, error: tlsHostsCheck.error });
+      }
+      patch.allow_insecure_tls_hosts = tlsHostsCheck.value;
+    }
+
+    if (body.allow_insecure_internal_tls !== undefined) {
+      patch.allow_insecure_internal_tls =
+        db.parseStrictBoolean(body.allow_insecure_internal_tls, false) === true ? 'true' : 'false';
     }
 
     const updated = db.setGatewaySettings(patch);

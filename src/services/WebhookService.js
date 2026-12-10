@@ -374,6 +374,37 @@ class WebhookService {
       .replace(/\.+$/, '');
   }
 
+  _withDefaultRequestHeaders(headers = {}) {
+    const out = { ...(headers || {}) };
+    const hasAccept = Object.keys(out).some((key) => key.toLowerCase() === 'accept');
+    if (!hasAccept) {
+      out.Accept = '*/*';
+    }
+    return out;
+  }
+
+  _getEffectiveInsecureTlsConfig() {
+    let dbAllowAllInternal = false;
+    let dbRawHosts = '';
+    try {
+      if (typeof db.getGatewaySetting === 'function') {
+        dbAllowAllInternal = String(db.getGatewaySetting('allow_insecure_internal_tls', 'false')).toLowerCase() === 'true';
+        dbRawHosts = String(db.getGatewaySetting('allow_insecure_tls_hosts', '') || '').trim();
+      }
+    } catch {
+      // Ignore DB lookup errors when running standalone unit tests without an open SQLite handle.
+    }
+    const envAllowAllInternal = String(process.env.ALLOW_INSECURE_INTERNAL_TLS || '').toLowerCase() === 'true';
+    const envRawHosts = String(process.env.ALLOW_INSECURE_TLS_HOSTS || '').trim();
+    const combinedHosts = [envRawHosts, dbRawHosts]
+      .filter(Boolean)
+      .join(',');
+    return {
+      allowAllInternal: envAllowAllInternal || dbAllowAllInternal,
+      rawHosts: combinedHosts,
+    };
+  }
+
   /**
    * Checks whether TLS certificate verification can be relaxed for a verified private LAN host.
    * Never allows public IPs or unresolved public hostnames to bypass verification.
@@ -397,11 +428,11 @@ class WebhookService {
       return false;
     }
 
-    if (String(process.env.ALLOW_INSECURE_INTERNAL_TLS || '').toLowerCase() === 'true') {
+    const { allowAllInternal, rawHosts } = this._getEffectiveInsecureTlsConfig();
+    if (allowAllInternal) {
       return true;
     }
 
-    const rawHosts = String(process.env.ALLOW_INSECURE_TLS_HOSTS || '').trim();
     if (!rawHosts) return false;
 
     const portSuffix = parsedUrl.port ? `:${parsedUrl.port}` : '';
@@ -524,12 +555,13 @@ class WebhookService {
         resolvedRecord?.address && net.isIP(String(resolvedRecord.address))
           ? String(resolvedRecord.address)
           : '';
+      const reqHeaders = this._withDefaultRequestHeaders(headers);
       const httpsOptions = isHttps ? this._getHttpsRequestOptions(parsed, resolvedRecord) : {};
       const req = transport.request(
         parsed,
         {
           method,
-          headers,
+          headers: reqHeaders,
           ...httpsOptions,
           lookup: pinnedAddress
             ? (_hostname, opts, cb) => {
@@ -692,6 +724,67 @@ class WebhookService {
     return Buffer.concat(chunks).subarray(0, maxBytes).toString('utf8');
   }
 
+  async _extractMediaHttpErrorDetail(res) {
+    try {
+      const rawBody = (await this._readCappedBody(res, 2048)).trim();
+      if (!rawBody) return '';
+      const contentType = String(res?.headers?.get?.('content-type') || '').toLowerCase();
+      if (contentType.includes('json') || rawBody.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(rawBody);
+          const msg = parsed?.detail || parsed?.message || parsed?.error || parsed?.title || '';
+          const clean = String(msg).replace(/\s+/g, ' ').trim();
+          if (clean) return clean.slice(0, 180);
+        } catch {
+          // Fall through to HTML/text cleanup
+        }
+      }
+      if (contentType.includes('html') || /^<!doctype|^<html/i.test(rawBody)) {
+        const titleMatch = rawBody.match(/<title[^>]*>([^<]+)<\/title>/i);
+        if (titleMatch && titleMatch[1]) {
+          return `halaman HTML (${titleMatch[1].replace(/\s+/g, ' ').trim().slice(0, 100)})`;
+        }
+        return 'halaman HTML';
+      }
+      return rawBody.replace(/\s+/g, ' ').slice(0, 160);
+    } catch {
+      return '';
+    }
+  }
+
+  _buildHttpsPathRecoveryUrl(rawUrl, redirectedUrl, resolvedRecord = null) {
+    try {
+      const origParsed = new URL(rawUrl);
+      const redirParsed = new URL(redirectedUrl);
+      if (origParsed.protocol !== 'http:' || redirParsed.protocol !== 'https:') return null;
+      if (!origParsed.pathname || origParsed.pathname === '/') return null;
+
+      const origHost = this._normalizeHostToken(origParsed.hostname);
+      const redirHost = this._normalizeHostToken(redirParsed.hostname);
+      if (!origHost || origHost !== redirHost) return null;
+
+      const rawPinned = String(resolvedRecord?.address || '')
+        .toLowerCase()
+        .replace(/^\[|\]$/g, '')
+        .split('%')[0];
+      const targetIp =
+        rawPinned && net.isIP(rawPinned)
+          ? this._extractMappedIpv4(rawPinned) || rawPinned
+          : net.isIP(origHost)
+            ? this._extractMappedIpv4(origHost) || origHost
+            : '';
+      if (!targetIp || !this.isPrivateInternalIp(targetIp)) {
+        return null;
+      }
+
+      if (redirParsed.pathname === origParsed.pathname) return null;
+      const recoveryUrl = new URL(`${origParsed.pathname}${origParsed.search}`, redirParsed.origin).toString();
+      return recoveryUrl === redirectedUrl ? null : recoveryUrl;
+    } catch {
+      return null;
+    }
+  }
+
   async _fetchBufferWithSsrfGuard(rawUrl, options = {}) {
     const maxBytes = Number(options.maxBytes || 30 * 1024 * 1024);
     const timeoutMs = Number(options.timeoutMs || 15000);
@@ -715,7 +808,10 @@ class WebhookService {
             method: 'GET',
             redirect: 'manual',
             signal: controller.signal,
-            headers: { 'User-Agent': 'wa-multi-gateway/1.0' },
+            headers: this._withDefaultRequestHeaders({
+              'User-Agent': 'wa-multi-gateway/1.0',
+              ...(options.headers || {}),
+            }),
             maxBytes,
           },
           check.resolvedRecord || null
@@ -732,7 +828,30 @@ class WebhookService {
           continue;
         }
         if (!res.ok) {
-          const err = new Error(`Gagal mengunduh media URL (HTTP ${res.status})`);
+          const serverDetail = await this._extractMediaHttpErrorDetail(res);
+          res.body?.cancel?.().catch(() => {});
+          if (
+            !options._skipHttpsPathRecovery &&
+            (res.status === 404 || res.status === 400 || res.status === 405) &&
+            currentUrl !== rawUrl
+          ) {
+            const recoveryUrl = this._buildHttpsPathRecoveryUrl(rawUrl, currentUrl, check.resolvedRecord);
+            if (recoveryUrl) {
+              clearTimeout(timer);
+              return await this._fetchBufferWithSsrfGuard(recoveryUrl, {
+                ...options,
+                _skipHttpsPathRecovery: true,
+              });
+            }
+          }
+          const detailSuffix = serverDetail ? `: ${serverDetail}` : '';
+          const urlNote =
+            currentUrl !== rawUrl && !options._skipHttpsPathRecovery
+              ? ` pada ${currentUrl} setelah redirect dari ${rawUrl}`
+              : options._skipHttpsPathRecovery
+                ? ` pada ${currentUrl}`
+                : '';
+          const err = new Error(`Gagal mengunduh media URL (HTTP ${res.status}${detailSuffix})${urlNote}`);
           err.nonRetryable = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
           throw err;
         }

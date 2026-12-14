@@ -4,11 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>wa-multi-gateway | Konsol Multi-Sesi WhatsApp</title>
-  <link
-    rel="icon"
-    type="image/svg+xml"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23047857'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='monospace' font-weight='bold' font-size='14'%3EWA%3C/text%3E%3C/svg%3E"
-  />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/images/favicon-32x32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/images/favicon-16x16.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/images/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#092143" />
   <link rel="stylesheet" href="/vendor/sweetalert2.min.css" />
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="/vendor/tailwind.min.css" />
@@ -44,17 +45,14 @@
           id="headerPublicBrandLink"
           class="flex items-center gap-2.5 min-w-0 min-h-[44px] rounded-xl pr-1.5 group"
         >
-          <div
-            class="w-9 h-9 rounded-xl bg-[var(--brand-primary)] text-[var(--brand-ink)] flex items-center justify-center shrink-0 shadow-sm transition-transform duration-150 group-hover:scale-[1.03]"
+          <img
+            src="/images/project-icon.png"
+            alt=""
             aria-hidden="true"
-          >
-            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-              <circle cx="9.5" cy="12" r="0.8" fill="currentColor" />
-              <circle cx="12.5" cy="12" r="0.8" fill="currentColor" />
-              <circle cx="15.5" cy="12" r="0.8" fill="currentColor" />
-            </svg>
-          </div>
+            width="36"
+            height="36"
+            class="w-9 h-9 object-contain shrink-0 drop-shadow-sm transition-transform duration-150 group-hover:scale-[1.03] select-none"
+          />
           <div class="min-w-0 flex items-center gap-2">
             <span class="text-sm sm:text-base font-bold tracking-tight app-text-primary truncate">
               wa-multi-gateway
@@ -252,11 +250,14 @@
     <div class="w-72 max-w-[85vw] h-full bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] p-4 flex flex-col gap-4 overflow-y-auto app-drawer-panel">
       <div class="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)]">
         <div class="flex items-center gap-2.5 min-w-0">
-          <div class="w-8 h-8 rounded-xl bg-[var(--brand-primary)] text-[var(--brand-ink)] flex items-center justify-center shrink-0" aria-hidden="true">
-            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-            </svg>
-          </div>
+          <img
+            src="/images/project-icon.png"
+            alt=""
+            aria-hidden="true"
+            width="32"
+            height="32"
+            class="w-8 h-8 object-contain shrink-0 drop-shadow-sm select-none"
+          />
           <span class="text-sm font-bold app-text-primary truncate">Navigasi Gateway</span>
         </div>
         <button
@@ -910,11 +911,14 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8">
             <div class="lg:col-span-4 space-y-3">
               <div class="flex items-center gap-2.5">
-                <div class="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0" aria-hidden="true">
-                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-                  </svg>
-                </div>
+                <img
+                  src="/images/project-icon.png"
+                  alt=""
+                  aria-hidden="true"
+                  width="32"
+                  height="32"
+                  class="w-8 h-8 object-contain shrink-0 drop-shadow-sm select-none"
+                />
                 <span class="text-base font-bold text-white tracking-tight">wa-multi-gateway</span>
               </div>
               <p class="text-xs leading-relaxed text-slate-300 max-w-xs">
@@ -1392,17 +1396,14 @@
           data-route="/"
           class="flex items-center gap-3 px-2 pb-5 border-b border-[var(--border-subtle)] group shrink-0"
         >
-          <div
-            class="w-10 h-10 rounded-xl bg-[var(--brand-primary)] text-[var(--brand-ink)] flex items-center justify-center shrink-0 shadow-sm transition-transform duration-150 group-hover:scale-[1.03]"
+          <img
+            src="/images/project-icon.png"
+            alt=""
             aria-hidden="true"
-          >
-            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-              <circle cx="9.5" cy="12" r="0.8" fill="currentColor" />
-              <circle cx="12.5" cy="12" r="0.8" fill="currentColor" />
-              <circle cx="15.5" cy="12" r="0.8" fill="currentColor" />
-            </svg>
-          </div>
+            width="40"
+            height="40"
+            class="w-10 h-10 object-contain shrink-0 drop-shadow-sm transition-transform duration-150 group-hover:scale-[1.03] select-none"
+          />
           <div class="min-w-0">
             <span class="block text-base font-extrabold tracking-tight app-text-primary leading-none truncate">
               WA GATEWAY

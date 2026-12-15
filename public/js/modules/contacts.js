@@ -5,6 +5,7 @@ import {
   createRequestTracker,
   initPaginationBar,
   openConfirmModal,
+  openModal,
   refreshIcons,
   setTabActive,
   showToast,

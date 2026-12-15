@@ -395,4 +395,46 @@ test('Frontend JS modules and classic scripts parse without SyntaxError', () => 
     const filePath = path.join(rootDir, 'public', 'js', rel);
     new vm.Script(fs.readFileSync(filePath, 'utf8'), { filename: rel });
   }
+
+  // Static cross-module import audit so callers like openModal() cannot miss an ES import
+  const exportMap = new Map();
+  for (const filePath of moduleFiles) {
+    if (filePath.endsWith('app.js')) continue;
+    const src = fs.readFileSync(filePath, 'utf8');
+    exportMap.set(
+      path.basename(filePath),
+      [...src.matchAll(/^export\s+(?:async\s+)?function\s+([A-Za-z0-9_]+)/gm)].map((m) => m[1])
+    );
+  }
+  const missingImports = [];
+  for (const filePath of moduleFiles) {
+    const src = fs.readFileSync(filePath, 'utf8');
+    const localDefs = new Set();
+    for (const m of src.matchAll(/(?:^|\n)\s*(?:async\s+)?function\s+([A-Za-z0-9_]+)/g)) localDefs.add(m[1]);
+    for (const m of src.matchAll(/\b(?:const|let|var)\s+([A-Za-z0-9_]+)/g)) localDefs.add(m[1]);
+    for (const m of src.matchAll(/\bconst\s*\{([^}]+)\}\s*=/gs)) {
+      for (const part of m[1].split(',')) {
+        const key = part.trim().split(':').pop().trim();
+        if (key) localDefs.add(key);
+      }
+    }
+    const imported = new Set();
+    for (const m of src.matchAll(/import\s*\{([^}]*)\}\s*from\s*'[^']+'/gs)) {
+      for (const part of m[1].split(',')) {
+        const alias = part.trim().split(/\s+as\s+/).pop().trim();
+        if (alias) imported.add(alias);
+      }
+    }
+    const selfName = path.basename(filePath);
+    for (const [modName, fns] of exportMap.entries()) {
+      if (modName === selfName) continue;
+      for (const fn of fns) {
+        const callRe = new RegExp(`(?<!\\.)\\b${fn}\\s*\\(`, 'g');
+        if (callRe.test(src) && !imported.has(fn) && !localDefs.has(fn)) {
+          missingImports.push(`${path.relative(rootDir, filePath)} calls ${fn}() without importing from ${modName}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(missingImports, []);
 });

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const puppeteer = require('puppeteer');
 
 function connectRawSocket(baseUrl, apiKey) {
   return new Promise((resolve, reject) => {
@@ -44,11 +45,13 @@ process.env.MASTER_API_KEY = 'phase3-master-key';
 process.env.AUTH_TOKEN_SECRET = 'phase3-jwt-secret';
 process.env.INITIAL_ADMIN_USERNAME = 'admin';
 process.env.INITIAL_ADMIN_PASSWORD = 'admin12345';
+process.env.COOKIE_SECURE = 'false';
 
 const db = require('../src/config/db');
 const { loginLimiter } = require('../src/controllers/authController');
 const SessionManager = require('../src/services/SessionManager');
 const QueueService = require('../src/services/QueueService');
+const { resolveExecutablePath } = require('../src/services/drivers/WwebjsDriver');
 const { createApp } = require('../src/app');
 
 function extractCookie(setCookieHeader) {
@@ -459,6 +462,136 @@ test('Phase 3: Team Inbox assign/ticket/notes, star/archive/mute, contact profil
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }
+    db.closeDb();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Browser E2E: tombol Cari Duplikat (#view=kontak&sub=contacts) membuka #duplicateContactsModal tanpa ReferenceError', async (t) => {
+  const exe = resolveExecutablePath();
+  if (!exe) {
+    t.skip('Chrome/Edge executable not available');
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-dup-e2e-'));
+  const dbPath = path.join(tmpDir, 'dup-e2e.db');
+  loginLimiter.attempts.clear();
+
+  const origStart = SessionManager.startSession.bind(SessionManager);
+  const origDelete = SessionManager.deleteSession.bind(SessionManager);
+  SessionManager.startSession = async () => {};
+  SessionManager.deleteSession = async (id) => db.deleteSessionById(id);
+
+  let server;
+  let io;
+  let browser;
+  try {
+    const created = createApp({ dbPath });
+    server = created.server;
+    io = created.io;
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+    db.createSession({
+      session_id: 's-dup-e2e',
+      account_name: 'Sesi Duplikat E2E',
+      api_key: 'dup-e2e-key-1',
+      status: 'connected',
+    });
+    SessionManager._setState('s-dup-e2e', { status: 'connected' });
+    SessionManager.clients.set('s-dup-e2e', {
+      getChats: async () => [],
+      getBlockedContacts: async () => [],
+    });
+    const c1 = db.upsertSessionContact({
+      session_id: 's-dup-e2e',
+      phone_number: '628111555111',
+      name: 'Pasien Duplikat',
+      notes: 'Nomor satu',
+    });
+    const c2 = db.upsertSessionContact({
+      session_id: 's-dup-e2e',
+      phone_number: '628111555222',
+      name: 'Pasien Duplikat',
+      notes: 'Nomor dua',
+    });
+    assert.ok(c1.id && c2.id);
+
+    browser = await puppeteer.launch({ headless: true, executablePath: exe, args: ['--no-sandbox'] });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1366, height: 1050 });
+
+    const pageErrors = [];
+    const consoleErrors = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+
+    const waitWorkspaceSettled = async () => {
+      await page.waitForFunction(
+        () => {
+          const ws = document.getElementById('dashboardWorkspace');
+          return ws && !ws.classList.contains('hidden') && getComputedStyle(ws).transform === 'none';
+        },
+        { timeout: 8000 }
+      );
+    };
+
+    await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle2' });
+    await page.waitForSelector('#loginUsername', { visible: true, timeout: 8000 });
+    await page.type('#loginUsername', 'admin');
+    await page.type('#loginPassword', 'admin12345');
+    await Promise.all([
+      page.click('#btnLoginSubmit'),
+      page.waitForFunction(() => location.pathname === '/dashboard', { timeout: 10000 }),
+    ]);
+    await waitWorkspaceSettled();
+
+    await page.goto(`${baseUrl}/dashboard#view=kontak&sub=contacts`, { waitUntil: 'networkidle2' });
+    await waitWorkspaceSettled();
+    await page.waitForSelector('#btnFindDuplicateContacts', { visible: true, timeout: 8000 });
+    await page.waitForFunction(
+      () => document.getElementById('contactsSessionSelect')?.value === 's-dup-e2e',
+      { timeout: 8000 }
+    );
+
+    await page.$eval('#btnFindDuplicateContacts', (el) =>
+      el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' })
+    );
+    await page.click('#btnFindDuplicateContacts');
+
+    await page.waitForSelector('#duplicateContactsModal:not(.hidden)', { timeout: 5000 });
+    await page.waitForSelector('#duplicateContactsList [data-dup-group="0"]', { visible: true, timeout: 8000 });
+
+    await page.click('#duplicateContactsList [data-merge-group="0"]');
+    await page.waitForFunction(
+      () => document.getElementById('duplicateContactsList')?.textContent?.includes('Tidak ditemukan kontak duplikat'),
+      { timeout: 8000 }
+    );
+
+    await page.click('#duplicateContactsModal [data-close-modal="duplicateContactsModal"]');
+    await page.waitForSelector('#duplicateContactsModal.hidden', { timeout: 5000 });
+
+    const remainingContacts = db
+      .getDb()
+      .prepare('SELECT id, phone_number, name FROM session_contacts WHERE session_id = ?')
+      .all('s-dup-e2e');
+    assert.equal(remainingContacts.length, 1);
+
+    assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
+    assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
+  } finally {
+    if (browser) await browser.close();
+    SessionManager.startSession = origStart;
+    SessionManager.deleteSession = origDelete;
+    SessionManager.clients.clear();
+    SessionManager.states.clear();
+    if (typeof SessionManager.stopIdleSweeper === 'function') SessionManager.stopIdleSweeper();
+    await QueueService.shutdown();
+    io?.close?.();
+    if (server) await new Promise((resolve) => server.close(resolve));
     db.closeDb();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

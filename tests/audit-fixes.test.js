@@ -336,18 +336,20 @@ test('Security, RBAC template/tag checks, media cache & retry, Inbox >1000 logs,
     });
     db.createMessageLog({
       session_id: 's-one',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'api',
       target_number: '628111111111',
-      content: 'Pesan lama pasien',
-      status: 'received',
+      content: 'Pesan lama pasien via API',
+      status: 'sent',
     });
     db.createMessageLog({
       session_id: 's-one',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'dashboard',
       target_number: '1203630001@g.us',
       sender_jid: '62855112233@c.us',
-      content: 'Halo admin dari grup',
-      status: 'received',
+      content: 'Info grup dari dashboard',
+      status: 'sent',
     });
     const bulkFiller = [];
     for (let i = 0; i < 1050; i += 1) {

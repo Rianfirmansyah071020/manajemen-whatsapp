@@ -84,11 +84,13 @@ test('Grouped message history per phone number, drill-down thread, filters & RBA
     });
     const m2 = db.createMessageLog({
       session_id: 's-a',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'api',
+      triggered_by: 'apikey:s-a',
       target_number: '628111222333@c.us',
       message_type: 'text',
-      content: 'Baik terima kasih infonya',
-      status: 'received',
+      content: 'Pengingat antrean poli besok via API',
+      status: 'delivered',
       wa_message_id: 'wa-msg-2',
       quoted_message_id: 'wa-msg-1',
     });
@@ -115,25 +117,51 @@ test('Grouped message history per phone number, drill-down thread, filters & RBA
     // Seed same number 628111222333 on s-b to verify session_peer vs cross-session peer merge
     db.createMessageLog({
       session_id: 's-b',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'dashboard',
       target_number: '628111222333',
       message_type: 'text',
-      content: 'Obat sudah bisa diambil di farmasi?',
-      status: 'received',
+      content: 'Obat sudah bisa diambil di farmasi',
+      status: 'sent',
       wa_message_id: 'wa-msg-sb-1',
     });
 
-    // Seed group message on s-a with participant sender_jid
+    // Seed group outbound message on s-a with triggered_by campaign
     db.createMessageLog({
       session_id: 's-a',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'automation',
+      triggered_by: 'campaign:1',
       target_number: '120363000111@g.us',
       sender_jid: '628555000111@c.us',
       message_type: 'text',
-      content: 'Laporan shift malam IGD aman',
-      status: 'received',
+      content: 'Pengumuman shift malam IGD',
+      status: 'sent',
       wa_message_id: 'wa-grp-1',
     });
+
+    // Private inbound & phone_sync logs must be rejected cleanly by DB helper
+    assert.equal(
+      db.createMessageLog({
+        session_id: 's-a',
+        direction: 'inbound',
+        target_number: '628111222333',
+        content: 'Chat pribadi pasien',
+        status: 'received',
+      }),
+      null
+    );
+    assert.equal(
+      db.createMessageLog({
+        session_id: 's-a',
+        direction: 'outbound',
+        target_number: '628111222333',
+        content: 'Pesan dari HP',
+        status: 'sent',
+        triggered_by: 'phone_sync',
+      }),
+      null
+    );
 
     // 1. Default session_peer grouping
     const spRes = await fetch(`${baseUrl}/api/messages/logs/grouped`, { headers: adminHeaders });
@@ -147,8 +175,8 @@ test('Grouped message history per phone number, drill-down thread, filters & RBA
     assert.ok(budiSa, 'Normalized 08111222333 and 628111222333@c.us into one group');
     assert.equal(budiSa.display_name, 'Budi RSUD');
     assert.equal(budiSa.total_count, 3);
-    assert.equal(budiSa.inbound_count, 1);
-    assert.equal(budiSa.outbound_count, 2);
+    assert.equal(budiSa.inbound_count, 0);
+    assert.equal(budiSa.outbound_count, 3);
     assert.equal(budiSa.failed_count, 1);
     assert.equal(budiSa.last_log_id, m3.id);
     assert.equal(budiSa.last_status, 'failed');
@@ -167,8 +195,8 @@ test('Grouped message history per phone number, drill-down thread, filters & RBA
     assert.equal(peerJson.data.length, 3, 'Merges s-a + s-b for 628111222333 into 1 group');
     const mergedBudi = peerJson.data.find((g) => g.peer_key === '628111222333');
     assert.equal(mergedBudi.total_count, 4);
-    assert.equal(mergedBudi.inbound_count, 2);
-    assert.equal(mergedBudi.outbound_count, 2);
+    assert.equal(mergedBudi.inbound_count, 0);
+    assert.equal(mergedBudi.outbound_count, 4);
     assert.equal(mergedBudi.session_count, 2);
     assert.deepEqual([...mergedBudi.sessions].sort(), ['s-a', 's-b']);
 
@@ -191,8 +219,13 @@ test('Grouped message history per phone number, drill-down thread, filters & RBA
     const inboundJson = await (
       await fetch(`${baseUrl}/api/messages/logs/grouped?direction=inbound`, { headers: adminHeaders })
     ).json();
-    assert.equal(inboundJson.data.length, 3);
-    assert.ok(inboundJson.data.every((g) => g.inbound_count >= 1 && g.outbound_count === 0));
+    assert.equal(inboundJson.data.length, 0, 'Inbound direction filter never returns private incoming logs');
+
+    const apiJson = await (
+      await fetch(`${baseUrl}/api/messages/logs/grouped?source=api`, { headers: adminHeaders })
+    ).json();
+    assert.equal(apiJson.data.length, 1);
+    assert.equal(apiJson.data[0].peer_key, '628111222333');
 
     const failedJson = await (
       await fetch(`${baseUrl}/api/messages/logs/grouped?status=failed`, { headers: adminHeaders })

@@ -129,84 +129,72 @@ test('Upgrade Phase 1 Infra: migrations, materialized conversations/SLA, @lid hi
     db.updateSessionStatus('s-p1-infra', 'connected');
     await QueueService.resumeSessionQueue('s-p1-infra');
 
-    const tenMinsAgo = new Date(Date.now() - 10 * 60_000).toISOString().slice(0, 19).replace('T', ' ');
-    db.createMessageLog({
-      session_id: 's-p1-infra',
-      direction: 'inbound',
-      target_number: '6281200011122',
-      message_type: 'chat',
-      content: 'Halo admin tanya antrean',
-      status: 'received',
-      wa_message_id: 'inb_sla_1',
-    });
-    // Backdate inbound timestamp to test unanswered_5m SLA filter
-    db.getDb()
-      .prepare(
-        "UPDATE conversations SET first_unanswered_in_at = ?, last_at = ? WHERE session_id = 's-p1-infra' AND peer_key = '6281200011122'"
-      )
-      .run(tenMinsAgo, tenMinsAgo);
-
-    const slaRes = await fetch(
-      `${baseUrl}/api/messages/conversations?session_id=s-p1-infra&sla=unanswered_5m`,
-      { headers: { Cookie: adminCookie } }
+    // Inbound chats & WA history sync are permanently blocked for user privacy
+    assert.equal(
+      db.createMessageLog({
+        session_id: 's-p1-infra',
+        direction: 'inbound',
+        target_number: '6281200011122',
+        message_type: 'chat',
+        content: 'Halo admin tanya antrean',
+        status: 'received',
+        wa_message_id: 'inb_sla_1',
+      }),
+      null
     );
-    const slaRows = (await slaRes.json()).data;
-    assert.equal(slaRows.length, 1);
-    assert.ok(slaRows[0].waitSeconds >= 590);
 
-    // Outbound reply clears first_unanswered_in_at
-    db.createMessageLog({
+    const outConvo = db.createMessageLog({
       session_id: 's-p1-infra',
       direction: 'outbound',
+      source_channel: 'dashboard',
       target_number: '6281200011122',
       message_type: 'text',
       content: 'Sudah kami balas',
       status: 'sent',
       wa_message_id: 'out_sla_1',
     });
-    const afterReplySla = await (
-      await fetch(`${baseUrl}/api/messages/conversations?session_id=s-p1-infra&sla=unanswered_5m`, {
-        headers: { Cookie: adminCookie },
-      })
-    ).json();
-    assert.equal(afterReplySla.data.length, 0);
+    assert.ok(outConvo?.id);
 
-    // @lid resolution inside syncSessionHistory with optional downloadMedia
+    // syncSessionHistory is disabled and must NOT pull private chats or inbound media
     const pngTinyB64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    let chatsFetched = false;
     SessionManager.clients.set('s-p1-infra', {
       getContactLidAndPhone: async (jids) =>
         jids.map((id) => ({ lid: id, pn: '628771234567@c.us' })),
-      getChats: async () => [
-        {
-          id: { _serialized: '99887766@lid' },
-          fetchMessages: async () => [
-            {
-              id: { _serialized: 'sync_lid_msg_1' },
-              fromMe: false,
-              type: 'image',
-              body: 'Foto rujukan',
-              hasMedia: true,
-              timestamp: Math.floor(Date.now() / 1000),
-              downloadMedia: async () => ({
-                data: pngTinyB64,
-                mimetype: 'image/png',
-                filename: 'rujukan.png',
-              }),
-            },
-          ],
-        },
-      ],
+      getChats: async () => {
+        chatsFetched = true;
+        return [
+          {
+            id: { _serialized: '99887766@lid' },
+            fetchMessages: async () => [
+              {
+                id: { _serialized: 'sync_lid_msg_1' },
+                fromMe: false,
+                type: 'image',
+                body: 'Foto rujukan',
+                hasMedia: true,
+                timestamp: Math.floor(Date.now() / 1000),
+                downloadMedia: async () => ({
+                  data: pngTinyB64,
+                  mimetype: 'image/png',
+                  filename: 'rujukan.png',
+                }),
+              },
+            ],
+          },
+        ];
+      },
     });
     const syncHist = await SessionManager.syncSessionHistory('s-p1-infra', {
       chatLimit: 5,
       messagesPerChat: 5,
       downloadMedia: true,
     });
-    assert.equal(syncHist.syncedMessages, 1);
-    const syncedRow = db.getMessageLogByWaId('sync_lid_msg_1', 's-p1-infra');
-    assert.equal(syncedRow.target_number, '628771234567');
-    assert.ok(syncedRow.media_url && syncedRow.media_url.startsWith('local://inbound/'));
+    assert.equal(syncHist.syncedMessages, 0);
+    assert.equal(syncHist.disabled, true);
+    assert.equal(chatsFetched, false);
+    assert.equal(db.getMessageLogByWaId('sync_lid_msg_1', 's-p1-infra'), null);
 
     // Multi-endpoint webhook fanout + anti-replay signatures + durable saturation retry + >16KB gzip compression
     const sessObj = db.getSessionById('s-p1-infra');

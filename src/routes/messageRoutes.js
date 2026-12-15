@@ -52,6 +52,10 @@ router.get('/logs', canReadMessages, authorizeSessionParam('session_id'), messag
 router.get('/logs/grouped', canReadMessages, authorizeSessionParam('session_id'), messageController.getGroupedMessageLogs);
 router.get('/logs/peer-thread', canReadMessages, authorizeSessionParam('session_id'), messageController.getGroupedPeerThread);
 router.get('/logs/export', canReadMessages, authorizeSessionParam('session_id'), exportRateLimiter, messageController.exportMessageLogsCsv);
+router.post('/logs/delete-bulk', canSendMessages, retryRateLimiter, messageController.deleteBulkMessageLogs);
+router.post('/logs/delete-peer', canSendMessages, retryRateLimiter, messageController.deletePeerHistory);
+router.post('/logs/delete-filtered', canSendMessages, retryRateLimiter, messageController.deleteFilteredHistory);
+router.delete('/logs/:logId', canSendMessages, retryRateLimiter, messageController.deleteMessageLog);
 router.get('/api-logs/export', canReadMessages, authorizeSessionParam('session_id'), exportRateLimiter, messageController.exportApiSendLogsCsv);
 router.get('/api-logs/:logId', canReadMessages, messageController.getApiSendLogDetail);
 router.get('/api-logs', canReadMessages, authorizeSessionParam('session_id'), messageController.getApiSendLogs);

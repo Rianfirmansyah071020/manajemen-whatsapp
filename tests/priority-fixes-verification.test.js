@@ -303,14 +303,15 @@ test('Priority 1-3: Auth lockout/unlock, JTI sessions, Scoped API Keys, Spintax 
     assert.equal(cancelRes.status, 200);
     assert.equal(db.getMessageLogById(cancelLogId).status, 'failed');
 
-    // Inbox mark all read
+    // Inbox mark all read (outbound thread only; inbound not stored)
     db.createMessageLog({
       session_id: 'prio-sess-1',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'dashboard',
       message_type: 'text',
       target_number: '628999000111',
-      content: 'Halo masuk',
-      status: 'received',
+      content: 'Pesan keluar admin',
+      status: 'sent',
     });
     const markAllRes = await fetch(`${baseUrl}/api/messages/inbox/read`, {
       method: 'POST',

@@ -244,18 +244,12 @@ test('Phases 1-5 Improvements: Quick wins, RBAC/Scoped Keys, Queue/Scheduler, St
     assert.equal(pairAliasRes.status, 200);
     assert.deepEqual(capturedPairPhone, { sid: 'sess-p5-a', phone: '6281234567890' });
 
-    let capturedSyncOpts = null;
-    SessionManager.syncSessionHistory = async (sid, opts) => {
-      capturedSyncOpts = { sid, opts };
-      return { syncedMessages: 0, chatsScanned: 0 };
-    };
-    const syncAliasRes = await fetch(`${baseUrl}/api/sessions/sess-p5-a/sync-history`, {
+    const syncDisabledRes = await fetch(`${baseUrl}/api/sessions/sess-p5-a/sync-history`, {
       method: 'POST',
       headers: adminCookieHeaders,
       body: JSON.stringify({ maxChats: 7 }),
     });
-    assert.equal(syncAliasRes.status, 200);
-    assert.equal(capturedSyncOpts.opts.chatLimit, 7);
+    assert.equal(syncDisabledRes.status, 410);
 
     // OpenAPI parity checks
     const openapiRes = await fetch(`${baseUrl}/api/docs/openapi.json`, {
@@ -441,11 +435,12 @@ test('Phases 1-5 Improvements: Quick wins, RBAC/Scoped Keys, Queue/Scheduler, St
     // ---------------------------------------------------------
     const storedLogB = db.createMessageLog({
       session_id: 'sess-p5-b',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'dashboard',
       target_number: '628222222222',
       message_type: 'text',
       content: 'Same WA ID on session B',
-      status: 'received',
+      status: 'sent',
       wa_message_id: 'shared_wa_msg_001',
     });
     assert.notEqual(storedLogA.id, storedLogB.id);

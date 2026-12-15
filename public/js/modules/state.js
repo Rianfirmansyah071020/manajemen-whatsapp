@@ -38,7 +38,7 @@ export const MENU_ITEMS = [
   {
     id: 'riwayat',
     label: 'Riwayat & Live Inbox',
-    subtitle: 'Kendali antrean per sesi, audit pesan keluar/masuk, dan obrolan dua arah.',
+    subtitle: 'Kendali antrean per sesi, riwayat & penghapusan pesan keluar aplikasi/API, serta obrolan lanjutan.',
     icon: 'message-circle',
     group: 'Ruang Kerja',
     adminOnly: false,
@@ -175,6 +175,7 @@ export const state = {
     peerInfo: null,
   },
   historyMobileThreadOpen: false,
+  historySelectedIds: new Set(),
   historySelectedFailedIds: new Set(),
   webhookLogs: [],
   webhookLogsPagination: createDefaultPagination(25),

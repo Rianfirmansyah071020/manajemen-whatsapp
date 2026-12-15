@@ -404,12 +404,13 @@ test('Phase 4 Complete: XLSX parser & Excel contacts import, Pool Routing, Retry
 
     db.createMessageLog({
       session_id: 'pool-a',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'dashboard',
       target_number: '6287711223344',
-      sender_jid: '6287711223344@c.us',
       message_type: 'text',
-      content: 'Pertanyaan pasien',
-      status: 'received',
+      content: 'Informasi antrean pasien',
+      status: 'sent',
+      triggered_by: 'user:1',
     });
     const metaPatch = await fetch(`${baseUrl}/api/messages/conversations/6287711223344/meta?session_id=pool-a`, {
       method: 'PATCH',
@@ -421,7 +422,7 @@ test('Phase 4 Complete: XLSX parser & Excel contacts import, Pool Routing, Retry
     assert.equal(analyticsJson.data.days, 90);
     assert.ok(analyticsJson.data.operatorSla);
     assert.ok(Array.isArray(analyticsJson.data.operatorSla.operators));
-    assert.ok(analyticsJson.data.operatorSla.unansweredCount >= 1);
+    assert.equal(analyticsJson.data.operatorSla.unansweredCount, 0);
 
     const csvExportRes = await fetch(`${baseUrl}/api/messages/analytics/export?days=30&format=csv`, { headers });
     assert.equal(csvExportRes.status, 200);

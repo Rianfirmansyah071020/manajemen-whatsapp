@@ -3611,7 +3611,10 @@
             <div class="app-card p-5 space-y-4">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h2 class="text-base font-bold app-text-primary">Riwayat &amp; Audit Pesan Lengkap</h2>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="text-base font-bold app-text-primary">Riwayat &amp; Audit Pesan Keluar</h2>
+                    <span class="app-badge app-badge-emerald text-[11px]">Khusus Aplikasi &amp; API</span>
+                  </div>
                   <p id="historyTotalLabel" class="text-xs app-text-muted">Memuat data...</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -3642,10 +3645,18 @@
                     </select>
                   </div>
                   <button type="button" id="btnBulkRetryHistory" class="hidden app-btn app-btn-sm app-btn-primary">
-                    Kirim Ulang Terpilih (<span id="selectedHistoryFailedCount">0</span>)
+                    Kirim Ulang Gagal (<span id="selectedHistoryFailedCount">0</span>)
+                  </button>
+                  <button type="button" id="btnBulkDeleteHistory" class="hidden app-btn app-btn-sm app-btn-danger">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Hapus Terpilih (<span id="selectedHistoryDeleteCount">0</span>)</span>
                   </button>
                   <button type="button" id="btnRetryFilteredHistory" class="app-btn app-btn-sm app-btn-amber shrink-0" title="Kirim ulang seluruh pesan gagal sesuai filter riwayat saat ini">
                     Retry Semua Filter Gagal
+                  </button>
+                  <button type="button" id="btnDeleteFilteredHistory" class="app-btn app-btn-sm app-btn-danger shrink-0" title="Hapus seluruh riwayat pesan sesuai filter saat ini (pesan antre dilewati)">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Hapus Filter</span>
                   </button>
                   <button type="button" id="btnExportCsv" class="app-btn app-btn-secondary text-xs shrink-0">
                     <i data-lucide="download" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
@@ -3655,9 +3666,9 @@
               </div>
 
               <form id="historyFilterForm" class="app-subcard p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
-                <div>
+                <div class="sm:col-span-2">
                   <label for="histQueryInput" class="app-label">Kata Kunci</label>
-                  <input id="histQueryInput" type="search" placeholder="Cari nomor, kontak, isi, atau apikey..." class="app-input app-input-pill text-xs" />
+                  <input id="histQueryInput" type="search" placeholder="Cari nomor tujuan, kontak, isi pesan, atau apikey..." class="app-input app-input-pill text-xs" />
                 </div>
                 <div>
                   <label for="histSessionSelect" class="app-label">Akun WhatsApp</label>
@@ -3668,11 +3679,10 @@
                 <div>
                   <label for="histSourceSelect" class="app-label">Sumber Kirim</label>
                   <select id="histSourceSelect" class="app-input text-xs">
-                    <option value="">Semua Sumber</option>
+                    <option value="">Semua Sumber (Aplikasi &amp; API)</option>
                     <option value="api">Via REST API / API Key</option>
-                    <option value="dashboard">Dashboard Operator</option>
-                    <option value="automation">Otomasi &amp; Broadcast</option>
-                    <option value="inbound">Pesan Masuk</option>
+                    <option value="dashboard">Dashboard Aplikasi</option>
+                    <option value="automation">Otomasi, Jadwal &amp; Broadcast</option>
                   </select>
                 </div>
                 <div>
@@ -3686,15 +3696,12 @@
                     <option value="read">Dibaca (read)</option>
                     <option value="played">Diputar (played)</option>
                     <option value="failed">Gagal (failed)</option>
-                    <option value="received">Masuk (received)</option>
                   </select>
                 </div>
-                <div>
+                <div class="hidden" aria-hidden="true">
                   <label for="histDirectionSelect" class="app-label">Arah Pesan</label>
                   <select id="histDirectionSelect" class="app-input text-xs">
-                    <option value="">Masuk &amp; Keluar</option>
-                    <option value="outbound">Keluar (Outbound)</option>
-                    <option value="inbound">Masuk (Inbound)</option>
+                    <option value="outbound" selected>Keluar (Aplikasi &amp; API)</option>
                   </select>
                 </div>
                 <div>
@@ -3754,7 +3761,7 @@
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
               <div>
                 <h2 class="text-base font-bold tracking-tight app-text-primary">Kotak Masuk Obrolan Dua Arah</h2>
-                <p class="text-xs app-text-muted">Baca pesan masuk dan keluar per kontak atau grup, lalu balas langsung dari konsol.</p>
+                <p class="text-xs app-text-muted">Kelola utas pesan keluar aplikasi/API per kontak atau grup, balas lanjutan, dan hapus riwayat percakapan.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <select id="inboxSessionSelect" aria-label="Pilih akun untuk kotak masuk" class="app-input w-full sm:w-52 text-xs"></select>
@@ -3827,6 +3834,7 @@
                     <button type="button" data-inbox-bulk-act="claim" class="app-btn app-btn-xs app-btn-secondary">Klaim</button>
                     <button type="button" data-inbox-bulk-act="archive" class="app-btn app-btn-xs app-btn-secondary">Arsipkan</button>
                     <button type="button" data-inbox-bulk-act="mute" class="app-btn app-btn-xs app-btn-secondary">Bisukan</button>
+                    <button type="button" id="btnInboxBulkDelete" data-inbox-bulk-act="delete" class="app-btn app-btn-xs app-btn-danger hidden"><i data-lucide="trash-2" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Hapus</span></button>
                     <button type="button" id="btnCancelInboxBulk" class="app-btn app-btn-xs app-btn-ghost">Batal</button>
                   </div>
                 </div>
@@ -6151,6 +6159,7 @@ Reschedule</textarea>
       </div>
       <div id="messageDetailBody" class="space-y-3"></div>
       <div class="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+        <button type="button" id="btnModalDeleteMessage" data-delete-log="" class="hidden app-btn app-btn-danger text-sm">Hapus</button>
         <button type="button" id="btnModalCancelMessage" data-cancel-log="" class="hidden app-btn app-btn-amber text-sm">Batalkan Antrean</button>
         <button type="button" id="btnModalRetryMessage" data-retry-log="" class="hidden app-btn app-btn-primary text-sm">Kirim Ulang</button>
         <button type="button" data-close-modal="messageDetailModal" class="app-btn app-btn-secondary text-sm">Tutup</button>

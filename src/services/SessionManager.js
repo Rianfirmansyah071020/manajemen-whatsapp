@@ -64,6 +64,10 @@ class SessionManager {
     this.gatewaySentWaIds = new Map();
     this.apiEditedWaIds = new Map();
     this.inFlightInboundWaIds = new Set();
+    this.inboundContextCache = new Map();
+    this.inboundLastWaIdCache = new Map();
+    this.recentInboundWaIdCache = new Map();
+    this._ephemeralInboundSeq = 0;
     this.activeOutboundSends = new Map();
     this.wwebjsDriver = new WwebjsDriver();
     this.cloudApiDriver = new CloudApiDriver();
@@ -94,6 +98,111 @@ class SessionManager {
       }
     }
     this.gatewaySentWaIds.set(waMessageId, now + 5 * 60 * 1000);
+  }
+
+  _normalizeInboundCachePeer(rawPeer) {
+    const clean = String(rawPeer || '').trim();
+    if (!clean) return '';
+    if (clean.endsWith('@g.us') || clean.endsWith('@lid')) return clean.toLowerCase();
+    const base = clean.includes('@') ? clean.split('@')[0] : clean;
+    const digits = normalizePhoneDigits(base);
+    return digits.length >= 7 ? digits : clean.toLowerCase();
+  }
+
+  _isDuplicateInboundWaId(sessionId, waMessageId) {
+    if (!sessionId || !waMessageId) return false;
+    const key = `${sessionId}:${waMessageId}`;
+    const exp = this.recentInboundWaIdCache.get(key);
+    if (!exp) return false;
+    if (exp <= Date.now()) {
+      this.recentInboundWaIdCache.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  _recordEphemeralInboundMessage(sessionId, peerKey, { waMessageId = null, content = '', messageType = 'text', nowMs = Date.now() } = {}) {
+    if (!sessionId) return null;
+    if (waMessageId) {
+      if (this.recentInboundWaIdCache.size > 2000) {
+        for (const [k, exp] of this.recentInboundWaIdCache.entries()) {
+          if (exp <= nowMs) this.recentInboundWaIdCache.delete(k);
+        }
+        if (this.recentInboundWaIdCache.size > 2000) this.recentInboundWaIdCache.clear();
+      }
+      this.recentInboundWaIdCache.set(`${sessionId}:${waMessageId}`, nowMs + 15 * 60 * 1000);
+    }
+
+    const cleanPeer = this._normalizeInboundCachePeer(peerKey);
+    if (waMessageId && cleanPeer) {
+      if (this.inboundLastWaIdCache.size > 2000) {
+        const firstKey = this.inboundLastWaIdCache.keys().next().value;
+        if (firstKey) this.inboundLastWaIdCache.delete(firstKey);
+      }
+      this.inboundLastWaIdCache.set(`${sessionId}:${cleanPeer}`, String(waMessageId));
+    }
+
+    const seq = ++this._ephemeralInboundSeq;
+    const trimmed = String(content || '').trim();
+    const msgTypeLower = String(messageType || 'text').toLowerCase();
+    const isTextLike = !msgTypeLower || ['text', 'chat', 'extendedtextmessage', 'buttons_response', 'list_response'].includes(msgTypeLower);
+    if (cleanPeer && trimmed && isTextLike) {
+      const ctxKey = `${sessionId}:${cleanPeer}`;
+      if (!this.inboundContextCache.has(ctxKey) && this.inboundContextCache.size > 1500) {
+        const oldestKey = this.inboundContextCache.keys().next().value;
+        if (oldestKey) this.inboundContextCache.delete(oldestKey);
+      }
+      const cutoff = nowMs - 60 * 60 * 1000;
+      const existing = (this.inboundContextCache.get(ctxKey) || []).filter((item) => item.createdAtMs >= cutoff);
+      existing.push({ seq, direction: 'inbound', content: trimmed, createdAtMs: nowMs });
+      if (existing.length > 6) existing.splice(0, existing.length - 6);
+      this.inboundContextCache.set(ctxKey, existing);
+    }
+    return seq;
+  }
+
+  _getEphemeralInboundContext(sessionId, peerKey, { excludeSeq = null, withinMinutes = 5, limit = 4 } = {}) {
+    const cleanPeer = this._normalizeInboundCachePeer(peerKey);
+    if (!sessionId || !cleanPeer) return [];
+    const ctxKey = `${sessionId}:${cleanPeer}`;
+    const list = this.inboundContextCache.get(ctxKey);
+    if (!Array.isArray(list) || list.length === 0) return [];
+    const safeMinutes = Math.min(Math.max(Number(withinMinutes) || 5, 1), 60);
+    const safeLimit = Math.min(Math.max(Number(limit) || 4, 1), 10);
+    const cutoff = Date.now() - safeMinutes * 60 * 1000;
+    const valid = list.filter((item) => item.createdAtMs >= cutoff && (excludeSeq == null || item.seq !== excludeSeq));
+    return valid.slice(-safeLimit).reverse().map((item) => ({
+      id: item.seq,
+      direction: 'inbound',
+      content: item.content,
+    }));
+  }
+
+  _getLatestEphemeralInboundWaId(sessionId, rawPeer) {
+    if (!sessionId || !rawPeer) return null;
+    const cleanPeer = this._normalizeInboundCachePeer(rawPeer);
+    if (cleanPeer && this.inboundLastWaIdCache.has(`${sessionId}:${cleanPeer}`)) {
+      return this.inboundLastWaIdCache.get(`${sessionId}:${cleanPeer}`);
+    }
+    const rawTrimmed = String(rawPeer).trim().toLowerCase();
+    return this.inboundLastWaIdCache.get(`${sessionId}:${rawTrimmed}`) || null;
+  }
+
+  _clearSessionEphemeralInboundCaches(sessionId) {
+    if (!sessionId) return;
+    const prefix = `${sessionId}:`;
+    for (const k of Array.from(this.inboundContextCache.keys())) {
+      if (k.startsWith(prefix)) this.inboundContextCache.delete(k);
+    }
+    for (const k of Array.from(this.inboundLastWaIdCache.keys())) {
+      if (k.startsWith(prefix)) this.inboundLastWaIdCache.delete(k);
+    }
+    for (const k of Array.from(this.recentInboundWaIdCache.keys())) {
+      if (k.startsWith(prefix)) this.recentInboundWaIdCache.delete(k);
+    }
+    for (const k of Array.from(this.inFlightInboundWaIds.values())) {
+      if (String(k).startsWith(prefix)) this.inFlightInboundWaIds.delete(k);
+    }
   }
 
   setSocketIO(io) {
@@ -291,9 +400,7 @@ class SessionManager {
       platform,
     }).catch(() => {});
 
-    if (String(process.env.DISABLE_AUTO_HISTORY_SYNC || '').toLowerCase() !== 'true') {
-      this.syncSessionHistory(sessionId, { chatLimit: 12, messagesPerChat: 15, silent: true }).catch(() => {});
-    }
+    // Auto history_sync disabled permanently to preserve user WhatsApp chat privacy.
     return true;
   }
 
@@ -810,7 +917,7 @@ class SessionManager {
       if (waMessageId) {
         const flightKey = `${sessionId}:${waMessageId}`;
         if (this.inFlightInboundWaIds.has(flightKey)) return;
-        if (typeof db.getMessageLogByWaId === 'function' && db.getMessageLogByWaId(waMessageId, sessionId)) {
+        if (this._isDuplicateInboundWaId(sessionId, waMessageId)) {
           return;
         }
         this.inFlightInboundWaIds.add(flightKey);
@@ -820,10 +927,9 @@ class SessionManager {
         const session = db.getSessionById(sessionId);
         const isGroup = String(msg.from || '').endsWith('@g.us');
         const contentPreview = this._formatInboundPreview(msg);
-        let storedMedia = await this._downloadAndStoreInboundMedia(msg);
 
         if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) return;
-        if (waMessageId && typeof db.getMessageLogByWaId === 'function' && db.getMessageLogByWaId(waMessageId, sessionId)) {
+        if (waMessageId && this._isDuplicateInboundWaId(sessionId, waMessageId)) {
           return;
         }
 
@@ -837,41 +943,18 @@ class SessionManager {
 
         const resolvedPhone = isGroup ? '' : await this._resolvePhoneFromJid(client, msg.from);
         const storedTarget = !isGroup && resolvedPhone ? resolvedPhone : msg.from;
-        const extractedPollOptions =
-          msg.type === 'poll_creation' && Array.isArray(msg.pollOptions)
-            ? msg.pollOptions
-                .map((opt) => (typeof opt === 'string' ? opt : opt?.name || opt?.title || ''))
-                .map((s) => s.trim())
-                .filter(Boolean)
-            : [];
-        const logEntry = db.createMessageLog({
-          session_id: sessionId,
-          direction: 'inbound',
-          target_number: storedTarget,
-          sender_jid: msg.author || (!isGroup && resolvedPhone && resolvedPhone !== msg.from ? msg.from : null),
-          message_type: msg.type || 'text',
-          content: contentPreview,
-          media_url: storedMedia?.mediaRef || null,
-          media_mime: storedMedia?.mimetype || null,
-          media_filename: storedMedia?.filename || null,
-          quoted_message_id: quotedWaId,
-          poll_options: extractedPollOptions,
-          status: 'received',
-          wa_message_id: waMessageId,
+        const ephemeralSeq = this._recordEphemeralInboundMessage(sessionId, storedTarget, {
+          waMessageId,
+          content: msg.body || contentPreview,
+          messageType: msg.type || 'text',
         });
         db.touchSessionActivity(sessionId);
 
-        this._emit('message:received', logEntry);
-        this._emitLog(
-          sessionId,
-          'info',
-          `Pesan masuk dari ${resolvedPhone || msg.from}: ${String(contentPreview).slice(0, 80)}`
-        );
-
+        // Process inbound webhook & automation purely in memory; never persist personal WhatsApp chats to DB or media disk.
         if (session) {
           WebhookService.dispatch(session, 'message.received', {
             id: waMessageId,
-            logId: logEntry.id,
+            logId: null,
             from: msg.from,
             resolvedPhone: resolvedPhone || null,
             author: msg.author || null,
@@ -883,9 +966,9 @@ class SessionManager {
             hasMedia: Boolean(msg.hasMedia),
             hasQuotedMsg: Boolean(msg.hasQuotedMsg),
             quotedMessageId: quotedWaId,
-            mediaMime: storedMedia?.mimetype || null,
-            mediaRef: storedMedia?.mediaRef || null,
-            mediaUrl: storedMedia?.mediaRef ? `/api/messages/media/${logEntry.id}` : null,
+            mediaMime: msg._data?.mimetype || null,
+            mediaRef: null,
+            mediaUrl: null,
             timestamp: msg.timestamp,
           }).catch(() => {});
         }
@@ -898,7 +981,8 @@ class SessionManager {
             quotedMessageId: waMessageId,
             hasText: Boolean(msg.body && String(msg.body).trim()),
             notifyName: msg._data?.notifyName || null,
-            inboundLogId: logEntry.id,
+            inboundLogId: null,
+            ephemeralSeq,
           }).catch(() => {});
         }
       } finally {
@@ -908,54 +992,7 @@ class SessionManager {
       }
     });
 
-    client.on('message_create', async (msg) => {
-      if (!msg || !msg.fromMe) return;
-      if (msg.from === 'status@broadcast' || msg.to === 'status@broadcast') return;
-      if (!this._isCurrentGeneration(sessionId, gen)) return;
-
-      const waMessageId = msg.id?._serialized || null;
-      // Wait slightly (and while a gateway send is actively in-flight) so sendMessage registers waMessageId first.
-      await sleep(180);
-      for (let waitPass = 0; waitPass < 6; waitPass += 1) {
-        if ((this.activeOutboundSends.get(sessionId) || 0) <= 0) break;
-        await sleep(120);
-      }
-      if (
-        this.shuttingDown ||
-        !this._isCurrentGeneration(sessionId, gen) ||
-        (typeof db.isDbOpen === 'function' && !db.isDbOpen())
-      ) {
-        return;
-      }
-
-      if (waMessageId) {
-        if (this.gatewaySentWaIds.has(waMessageId)) return;
-        if (typeof db.getMessageLogByWaId === 'function' && db.getMessageLogByWaId(waMessageId, sessionId)) {
-          return;
-        }
-      }
-
-      const targetJid = msg.to || msg.from;
-      if (!targetJid || targetJid === 'status@broadcast') return;
-      const resolvedTargetPhone =
-        !String(targetJid).endsWith('@g.us') && String(targetJid).endsWith('@lid')
-          ? await this._resolvePhoneFromJid(client, targetJid)
-          : '';
-      const storedTargetNumber = resolvedTargetPhone || targetJid;
-
-      const logEntry = db.createMessageLog({
-        session_id: sessionId,
-        direction: 'outbound',
-        target_number: storedTargetNumber,
-        sender_jid: null,
-        message_type: msg.type || 'text',
-        content: this._formatInboundPreview(msg),
-        status: 'sent',
-        wa_message_id: waMessageId,
-        triggered_by: 'phone_sync',
-      });
-      this._emit('message:status', logEntry);
-    });
+    // Phone outbound sync (message_create / phone_sync) is intentionally omitted to avoid capturing personal phone chats.
 
     client.on('message_ack', (msg, ack) => {
       if (!this._isCurrentGeneration(sessionId, gen) || (typeof db.isDbOpen === 'function' && !db.isDbOpen())) {
@@ -1274,19 +1311,8 @@ class SessionManager {
     const storedTarget = !isGroup && resolvedPhone ? resolvedPhone : fromJid;
     const callLabel = call.isVideo ? 'Video' : 'Suara';
 
-    const logEntry = db.createMessageLog({
-      session_id: sessionId,
-      direction: 'inbound',
-      target_number: storedTarget,
-      sender_jid: !isGroup && resolvedPhone && resolvedPhone !== fromJid ? fromJid : null,
-      message_type: 'call',
-      content: `[Panggilan ${callLabel} Ditolak Otomatis]`,
-      status: 'received',
-      triggered_by: 'call_auto_reject',
-      wa_message_id: call.id ? `call_${call.id}` : null,
-    });
-    this._emit('message:received', logEntry);
-    this._emitLog(sessionId, 'info', `Panggilan ${callLabel.toLowerCase()} dari ${storedTarget} ditolak otomatis`);
+    // Incoming calls are not persisted to message_logs to keep personal call history private.
+    this._emitLog(sessionId, 'info', `Panggilan ${callLabel.toLowerCase()} ditolak otomatis`);
 
     if (!isGroup && (!isLid || fromJid)) {
       const replyText =
@@ -1309,6 +1335,7 @@ class SessionManager {
           message_type: 'text',
           content: replyText,
           status: 'queued',
+          source_channel: 'automation',
           triggered_by: 'call_auto_reply',
         };
         let replyLogEntry = null;
@@ -1375,6 +1402,7 @@ class SessionManager {
       media_url: hasMedia ? mediaUrl : null,
       quoted_message_id: quotedMessageId ? String(quotedMessageId) : null,
       status: 'queued',
+      source_channel: 'automation',
       triggered_by: triggeredBy,
     };
 
@@ -1429,6 +1457,7 @@ class SessionManager {
       hasText = true,
       notifyName = null,
       inboundLogId = null,
+      ephemeralSeq = null,
     } = {}
   ) {
     const text = String(rawBody || '').trim();
@@ -1436,6 +1465,14 @@ class SessionManager {
     const isLid = String(fromJid || '').endsWith('@lid');
     const phone = resolvedPhone || (isLid ? '' : normalizePhoneDigits(rawPrefix));
     const peerKey = !isGroup && !isLid && phone ? phone : fromJid;
+    let activeEphemeralSeq = ephemeralSeq;
+    if (activeEphemeralSeq == null && hasText && text) {
+      activeEphemeralSeq = this._recordEphemeralInboundMessage(sessionId, peerKey, {
+        waMessageId: quotedMessageId,
+        content: text,
+        messageType: 'text',
+      });
+    }
 
     // Evaluate STOP / resubscribe opt-out compliance before checking human-handoff pause.
     if (!isGroup && text) {
@@ -1586,6 +1623,7 @@ class SessionManager {
       hasText,
       notifyName,
       inboundLogId,
+      ephemeralSeq: activeEphemeralSeq,
     });
   }
 
@@ -1648,6 +1686,7 @@ class SessionManager {
       hasText = true,
       notifyName = null,
       inboundLogId = null,
+      ephemeralSeq = null,
     } = {}
   ) {
     const text = String(rawBody || '').trim();
@@ -1670,11 +1709,11 @@ class SessionManager {
       );
       const hasSmartRule = allowedNormalRules.some((r) => r.match_type === 'smart');
       let contextMessages = [];
-      if (hasSmartRule && hasText && text && typeof db.getRecentPeerContextMessages === 'function') {
+      if (hasSmartRule && hasText && text) {
         try {
           const peerForCtx = !isGroup && !isLid && phone ? phone : fromJid;
-          contextMessages = db.getRecentPeerContextMessages(sessionId, peerForCtx, {
-            excludeLogId: inboundLogId,
+          contextMessages = this._getEphemeralInboundContext(sessionId, peerForCtx, {
+            excludeSeq: ephemeralSeq,
             withinMinutes: 5,
             limit: 4,
           });
@@ -1802,6 +1841,7 @@ class SessionManager {
       media_url: hasMedia ? matched.media_url : null,
       quoted_message_id: effectiveQuoteId,
       status: 'queued',
+      source_channel: 'automation',
       triggered_by: `autoreply:${matched.id}`,
     };
 
@@ -2329,62 +2369,21 @@ class SessionManager {
       const waMessageId = msg.waMessageId;
       const flightKey = `${sessionId}:${waMessageId}`;
       if (this.inFlightInboundWaIds.has(flightKey)) continue;
-      if (typeof db.getMessageLogByWaId === 'function' && db.getMessageLogByWaId(waMessageId, sessionId)) {
+      if (this._isDuplicateInboundWaId(sessionId, waMessageId)) {
         continue;
       }
       this.inFlightInboundWaIds.add(flightKey);
       try {
-        let savedInboundMedia = null;
-        if (msg.hasMedia && msg.mediaId) {
-          try {
-            const dl = await this.cloudApiDriver.downloadMedia(session, msg.mediaId);
-            if (dl?.buffer?.length > 0) {
-              const effectiveMime = dl.mimetype || msg.mediaMime || 'application/octet-stream';
-              if (mediaStore.isAllowedMediaMime(effectiveMime)) {
-                const stored = await mediaStore.storeBase64MediaAsync({
-                  base64: dl.buffer.toString('base64'),
-                  mimetype: effectiveMime,
-                  filename:
-                    msg.mediaFilename ||
-                    `cloud-${msg.mediaId}${mediaStore.inferExtension('', effectiveMime)}`,
-                  subdir: 'inbound',
-                });
-                savedInboundMedia = stored;
-              }
-            }
-          } catch (mediaErr) {
-            this._emitLog(sessionId, 'warn', `Gagal mengunduh media inbound Cloud API (${msg.mediaId}): ${mediaErr.message}`);
-          }
-        }
-
-        const logEntry = db.createMessageLog({
-          session_id: sessionId,
-          direction: 'inbound',
-          target_number: msg.fromDigits || msg.from,
-          sender_jid: msg.from,
-          message_type: savedInboundMedia ? msg.messageType || 'media' : msg.messageType || 'text',
+        const ephemeralSeq = this._recordEphemeralInboundMessage(sessionId, msg.fromDigits || msg.from, {
+          waMessageId,
           content: msg.body || '',
-          media_url: savedInboundMedia?.mediaRef || null,
-          media_mime: savedInboundMedia?.mimetype || msg.mediaMime || null,
-          media_filename: savedInboundMedia?.filename || msg.mediaFilename || null,
-          media_items: savedInboundMedia
-            ? [{ url: savedInboundMedia.mediaRef, mimetype: savedInboundMedia.mimetype, filename: savedInboundMedia.filename }]
-            : [],
-          quoted_message_id: msg.quotedMessageId || null,
-          status: 'received',
-          wa_message_id: waMessageId,
+          messageType: msg.messageType || 'text',
         });
         db.touchSessionActivity(sessionId);
-        this._emit('message:received', logEntry);
-        this._emitLog(
-          sessionId,
-          'info',
-          `Pesan Cloud API masuk dari ${msg.fromDigits || msg.from}: ${String(msg.body || '').slice(0, 80)}`
-        );
 
         WebhookService.dispatch(session, 'message.received', {
           id: waMessageId,
-          logId: logEntry.id,
+          logId: null,
           from: msg.from,
           resolvedPhone: msg.fromDigits || null,
           isGroup: false,
@@ -2392,9 +2391,9 @@ class SessionManager {
           body: msg.body || '',
           preview: msg.body || '',
           type: msg.messageType || 'text',
-          hasMedia: Boolean(savedInboundMedia),
-          mediaUrl: savedInboundMedia?.mediaRef || null,
-          mimetype: savedInboundMedia?.mimetype || msg.mediaMime || null,
+          hasMedia: Boolean(msg.hasMedia),
+          mediaUrl: null,
+          mimetype: msg.mediaMime || null,
           timestamp: msg.timestamp,
         }).catch(() => {});
 
@@ -2404,7 +2403,8 @@ class SessionManager {
           quotedMessageId: waMessageId,
           hasText: Boolean(msg.body && String(msg.body).trim()),
           notifyName: msg.senderName || null,
-          inboundLogId: logEntry.id,
+          inboundLogId: null,
+          ephemeralSeq,
         }).catch(() => {});
 
         processedMessages += 1;
@@ -2443,6 +2443,7 @@ class SessionManager {
 
     await QueueService.pauseSessionQueue(sessionId, { auto: true }).catch(() => {});
     await this._destroyClientInstance(sessionId);
+    this._clearSessionEphemeralInboundCaches(sessionId);
 
     if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) {
       return null;
@@ -2487,6 +2488,7 @@ class SessionManager {
 
     await this._destroyClientInstance(sessionId);
     await this._removeAuthDirectory(sessionId);
+    this._clearSessionEphemeralInboundCaches(sessionId);
 
     if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) {
       return null;
@@ -2512,6 +2514,7 @@ class SessionManager {
     await QueueService.removeSessionQueue(sessionId, { obliterate: true });
     await this._destroyClientInstance(sessionId);
     await this._removeAuthDirectory(sessionId);
+    this._clearSessionEphemeralInboundCaches(sessionId);
 
     this.states.delete(sessionId);
     this.sessionGenerations.delete(sessionId);
@@ -2531,6 +2534,7 @@ class SessionManager {
     for (const k of Array.from(this.apiEditedWaIds.keys())) {
       if (k.startsWith(`${sessionId}:`)) this.apiEditedWaIds.delete(k);
     }
+    this._clearSessionEphemeralInboundCaches(sessionId);
     if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) {
       return false;
     }
@@ -3254,7 +3258,12 @@ class SessionManager {
     return { waMessageId, editedText: cleanText, log: updated || null };
   }
 
-  async forwardMessage(sessionId, waMessageId, targetNumber) {
+  async forwardMessage(
+    sessionId,
+    waMessageId,
+    targetNumber,
+    { sourceChannel = 'dashboard', apiKeyPrefix = null, triggeredBy = 'forward' } = {}
+  ) {
     const sessRow = db.getSessionById(sessionId);
     if (sessRow && (sessRow.driver_type || 'wwebjs') === 'cloud_api') {
       throw new Error('Fitur teruskan pesan (forward) tidak didukung pada driver Meta Cloud API');
@@ -3292,7 +3301,9 @@ class SessionManager {
       content: preview,
       status: 'sent',
       wa_message_id: forwardedWaId,
-      triggered_by: 'forward',
+      source_channel: sourceChannel || 'dashboard',
+      api_key_prefix: apiKeyPrefix || null,
+      triggered_by: triggeredBy || 'forward',
     });
     const updatedSession = db.incrementMessagesSent(sessionId);
     if (updatedSession) {
@@ -3358,109 +3369,16 @@ class SessionManager {
   }
 
   async syncSessionHistory(
-    sessionId,
-    { chatLimit = 15, messagesPerChat = 20, silent = false, downloadMedia = false } = {}
+    _sessionId,
+    _opts = {}
   ) {
-    const client = this.clients.get(sessionId);
-    const state = this.getState(sessionId);
-    if (!client || state.status !== 'connected') {
-      throw new Error(`Session "${sessionId}" belum terhubung`);
-    }
-    if (typeof client.getChats !== 'function') {
-      return { syncedMessages: 0, chatsScanned: 0 };
-    }
-    const chats = await raceWithTimeout(client.getChats(), 12000, []);
-    const sliceChats = Array.isArray(chats) ? chats.slice(0, Math.min(Math.max(Number(chatLimit) || 15, 1), 50)) : [];
-    const safeMsgLimit = Math.min(Math.max(Number(messagesPerChat) || 20, 1), 50);
-
-    let syncedMessages = 0;
-    const bulkRows = [];
-    const fetchedByChat = [];
-    const candidateWaIds = [];
-    for (const chat of sliceChats) {
-      if (!chat || typeof chat.fetchMessages !== 'function') continue;
-      const chatJid = String(chat.id?._serialized || '');
-      if (!chatJid || chatJid === 'status@broadcast') continue;
-      let msgs = [];
-      try {
-        msgs = await Promise.race([
-          chat.fetchMessages({ limit: safeMsgLimit }),
-          new Promise((resolve) => setTimeout(() => resolve([]), 5000)),
-        ]);
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(msgs) || msgs.length === 0) continue;
-      const resolvedPhone =
-        !chatJid.endsWith('@g.us') && chatJid.endsWith('@lid')
-          ? await this._resolvePhoneFromJid(client, chatJid)
-          : !chatJid.endsWith('@g.us')
-            ? normalizePhoneDigits(chatJid.split('@')[0])
-            : '';
-      const storedTarget = !chatJid.endsWith('@g.us') && resolvedPhone ? resolvedPhone : chatJid;
-      fetchedByChat.push({ chatJid, storedTarget, msgs });
-      for (const m of msgs) {
-        const waId = m?.id?._serialized;
-        if (waId) candidateWaIds.push(waId);
-      }
-    }
-
-    const existingWaIdsSet =
-      candidateWaIds.length > 0 && typeof db.getExistingWaIdsSet === 'function'
-        ? db.getExistingWaIdsSet(sessionId, candidateWaIds)
-        : new Set();
-
-    let downloadedMediaCount = 0;
-    const maxMediaPerSync = downloadMedia ? 15 : 0;
-
-    for (const { storedTarget, msgs } of fetchedByChat) {
-      for (const m of msgs) {
-        const waId = m?.id?._serialized;
-        if (!waId) continue;
-        if (existingWaIdsSet.has(waId)) continue;
-        if (this.inFlightInboundWaIds.has(`${sessionId}:${waId}`)) continue;
-        existingWaIdsSet.add(waId);
-        let storedMedia = null;
-        if (downloadMedia && m.hasMedia && downloadedMediaCount < maxMediaPerSync) {
-          storedMedia = await this._downloadAndStoreInboundMedia(m, { timeoutMs: 4000 });
-          if (storedMedia) downloadedMediaCount += 1;
-        }
-        const tsSec = Number(m.timestamp || 0);
-        const createdSql =
-          tsSec > 0 ? new Date(tsSec * 1000).toISOString().slice(0, 19).replace('T', ' ') : undefined;
-        const syncPollOptions =
-          m.type === 'poll_creation' && Array.isArray(m.pollOptions)
-            ? m.pollOptions
-                .map((opt) => (typeof opt === 'string' ? opt : opt?.name || opt?.title || ''))
-                .map((s) => s.trim())
-                .filter(Boolean)
-            : [];
-        bulkRows.push({
-          session_id: sessionId,
-          direction: m.fromMe ? 'outbound' : 'inbound',
-          target_number: storedTarget,
-          sender_jid: m.author || null,
-          message_type: m.type || 'text',
-          content: this._formatInboundPreview(m),
-          media_url: storedMedia?.mediaRef || null,
-          media_mime: storedMedia?.mimetype || null,
-          media_filename: storedMedia?.filename || null,
-          poll_options: syncPollOptions,
-          status: m.fromMe ? 'sent' : 'received',
-          wa_message_id: waId,
-          triggered_by: 'history_sync',
-          ...(createdSql ? { created_at: createdSql, updated_at: createdSql } : {}),
-        });
-      }
-    }
-    if (bulkRows.length > 0 && (typeof db.isDbOpen !== 'function' || db.isDbOpen())) {
-      const inserted = db.createMessageLogsBulk(bulkRows);
-      syncedMessages = inserted.length;
-      if (syncedMessages > 0 && !silent) {
-        this._emitLog(sessionId, 'info', `Sinkronisasi riwayat memulihkan ${syncedMessages} pesan offline`);
-      }
-    }
-    return { syncedMessages, chatsScanned: sliceChats.length };
+    // WhatsApp chat history synchronization is disabled permanently for user privacy.
+    return {
+      syncedMessages: 0,
+      chatsScanned: 0,
+      disabled: true,
+      reason: 'Sinkronisasi riwayat chat WhatsApp dinonaktifkan demi privasi pengguna.',
+    };
   }
 
   async getDeviceInfo(sessionId) {
@@ -3511,11 +3429,11 @@ class SessionManager {
         const digits = cleanPeer.endsWith('@lid') ? '' : normalizePhoneDigits(cleanPeer.split('@')[0]);
         const targetPeer = digits || cleanPeer;
         if (targetPeer) {
-          const latestMsg =
-            typeof db.getLatestInboundMessageForPeer === 'function'
-              ? db.getLatestInboundMessageForPeer(sessionId, targetPeer)
-              : null;
-          const latestWaId = latestMsg?.wa_message_id;
+          const latestWaId =
+            this._getLatestEphemeralInboundWaId(sessionId, targetPeer) ||
+            (typeof db.getLatestInboundMessageForPeer === 'function'
+              ? db.getLatestInboundMessageForPeer(sessionId, targetPeer)?.wa_message_id
+              : null);
           if (latestWaId) {
             return await this.cloudApiDriver.markMessageRead(sessionRecord, latestWaId);
           }

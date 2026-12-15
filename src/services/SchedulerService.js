@@ -496,6 +496,7 @@ class SchedulerService {
             poll_options: campaignSendOpts.poll?.options || [],
             send_options: Object.keys(campaignSendOpts).length > 0 ? campaignSendOpts : null,
             status: 'queued',
+            source_channel: 'automation',
             triggered_by: campaign.created_by
               ? `campaign:${campaign.id}:${campaign.created_by}`
               : `campaign:${campaign.id}`,
@@ -813,6 +814,7 @@ class SchedulerService {
             poll_options: schedSendOpts.poll?.options || [],
             send_options: Object.keys(schedSendOpts).length > 0 ? schedSendOpts : null,
             status: 'queued',
+            source_channel: 'automation',
             triggered_by: item.created_by ? `schedule:${item.created_by}` : `schedule:${item.id}`,
           };
 

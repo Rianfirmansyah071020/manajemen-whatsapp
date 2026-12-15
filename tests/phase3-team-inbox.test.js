@@ -207,23 +207,25 @@ test('Phase 3: Team Inbox assign/ticket/notes, star/archive/mute, contact profil
     SessionManager.clients.set('s-p3-2', fakeClient);
     SessionManager.states.set('s-p3-2', { status: 'connected', phoneNumber: '6281110002' });
 
-    // Seed conversations & message logs on s-p3-1
+    // Seed outbound app/API conversations & message logs on s-p3-1
     const msg1 = db.createMessageLog({
       session_id: 's-p3-1',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'dashboard',
       target_number: '628111222333',
       message_type: 'text',
-      content: 'Halo Admin, jadwal poli gigi kapan?',
-      status: 'received',
+      content: 'Konfirmasi jadwal poli gigi besok',
+      status: 'sent',
       wa_message_id: 'true_628111222333@c.us_MSGSTAR1',
     });
     db.createMessageLog({
       session_id: 's-p3-1',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'api',
       target_number: '628555666777',
       message_type: 'text',
-      content: 'Tanya hasil lab',
-      status: 'received',
+      content: 'Notifikasi hasil lab via API',
+      status: 'sent',
       wa_message_id: 'true_628555666777@c.us_MSG2',
     });
 

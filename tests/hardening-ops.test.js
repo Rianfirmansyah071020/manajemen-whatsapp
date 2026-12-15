@@ -427,14 +427,26 @@ test('Hardening & Operational endpoints: token_version, offline assets, daily qu
 
     await new Promise((r) => setTimeout(r, 120));
 
-    // 7. Live Two-Way Inbox (/api/messages/conversations & /:peer) normalizing 08... vs 628...
+    // 7. Live Inbox Thread (/api/messages/conversations & /:peer) normalizing 08... vs 628... (outbound app/API only)
+    assert.equal(
+      db.createMessageLog({
+        session_id: 's-ops',
+        direction: 'inbound',
+        target_number: '6281277001122',
+        message_type: 'text',
+        content: 'Pesan pribadi masuk',
+        status: 'received',
+      }),
+      null
+    );
     db.createMessageLog({
       session_id: 's-ops',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'api',
       target_number: '6281277001122',
       message_type: 'text',
-      content: 'Selamat pagi, saya ingin konfirmasi jadwal',
-      status: 'received',
+      content: 'Pengingat konfirmasi jadwal poli',
+      status: 'sent',
     });
 
     const convRes = await fetch(`${baseUrl}/api/messages/conversations?session_id=s-ops`, {
@@ -452,7 +464,7 @@ test('Hardening & Operational endpoints: token_version, offline assets, daily qu
     });
     assert.equal(threadRes.status, 200);
     const threadJson = await threadRes.json();
-    assert.ok(threadJson.data.some((m) => m.direction === 'inbound' && m.content.includes('konfirmasi jadwal')));
+    assert.ok(threadJson.data.some((m) => m.direction === 'outbound' && m.content.includes('konfirmasi jadwal')));
     assert.ok(threadJson.data.some((m) => m.direction === 'outbound' && m.content.includes('Kuota 1')));
 
     // 8. System DB Backup & Enhanced Metrics

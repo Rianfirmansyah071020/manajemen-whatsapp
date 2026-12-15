@@ -1074,6 +1074,40 @@ function resolveMessageLogReadScope(req) {
   return { sessionId, sessionIds };
 }
 
+function resolveMessageLogOperatorScope(req, rawSessionId = null) {
+  const cleanSessionId = rawSessionId ? String(rawSessionId).trim() : '';
+  if (isAdminOrMaster(req.auth)) {
+    return { sessionId: cleanSessionId || undefined, sessionIds: undefined };
+  }
+  if (req.auth.type === 'apikey' && req.auth.sessionId) {
+    if (cleanSessionId && cleanSessionId !== req.auth.sessionId) {
+      return { deny: { status: 403, error: 'Session API key tidak memiliki akses ke sesi lain' } };
+    }
+    return { sessionId: req.auth.sessionId, sessionIds: undefined };
+  }
+  if (cleanSessionId) {
+    const deny = assertLogSessionAccess(req.auth, cleanSessionId, { minPermission: 'operator' });
+    if (deny) return { deny };
+    return { sessionId: cleanSessionId, sessionIds: undefined };
+  }
+  if (req.auth.userId) {
+    const sessions = db.getSessionsForUser(req.auth.userId);
+    const operatorSids = sessions
+      .filter((s) => hasMinSessionPermission(s.my_permission || s.permission, 'operator'))
+      .map((s) => s.session_id);
+    if (operatorSids.length === 0) {
+      return {
+        deny: {
+          status: 403,
+          error: 'Peran akses Anda tidak memiliki izin operator atau owner untuk menghapus riwayat pesan',
+        },
+      };
+    }
+    return { sessionId: undefined, sessionIds: operatorSids };
+  }
+  return { deny: { status: 403, error: 'Akses penghapusan riwayat ditolak' } };
+}
+
 function parseAuditLogFilters(query = {}) {
   return {
     status: query.status ? String(query.status).trim() : undefined,
@@ -1473,6 +1507,7 @@ async function retryMessage(req, res) {
         send_options: restoredSendOptions,
         status: 'queued',
         triggered_by: `${req.auth.actor || 'system'}:retry`,
+        ...resolveOutboundSourceMeta(req.auth),
       },
     ]);
     if (!quotaReserve.ok) {
@@ -1593,6 +1628,7 @@ async function executeBatchRetryLogs(req, candidateLogs, { triggerSuffix = 'retr
       send_options: buildStoredSendOptions({ rich: retryMeta.preservedRich, mediaFlags: retryMeta.mediaFlags }),
       status: 'queued',
       triggered_by: `${req.auth.actor || 'system'}:${triggerSuffix}`,
+      ...resolveOutboundSourceMeta(req.auth),
     }));
 
     const quotaReserve = reserveQuotaOrError(session, entries);
@@ -2091,6 +2127,196 @@ async function cancelQueuedLog(req, res) {
   }
 }
 
+async function deleteMessageLog(req, res) {
+  try {
+    const logId = Number(req.params.logId);
+    if (!Number.isInteger(logId) || logId <= 0) {
+      return res.status(400).json({ success: false, error: 'logId tidak valid' });
+    }
+    const row = db.getMessageLogById(logId);
+    if (!row) {
+      return res.status(404).json({ success: false, error: 'Catatan riwayat pesan tidak ditemukan' });
+    }
+    const deny = assertLogSessionAccess(req.auth, row.session_id, { minPermission: 'operator' });
+    if (deny) return res.status(deny.status).json({ success: false, error: deny.error });
+
+    if (['queued', 'processing'].includes(String(row.status || '').toLowerCase())) {
+      return res.status(400).json({
+        success: false,
+        error: `Pesan berstatus "${row.status}" masih aktif di antrean dan tidak dapat dihapus. Batalkan antrean terlebih dahulu.`,
+      });
+    }
+
+    const result = db.deleteHistoryLogsByIds([logId]);
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'message.delete',
+      target: `${row.session_id}:${logId}`,
+      detail: `Hapus catatan pesan #${logId} ke ${row.target_number} (${result.deletedMediaCount} media yatim dibersihkan)`,
+      ip_address: req.ip || null,
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        deletedCount: result.deletedCount,
+        logId,
+        session_id: row.session_id,
+        deletedMediaCount: result.deletedMediaCount,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteBulkMessageLogs(req, res) {
+  try {
+    const rawIds = Array.isArray(req.body?.logIds) ? req.body.logIds : [];
+    const cleanIds = Array.from(
+      new Set(rawIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
+    );
+    if (cleanIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'logIds harus berisi minimal 1 ID catatan yang valid' });
+    }
+    if (cleanIds.length > 500) {
+      return res.status(400).json({ success: false, error: 'Maksimal 500 catatan riwayat per penghapusan massal' });
+    }
+
+    const scope = resolveMessageLogOperatorScope(req);
+    if (scope.deny) {
+      return res.status(scope.deny.status).json({ success: false, error: scope.deny.error });
+    }
+
+    const allowedSessionIds = scope.sessionId ? [scope.sessionId] : scope.sessionIds || null;
+    if (Array.isArray(allowedSessionIds)) {
+      const existingRows = db.getMessageLogsByIds(cleanIds);
+      if (existingRows.length > 0) {
+        const allowedSet = new Set(allowedSessionIds);
+        const authorizedRows = existingRows.filter((r) => allowedSet.has(r.session_id));
+        if (authorizedRows.length === 0) {
+          return res.status(403).json({
+            success: false,
+            error: 'Anda tidak memiliki izin operator/owner pada sesi dari pesan yang dipilih',
+          });
+        }
+      }
+    }
+
+    const result = db.deleteHistoryLogsByIds(cleanIds, { allowedSessionIds });
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'message.delete_bulk',
+      target: scope.sessionId || 'multi_session',
+      detail: `Hapus massal ${result.deletedCount} log (antre dilewati: ${result.skippedQueuedCount}, media: ${result.deletedMediaCount})`,
+      ip_address: req.ip || null,
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        requestedCount: cleanIds.length,
+        deletedCount: result.deletedCount,
+        skippedQueuedCount: result.skippedQueuedCount,
+        skippedUnauthorizedCount: result.skippedUnauthorizedCount,
+        skippedIds: result.skippedQueuedIds,
+        deletedMediaCount: result.deletedMediaCount,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deletePeerHistory(req, res) {
+  try {
+    const peer = String(req.body?.peer || '').trim();
+    if (!peer) {
+      return res.status(400).json({ success: false, error: 'Parameter peer/nomor tujuan wajib diisi' });
+    }
+    const groupScope = String(req.body?.groupScope || '').trim().toLowerCase() === 'peer' ? 'peer' : 'session_peer';
+    const rawSessionId = req.body?.session_id ? String(req.body.session_id).trim() : null;
+    if (groupScope === 'session_peer' && !rawSessionId && !(req.auth.type === 'apikey' && req.auth.sessionId)) {
+      return res.status(400).json({ success: false, error: 'session_id wajib diisi untuk hapus per nomor & akun WA' });
+    }
+
+    const scope = resolveMessageLogOperatorScope(req, rawSessionId);
+    if (scope.deny) {
+      return res.status(scope.deny.status).json({ success: false, error: scope.deny.error });
+    }
+
+    const applyFilters = db.parseStrictBoolean(req.body?.applyFilters, false) === true;
+    const filters = parseAuditLogFilters(req.body || {});
+    const result = db.deleteHistoryByPeer({
+      peerKey: peer,
+      groupScope,
+      session_id: scope.sessionId,
+      session_ids: scope.sessionIds,
+      ...filters,
+      applyFilters,
+    });
+
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'message.delete_peer',
+      target: `${scope.sessionId || 'all_accessible'}:${peer}`,
+      detail: `Hapus ${result.deletedCount} riwayat peer ${peer} (scope: ${groupScope}, antre dilewati: ${result.skippedQueuedCount}, media: ${result.deletedMediaCount})`,
+      ip_address: req.ip || null,
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        peer,
+        groupScope,
+        deletedCount: result.deletedCount,
+        skippedQueuedCount: result.skippedQueuedCount,
+        skippedIds: result.skippedQueuedIds,
+        deletedMediaCount: result.deletedMediaCount,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function deleteFilteredHistory(req, res) {
+  try {
+    const rawSessionId = req.body?.session_id ? String(req.body.session_id).trim() : null;
+    const scope = resolveMessageLogOperatorScope(req, rawSessionId);
+    if (scope.deny) {
+      return res.status(scope.deny.status).json({ success: false, error: scope.deny.error });
+    }
+
+    const filters = parseAuditLogFilters(req.body || {});
+    const result = db.deleteHistoryByFilter({
+      session_id: scope.sessionId,
+      session_ids: scope.sessionIds,
+      ...filters,
+    });
+
+    db.createAuditLog({
+      actor: req.auth.actor || 'system',
+      action: 'message.delete_filtered',
+      target: scope.sessionId || 'all_accessible',
+      detail: `Hapus sesuai filter: ${result.deletedCount} log (antre dilewati: ${result.skippedQueuedCount}, media: ${result.deletedMediaCount})`,
+      ip_address: req.ip || null,
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        deletedCount: result.deletedCount,
+        skippedQueuedCount: result.skippedQueuedCount,
+        skippedIds: result.skippedQueuedIds,
+        deletedMediaCount: result.deletedMediaCount,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
 async function revokeMessage(req, res) {
   try {
     const sessionId = resolveSessionId(req);
@@ -2179,7 +2405,12 @@ async function forwardMessage(req, res) {
     if (!db.getSessionById(sessionId)) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
-    const result = await SessionManager.forwardMessage(sessionId, waMessageId, targetNumber);
+    const sourceMeta = resolveOutboundSourceMeta(req.auth);
+    const result = await SessionManager.forwardMessage(sessionId, waMessageId, targetNumber, {
+      sourceChannel: sourceMeta.source_channel || 'dashboard',
+      apiKeyPrefix: sourceMeta.api_key_prefix || null,
+      triggeredBy: sourceMeta.source_channel === 'api' ? getActorKey(req.auth) : 'forward',
+    });
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'message.forward',
@@ -2891,6 +3122,10 @@ module.exports = {
   getQueueStats,
   getSessionQueueJobs,
   cancelQueuedLog,
+  deleteMessageLog,
+  deleteBulkMessageLogs,
+  deletePeerHistory,
+  deleteFilteredHistory,
   getConversations,
   getConversationThread,
   markInboxRead,

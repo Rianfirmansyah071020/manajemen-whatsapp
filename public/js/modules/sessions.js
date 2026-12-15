@@ -489,10 +489,6 @@ function buildSessionMenuItemsHtml(s, admin, isOwnerOrAdmin, isConnected, status
         ? `<button type="button" role="menuitem" data-action="wa-status-profile" data-id="${escapeHtml(s.session_id)}" class="app-nav-item py-2 text-xs">
              <i data-lucide="sparkles" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
              <span>Status WA &amp; Profil</span>
-           </button>
-           <button type="button" role="menuitem" data-action="sync-history" data-id="${escapeHtml(s.session_id)}" class="app-nav-item py-2 text-xs">
-             <i data-lucide="history" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-             <span>Sinkron Riwayat Chat</span>
            </button>`
         : ''
     }
@@ -986,22 +982,33 @@ export function renderDbLogs() {
 
   pane.innerHTML = filtered
     .map((row) => {
-      const isInbound = row.direction === 'inbound';
+      const src = String(row.source_channel || '').toLowerCase();
+      const trig = String(row.triggered_by || '').toLowerCase();
+      const originLabel =
+        src === 'api' || trig.startsWith('apikey:') || trig === 'master'
+          ? 'API'
+          : src === 'automation' ||
+              trig.startsWith('schedule:') ||
+              trig.startsWith('campaign:') ||
+              trig.startsWith('autoreply:') ||
+              trig.startsWith('flow:')
+            ? 'Otomasi'
+            : 'Dashboard';
       const badgeCls =
         row.status === 'failed'
           ? 'app-badge app-badge-danger'
-          : ['sent', 'delivered', 'read', 'received'].includes(row.status)
+          : ['sent', 'delivered', 'read'].includes(row.status)
             ? 'app-badge app-badge-emerald'
             : 'app-badge app-badge-amber';
 
       return `
         <div class="app-subcard p-2.5 text-xs space-y-1">
           <div class="flex items-center justify-between gap-2">
-            <span class="font-mono font-semibold app-text-primary truncate">${isInbound ? 'Masuk' : 'Keluar'} | ${escapeHtml(row.session_id)}</span>
+            <span class="font-mono font-semibold app-text-primary truncate">Keluar (${originLabel}) | ${escapeHtml(row.session_id)}</span>
             <span class="${badgeCls} text-[11px]">${escapeHtml(row.status)}</span>
           </div>
           <p class="font-mono text-[11px] app-text-muted break-all tabular-nums">
-            ${isInbound ? 'Dari' : 'Ke'}: ${escapeHtml(row.target_number)} (${escapeHtml(formatTime(row.created_at))})
+            Ke: ${escapeHtml(row.target_number)} (${escapeHtml(formatTime(row.created_at))})
           </p>
           <p class="break-words app-text-secondary">${escapeHtml(row.content || '-')}</p>
           ${row.triggered_by ? `<p class="text-[11px] font-mono app-text-muted">Oleh: ${escapeHtml(row.triggered_by)}</p>` : ''}
@@ -2128,28 +2135,6 @@ async function handleCardAction(action, sessionId, extraKey) {
   }
   if (action === 'wa-status-profile') {
     return openWaStatusProfileModal(sessionId);
-  }
-  if (action === 'sync-history') {
-    try {
-      showToast(`Menyinkronkan riwayat chat ${sessionId}...`, 'info');
-      const res = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/sync-history`, {
-        method: 'POST',
-        body: JSON.stringify({ chatLimit: 25, messagesPerChat: 20 }),
-      });
-      const d = res.data || {};
-      const synced = d.syncedMessages ?? d.importedCount ?? 0;
-      const scanned = d.chatsScanned ?? d.chatsProcessed ?? 0;
-      showToast(
-        `Sinkron selesai: ${synced} pesan baru dari ${scanned} obrolan.`,
-        'success'
-      );
-      if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'inbox') {
-        await callbacks.loadInboxConversations?.(1);
-      }
-    } catch (err) {
-      showToast(`Gagal sinkron riwayat: ${err.message}`, 'error');
-    }
-    return;
   }
   if (action === 'test-send') {
     const qSelect = byId('quickSessionSelect');

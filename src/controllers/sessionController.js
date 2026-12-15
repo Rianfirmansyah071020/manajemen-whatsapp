@@ -1408,23 +1408,10 @@ async function syncSessionHistory(req, res) {
     if (!existing) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
-    const rawChatLimit = req.body?.chatLimit ?? req.body?.maxChats;
-    const chatLimit = rawChatLimit ? Number(rawChatLimit) : 15;
-    const messagesPerChat = req.body?.messagesPerChat ? Number(req.body.messagesPerChat) : 20;
-    const downloadMedia = db.parseStrictBoolean(req.body?.downloadMedia, false) === true;
-    const result = await SessionManager.syncSessionHistory(sessionId, {
-      chatLimit,
-      messagesPerChat,
-      downloadMedia,
+    return res.status(410).json({
+      success: false,
+      error: 'Sinkronisasi riwayat chat WhatsApp dinonaktifkan demi menjaga privasi pengguna. Riwayat hanya mencatat pesan keluar dari aplikasi dan API terintegrasi.',
     });
-    db.createAuditLog({
-      actor: req.auth.actor || 'system',
-      action: 'session.sync_history',
-      target: sessionId,
-      detail: `Pulihkan ${result.syncedMessages} pesan dari ${result.chatsScanned} percakapan`,
-      ip_address: req.ip || null,
-    });
-    return res.json({ success: true, data: result });
   } catch (err) {
     return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
   }

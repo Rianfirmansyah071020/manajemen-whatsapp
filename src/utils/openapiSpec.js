@@ -349,13 +349,10 @@ function buildSessionGroupPaths({ jsonReq, okRes, createdRes, pagedParams, qStr,
     },
     '/api/sessions/{sessionId}/sync-history': {
       post: {
-        summary: 'Tarik riwayat pesan offline terbaru dari akun WhatsApp tersambung',
+        deprecated: true,
+        summary: 'Dinonaktifkan (410 Gone) demi privasi — tidak menarik riwayat chat WhatsApp pribadi',
         parameters: [sidParam],
-        requestBody: jsonReq({
-          type: 'object',
-          properties: { chatLimit: { type: 'integer', default: 15 }, messagesPerChat: { type: 'integer', default: 20 } },
-        }, false),
-        responses: okRes('History synced'),
+        responses: okRes('Disabled for privacy (410 Gone)'),
       },
     },
     '/api/sessions/{sessionId}/device-info': {
@@ -833,16 +830,40 @@ function buildMessageInboxPaths({ jsonReq, jsonAndMultipartReq, okRes, createdRe
       get: { summary: 'Unduh/pratinjau lampiran media pesan', parameters: [idParam('logId'), qInt('index', 'Indeks lampiran (0..N)', 0)], responses: binRes('Media binary') },
     },
     '/api/messages/logs': {
-      get: { summary: 'Riwayat & audit pesan terpaginasi (terindeks FTS5)', parameters: pagedParams([qStr('session_id'), qStr('status'), qStr('direction'), qStr('source', 'Filter sumber (api, dashboard, automation, inbound)'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo')]), responses: okRes('Paged logs') },
+      get: { summary: 'Riwayat & audit pesan keluar aplikasi & API terpaginasi (terindeks FTS5)', parameters: pagedParams([qStr('session_id'), qStr('status'), qStr('source', 'Filter sumber (api, dashboard, automation)'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo')]), responses: okRes('Paged logs') },
     },
     '/api/messages/logs/grouped': {
-      get: { summary: 'Riwayat & audit pesan terkelompok per nomor HP pengirim/lawan chat', parameters: pagedParams([qStr('session_id'), qStr('status'), qStr('direction'), qStr('source'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo'), qStr('groupScope')]), responses: okRes('Grouped peer history') },
+      get: { summary: 'Riwayat pesan keluar aplikasi & API terkelompok per nomor tujuan', parameters: pagedParams([qStr('session_id'), qStr('status'), qStr('source'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo'), qStr('groupScope')]), responses: okRes('Grouped peer history') },
     },
     '/api/messages/logs/peer-thread': {
-      get: { summary: 'Riwayat percakapan dua arah untuk nomor HP tertentu pada tab Riwayat & Audit', parameters: [qStr('peer'), qStr('session_id'), qStr('groupScope'), qStr('status'), qStr('direction'), qStr('source'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo'), qBool('applyFilters'), qInt('limit', 'Jumlah pesan per load', 60), qInt('beforeId', 'Cursor log ID sebelumnya')], responses: okRes('Grouped peer thread messages') },
+      get: { summary: 'Riwayat pesan keluar aplikasi & API untuk nomor tujuan tertentu pada tab Riwayat & Audit', parameters: [qStr('peer'), qStr('session_id'), qStr('groupScope'), qStr('status'), qStr('source'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo'), qBool('applyFilters'), qInt('limit', 'Jumlah pesan per load', 60), qInt('beforeId', 'Cursor log ID sebelumnya')], responses: okRes('Grouped peer thread messages') },
     },
     '/api/messages/logs/export': {
       get: { summary: 'Ekspor log pesan ke CSV UTF-8 BOM', parameters: [qStr('session_id'), qStr('status'), qStr('direction'), qStr('source'), qStr('triggered_by'), qStr('q'), qStr('dateFrom'), qStr('dateTo')], responses: csvRes('CSV download') },
+    },
+    '/api/messages/logs/{logId}': {
+      delete: { summary: 'Hapus satu catatan riwayat pesan keluar (operator/owner/admin)', parameters: [idParam('logId')], responses: okRes('Message log deleted') },
+    },
+    '/api/messages/logs/delete-bulk': {
+      post: {
+        summary: 'Hapus massal riwayat pesan keluar berdasarkan daftar logIds (maks. 500)',
+        requestBody: jsonReq({ type: 'object', required: ['logIds'], properties: { logIds: { type: 'array', items: { type: 'integer' } } } }),
+        responses: okRes('Bulk message logs deleted'),
+      },
+    },
+    '/api/messages/logs/delete-peer': {
+      post: {
+        summary: 'Hapus riwayat pesan untuk satu nomor tujuan / percakapan',
+        requestBody: jsonReq({ type: 'object', required: ['peer'], properties: { peer: { type: 'string' }, session_id: { type: 'string' }, groupScope: { type: 'string', enum: ['session_peer', 'peer'] }, applyFilters: { type: 'boolean' } } }),
+        responses: okRes('Peer history deleted'),
+      },
+    },
+    '/api/messages/logs/delete-filtered': {
+      post: {
+        summary: 'Hapus riwayat pesan sesuai filter audit aktif (melewati pesan antrean)',
+        requestBody: jsonReq({ type: 'object', properties: { session_id: { type: 'string' }, status: { type: 'string' }, source: { type: 'string' }, q: { type: 'string' }, dateFrom: { type: 'string' }, dateTo: { type: 'string' } } }, false),
+        responses: okRes('Filtered history deleted'),
+      },
     },
     '/api/messages/api-logs': {
       get: { summary: 'Log pemantauan pengiriman & penolakan request chat via REST API / API Key', parameters: pagedParams([qStr('session_id'), qStr('key_type'), qStr('outcome'), qStr('http_status'), qStr('wa_status'), qStr('key_fingerprint'), qStr('q'), qStr('dateFrom'), qStr('dateTo')]), responses: okRes('Paged API send logs') },

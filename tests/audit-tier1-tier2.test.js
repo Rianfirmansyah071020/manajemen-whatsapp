@@ -181,14 +181,10 @@ test('Tier 1 + Tier 2 Integration: Handoff toggle, STOP opt-out, Cloud seen, His
     assert.equal(stopDuringHandoff?.optedOut, true);
     assert.equal(db.getSessionContactByPhone('s-t1', '628111000222')?.is_opted_out, true);
 
-    // 3. Cloud API markPeerSeen fetches inbound wa_message_id via DB helper and marks read
-    db.createMessageLog({
-      session_id: 's-t1-cloud',
-      direction: 'inbound',
-      target_number: '628123000999',
+    // 3. Cloud API markPeerSeen fetches inbound wa_message_id from ephemeral RAM cache (not SQLite) and marks read
+    SessionManager._recordEphemeralInboundMessage('s-t1-cloud', '628123000999', {
+      waMessageId: 'wamid.cloud.in.77',
       content: 'Halo RSUD',
-      status: 'received',
-      wa_message_id: 'wamid.cloud.in.77',
     });
     SessionManager.cloudApiDriver.markMessageRead = async (_sess, waId) => {
       cloudMarkCalls.push(waId);
@@ -198,16 +194,19 @@ test('Tier 1 + Tier 2 Integration: Handoff toggle, STOP opt-out, Cloud seen, His
     assert.equal(seenRes, true);
     assert.deepEqual(cloudMarkCalls, ['wamid.cloud.in.77']);
 
-    // 4. History Sync preserves chronological last message preview & SLA timer
-    const recentLog = db.createMessageLog({
-      session_id: 's-t1',
-      direction: 'inbound',
-      target_number: '628555111222',
-      content: 'Pesan Terbaru Pasien',
-      status: 'received',
-      wa_message_id: 'wa-recent-1',
-    });
-    db.createMessageLogsBulk([
+    // 4. Privacy enforcement: inbound & history_sync/phone_sync are never persisted to message_logs or conversations
+    assert.equal(
+      db.createMessageLog({
+        session_id: 's-t1',
+        direction: 'inbound',
+        target_number: '628555111222',
+        content: 'Pesan Terbaru Pasien',
+        status: 'received',
+        wa_message_id: 'wa-recent-1',
+      }),
+      null
+    );
+    const bulkSyncInserted = db.createMessageLogsBulk([
       {
         session_id: 's-t1',
         direction: 'outbound',
@@ -219,14 +218,22 @@ test('Tier 1 + Tier 2 Integration: Handoff toggle, STOP opt-out, Cloud seen, His
         created_at: '2026-01-01 08:00:00',
         updated_at: '2026-01-01 08:00:00',
       },
+      {
+        session_id: 's-t1',
+        direction: 'outbound',
+        target_number: '628555111222',
+        content: 'Pesan dari HP',
+        status: 'sent',
+        wa_message_id: 'wa-phone-1',
+        triggered_by: 'phone_sync',
+      },
     ]);
+    assert.equal(bulkSyncInserted.length, 0);
     const convRow = db
       .getDb()
       .prepare('SELECT * FROM conversations WHERE session_id = ? AND peer_key = ?')
       .get('s-t1', '628555111222');
-    assert.equal(convRow.last_log_id, recentLog.id);
-    assert.equal(convRow.last_message, 'Pesan Terbaru Pasien');
-    assert.ok(convRow.first_unanswered_in_at, 'historical outbound history_sync must not clear active SLA');
+    assert.equal(convRow, undefined);
 
     // 5. Recurring Campaign counter scopes to active/latest batch_id
     const camp = db.createScheduledCampaign({
@@ -340,6 +347,10 @@ test('Tier 1 + Tier 2 Integration: Handoff toggle, STOP opt-out, Cloud seen, His
     assert.equal(
       (await fetch(`${baseUrl}/api/sessions/s-t1/sync-history`, { method: 'POST', headers: { Cookie: viewerCookie } })).status,
       403
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/sessions/s-t1/sync-history`, { method: 'POST', headers: { Cookie: ownerCookie } })).status,
+      410
     );
     assert.equal(
       (await fetch(`${baseUrl}/api/sessions/s-t1/groups/sync`, { method: 'POST', headers: { Cookie: viewerCookie } })).status,

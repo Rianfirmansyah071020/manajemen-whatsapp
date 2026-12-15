@@ -731,10 +731,16 @@ function createApp(options = {}) {
 
   app.use('/geo-tiles', tileGeoRouter);
   const publicDir = path.join(__dirname, '..', 'public');
+  const setNoCacheStaticHeaders = (res, filePath) => {
+    if (/\.(html|js|css|json)$/i.test(filePath)) {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    }
+  };
   app.use('/vendor', express.static(path.join(publicDir, 'vendor'), { maxAge: '7d' }));
-  app.use(express.static(publicDir));
+  app.use(express.static(publicDir, { setHeaders: setNoCacheStaticHeaders }));
 
   app.get(['/', '/login', '/register', '/dashboard'], (req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     res.sendFile(path.join(publicDir, 'index.html'));
   });
 

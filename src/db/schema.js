@@ -835,7 +835,20 @@ function initDb(customPath) {
     seedSetting.run('message_tokens_seeded_v2', '1');
   }
 
-  runMigrations(db);
+  const appliedMigrations = runMigrations(db);
+  if (Array.isArray(appliedMigrations) && appliedMigrations.includes('008')) {
+    try {
+      const fs = require('fs');
+      const path = require('path');
+      const mediaStore = require('../utils/mediaStore');
+      const inboundMediaDir = path.join(mediaStore.getMediaBaseDir(), 'inbound');
+      if (fs.existsSync(inboundMediaDir)) {
+        fs.rmSync(inboundMediaDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Non-fatal if inbound media folder cleanup is skipped under read-only mount.
+    }
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_webhook_logs_session_status ON webhook_logs(session_id, status, id DESC)');
   core.invalidateRuntimeCaches('all');
 

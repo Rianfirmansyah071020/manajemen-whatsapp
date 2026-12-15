@@ -51,8 +51,23 @@ function isAutomatedOutboundTrigger(triggeredBy) {
   );
 }
 
+const DISALLOWED_PRIVATE_TRIGGERS = new Set(['history_sync', 'phone_sync']);
+
+function isDisallowedPrivateLogPayload({ direction = 'outbound', triggered_by = null, source_channel = null } = {}) {
+  const cleanDir = String(direction || 'outbound').trim().toLowerCase();
+  if (cleanDir !== 'outbound') return true;
+  const cleanTrigger = String(triggered_by || '').trim().toLowerCase();
+  const cleanSource = String(source_channel || '').trim().toLowerCase();
+  return DISALLOWED_PRIVATE_TRIGGERS.has(cleanTrigger) || DISALLOWED_PRIVATE_TRIGGERS.has(cleanSource);
+}
+
+function buildAppOutboundHistoryClause(tableRef = '') {
+  const col = (name) => (tableRef ? `${tableRef}.${name}` : name);
+  return `(${col('direction')} = 'outbound' AND COALESCE(LOWER(${col('triggered_by')}), '') NOT IN ('history_sync', 'phone_sync') AND COALESCE(LOWER(${col('source_channel')}), '') NOT IN ('history_sync', 'phone_sync'))`;
+}
+
 function upsertConversationOnMessage(db, logRow) {
-  if (!logRow || !logRow.session_id || !logRow.peer_key) return;
+  if (!logRow || !logRow.session_id || !logRow.peer_key || isDisallowedPrivateLogPayload(logRow)) return;
   const sid = String(logRow.session_id);
   const peer = String(logRow.peer_key);
   const id = Number(logRow.id || 0);
@@ -289,6 +304,9 @@ function createMessageLog({
   poll_options = [],
   send_options = null,
 }) {
+  if (isDisallowedPrivateLogPayload({ direction, triggered_by, source_channel })) {
+    return null;
+  }
   const db = getDb();
   const peer_key = canonicalPeerKey(target_number);
   const cleanItems = Array.isArray(media_items) ? media_items : [];
@@ -343,6 +361,8 @@ function createMessageLog({
 function createMessageLogsBulk(entries = []) {
   const db = getDb();
   if (!Array.isArray(entries) || entries.length === 0) return [];
+  const allowedEntries = entries.filter((e) => e && !isDisallowedPrivateLogPayload(e));
+  if (allowedEntries.length === 0) return [];
   const nowUtc = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const stmt = db.prepare(`
     INSERT INTO message_logs (
@@ -362,7 +382,7 @@ function createMessageLogsBulk(entries = []) {
   `);
   const inserted = [];
   const tx = db.transaction(() => {
-    for (const e of entries) {
+    for (const e of allowedEntries) {
       const targetNum = String(e.target_number || '');
       const cleanItems = Array.isArray(e.media_items) ? e.media_items : [];
       const cleanPollOptions = normalizePollOptionsList(e.poll_options);
@@ -655,7 +675,7 @@ function querySessionQueuedMessages(sessionId, { page = 1, limit = 30 } = {}) {
 
 function getRecentMessageLogs({ session_id, session_ids, status, direction, limit = 50 } = {}) {
   const db = getDb();
-  const clauses = [];
+  const clauses = [buildAppOutboundHistoryClause()];
   const params = { limit: Math.min(Math.max(Number(limit) || 50, 1), 200) };
 
   if (Array.isArray(session_ids)) {
@@ -675,8 +695,8 @@ function getRecentMessageLogs({ session_id, session_ids, status, direction, limi
     params.status = status;
   }
   if (direction) {
-    clauses.push('direction = @direction');
-    params.direction = direction;
+    const cleanDir = String(direction).trim().toLowerCase();
+    if (cleanDir !== 'outbound') return [];
   }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -698,7 +718,8 @@ function getGatewaySummaryStats(sessionIds = null) {
 
   const params = {};
   let sessionWhere = '';
-  let logWhere = '';
+  const appOutboundWhere = buildAppOutboundHistoryClause();
+  let logWhere = `WHERE ${appOutboundWhere}`;
 
   if (Array.isArray(sessionIds)) {
     if (sessionIds.length === 0) {
@@ -716,7 +737,7 @@ function getGatewaySummaryStats(sessionIds = null) {
       params[`sid_${idx}`] = sid;
     });
     sessionWhere = `WHERE session_id IN (${placeholders.join(', ')})`;
-    logWhere = sessionWhere;
+    logWhere = `WHERE session_id IN (${placeholders.join(', ')}) AND ${appOutboundWhere}`;
   }
 
   const sessionRow = db
@@ -734,7 +755,7 @@ function getGatewaySummaryStats(sessionIds = null) {
       `SELECT
          COUNT(*) AS totalLogs,
          COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failedLogs,
-         COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0) AS inboundLogs
+         0 AS inboundLogs
        FROM message_logs ${logWhere}`
     )
     .get(params);
@@ -820,8 +841,8 @@ function buildMessageSourceClause(source, col) {
   if (cleanSource === 'automation') {
     return `${col('direction')} = 'outbound' AND (${col('source_channel')} = 'automation' OR COALESCE(${col('triggered_by')}, '') LIKE 'autoreply:%' OR ${col('triggered_by')} = 'auto_reply' OR COALESCE(${col('triggered_by')}, '') LIKE 'flow:%' OR COALESCE(${col('triggered_by')}, '') LIKE 'schedule:%' OR COALESCE(${col('triggered_by')}, '') LIKE 'campaign:%' OR ${col('triggered_by')} IN ('call_auto_reject', 'call_auto_reply', 'forward'))`;
   }
-  if (cleanSource === 'inbound') {
-    return `${col('direction')} = 'inbound'`;
+  if (cleanSource === 'inbound' || cleanSource === 'history_sync' || cleanSource === 'phone_sync') {
+    return '1 = 0';
   }
   return null;
 }
@@ -840,7 +861,7 @@ function buildMessageLogFilterClause({
   tableRef = '',
 } = {}) {
   const col = (name) => (tableRef ? `${tableRef}.${name}` : name);
-  const clauses = [];
+  const clauses = [buildAppOutboundHistoryClause(tableRef)];
   const params = {};
 
   if (Array.isArray(session_ids)) {
@@ -862,8 +883,13 @@ function buildMessageLogFilterClause({
     params.status = status;
   }
   if (direction) {
-    clauses.push(`${col('direction')} = @direction`);
-    params.direction = direction;
+    const cleanDir = String(direction).trim().toLowerCase();
+    if (cleanDir !== 'outbound') {
+      clauses.push('1 = 0');
+    } else {
+      clauses.push(`${col('direction')} = @direction`);
+      params.direction = cleanDir;
+    }
   }
   const sourceClause = buildMessageSourceClause(source, col);
   if (sourceClause) {
@@ -1080,6 +1106,54 @@ function setAutoReplyCooldown(cooldownKey, nowMs = Date.now(), ttlMs = 0) {
 }
 
 
+function safeCountDeletedQuotaSince(db, sessionId, startUtc, endUtc = null) {
+  try {
+    if (endUtc) {
+      const row = db
+        .prepare(
+          'SELECT COUNT(*) AS cnt FROM deleted_outbound_quota_ledger WHERE session_id = ? AND created_at >= ? AND created_at < ?'
+        )
+        .get(sessionId, startUtc, endUtc);
+      return Number(row?.cnt || 0);
+    }
+    const row = db
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM deleted_outbound_quota_ledger WHERE session_id = ? AND created_at >= ?'
+      )
+      .get(sessionId, startUtc);
+    return Number(row?.cnt || 0);
+  } catch {
+    return 0;
+  }
+}
+
+function safeAddDeletedQuotaBySessionMap(db, targetMap, startUtc, { endUtc = null, sessionId = null, sessionIds = null } = {}) {
+  try {
+    const clauses = ['created_at >= ?'];
+    const bind = [startUtc];
+    if (endUtc) {
+      clauses.push('created_at < ?');
+      bind.push(endUtc);
+    }
+    if (sessionId) {
+      clauses.push('session_id = ?');
+      bind.push(sessionId);
+    } else if (Array.isArray(sessionIds)) {
+      if (sessionIds.length === 0) return;
+      clauses.push(`session_id IN (${sessionIds.map(() => '?').join(', ')})`);
+      bind.push(...sessionIds);
+    }
+    const rows = db
+      .prepare(`SELECT session_id, COUNT(*) AS cnt FROM deleted_outbound_quota_ledger WHERE ${clauses.join(' AND ')} GROUP BY session_id`)
+      .all(...bind);
+    for (const r of rows) {
+      targetMap.set(r.session_id, Number(targetMap.get(r.session_id) || 0) + Number(r.cnt || 0));
+    }
+  } catch {
+    // Ignore when ledger table is absent in legacy mocked schemas.
+  }
+}
+
 function countTodayOutboundMessages(sessionId) {
   const db = getDb();
   const { startUtc, endUtc } = getWibTodayUtcBounds();
@@ -1088,30 +1162,32 @@ function countTodayOutboundMessages(sessionId) {
       `SELECT COUNT(*) AS cnt
        FROM message_logs
        WHERE session_id = ?
-         AND direction = 'outbound'
+         AND ${buildAppOutboundHistoryClause()}
          AND status != 'failed'
          AND created_at >= ?
          AND created_at < ?`
     )
     .get(sessionId, startUtc, endUtc);
-  return row ? Number(row.cnt) : 0;
+  return (row ? Number(row.cnt) : 0) + safeCountDeletedQuotaSince(db, sessionId, startUtc, endUtc);
 }
 
 function countThisHourOutboundMessages(sessionId, { excludeLogId = null } = {}) {
   if (!isDbOpen()) return { count: 0, oldestCreatedAt: null };
   const db = getDb();
   const hasExclude = excludeLogId !== null && excludeLogId !== undefined && Number.isFinite(Number(excludeLogId));
+  const hourAgoUtc = new Date(Date.now() - 3600_000).toISOString().slice(0, 19).replace('T', ' ');
   const sql = `SELECT COUNT(*) AS cnt, MIN(created_at) AS oldest_created_at
        FROM message_logs
        WHERE session_id = ?
-         AND direction = 'outbound'
+         AND ${buildAppOutboundHistoryClause()}
          AND status IN ('processing', 'sent', 'delivered', 'read', 'played')
          ${hasExclude ? 'AND id != ?' : ''}
-         AND created_at >= datetime('now', '-1 hour')`;
+         AND created_at >= ?`;
   const stmt = db.prepare(sql);
-  const row = hasExclude ? stmt.get(sessionId, Number(excludeLogId)) : stmt.get(sessionId);
+  const row = hasExclude ? stmt.get(sessionId, Number(excludeLogId), hourAgoUtc) : stmt.get(sessionId, hourAgoUtc);
+  const deletedHourly = safeCountDeletedQuotaSince(db, sessionId, hourAgoUtc);
   return {
-    count: row ? Number(row.cnt || 0) : 0,
+    count: (row ? Number(row.cnt || 0) : 0) + deletedHourly,
     oldestCreatedAt: row?.oldest_created_at || null,
   };
 }
@@ -1210,6 +1286,8 @@ function querySessionConversations(
         COALESCE(cm.is_archived, 0) AS isArchived,
         COALESCE(cm.is_muted, 0) AS isMuted
       FROM conversations agg
+      JOIN message_logs lm
+        ON lm.id = agg.last_log_id AND ${buildAppOutboundHistoryClause('lm')}
       LEFT JOIN session_contacts c
         ON c.session_id = @session_id AND c.phone_number = agg.peer_key AND agg.is_group = 0
       LEFT JOIN session_groups g
@@ -1408,6 +1486,7 @@ function getUnreadSummaryBySession(actorKey, sessionIds = null) {
        JOIN message_logs m
          ON m.session_id = c.session_id
         AND m.peer_key = c.peer_key
+        AND ${buildAppOutboundHistoryClause('m')}
         AND m.direction = 'inbound'
         AND m.id > COALESCE(r.last_read_log_id, 0)
        WHERE ${convWhere}
@@ -1433,15 +1512,16 @@ function getUnreadSummaryBySession(actorKey, sessionIds = null) {
 function getTotalMessageCount(sessionIds = null) {
   if (!isDbOpen()) return 0;
   const db = getDb();
+  const outboundClause = buildAppOutboundHistoryClause();
   if (Array.isArray(sessionIds)) {
     if (sessionIds.length === 0) return 0;
     const ph = sessionIds.map(() => '?').join(', ');
     const row = db
-      .prepare(`SELECT COUNT(*) AS cnt FROM message_logs WHERE session_id IN (${ph})`)
+      .prepare(`SELECT COUNT(*) AS cnt FROM message_logs WHERE session_id IN (${ph}) AND ${outboundClause}`)
       .get(...sessionIds);
     return Number(row?.cnt || 0);
   }
-  const row = db.prepare('SELECT COUNT(*) AS cnt FROM message_logs').get();
+  const row = db.prepare(`SELECT COUNT(*) AS cnt FROM message_logs WHERE ${outboundClause}`).get();
   return Number(row?.cnt || 0);
 }
 
@@ -1628,7 +1708,7 @@ function queryConversationMessages(
   const cleanQ = String(q || '').trim();
   const onlyStarred = parseStrictBoolean(starredOnly, false) === true;
 
-  const whereParts = ['m.session_id = ?', 'm.peer_key = ?'];
+  const whereParts = ['m.session_id = ?', 'm.peer_key = ?', buildAppOutboundHistoryClause('m')];
   const queryParams = [sessionId, targetPeer];
   if (hasBefore) {
     whereParts.push('m.id < ?');
@@ -1757,7 +1837,7 @@ function queryGroupedMessageLogs({
   const canUseConversationsFastPath =
     safeScope === 'session_peer' && !status && !direction && !source && !triggered_by && !q && !dateFrom && !dateTo;
   if (canUseConversationsFastPath) {
-    const convClauses = ["c.peer_key IS NOT NULL AND c.peer_key != ''"];
+    const convClauses = ["c.peer_key IS NOT NULL AND c.peer_key != ''", buildAppOutboundHistoryClause('m')];
     const convParams = {};
     if (session_id) {
       convClauses.push('c.session_id = @session_id');
@@ -1774,7 +1854,16 @@ function queryGroupedMessageLogs({
       convClauses.push(`c.session_id IN (${ph})`);
     }
     const convWhere = `WHERE ${convClauses.join(' AND ')}`;
-    const convTotal = Number(db.prepare(`SELECT COUNT(*) AS cnt FROM conversations c ${convWhere}`).get(convParams)?.cnt || 0);
+    const convTotal = Number(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM conversations c
+           JOIN message_logs m ON m.id = c.last_log_id
+           ${convWhere}`
+        )
+        .get(convParams)?.cnt || 0
+    );
     if (convTotal > 0) {
       const pg = buildPaginationMeta(convTotal, page, limit, 200);
       const pagedConvs = db
@@ -1819,6 +1908,7 @@ function queryGroupedMessageLogs({
                     COALESCE(SUM(CASE WHEN ml.direction = 'outbound' AND ml.status IN ('sent', 'delivered', 'read', 'played') THEN 1 ELSE 0 END), 0) AS delivered_count
              FROM message_logs ml
              WHERE (ml.session_id, COALESCE(NULLIF(ml.peer_key, ''), ml.target_number)) IN (VALUES ${pairSql})
+               AND ${buildAppOutboundHistoryClause('ml')}
              GROUP BY ml.session_id, norm_peer`
           )
           .all(...pairParams);
@@ -2264,9 +2354,9 @@ function getDailyMessageMetrics(days = 7, sessionIds = null) {
          date(created_at, '+7 hours') AS day,
          COALESCE(SUM(CASE WHEN direction = 'outbound' AND status IN ('sent', 'delivered', 'read', 'played') THEN 1 ELSE 0 END), 0) AS sent,
          COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
-         COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0) AS inbound
+         0 AS inbound
        FROM message_logs
-       WHERE created_at >= @startUtc ${sessionClause}
+       WHERE created_at >= @startUtc AND ${buildAppOutboundHistoryClause()} ${sessionClause}
        GROUP BY date(created_at, '+7 hours')
        ORDER BY day ASC`
     )
@@ -2345,6 +2435,7 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
     metaScopeSql = `AND cm.session_id IN (${inSql})`;
   }
 
+  const appOutboundWhere = buildAppOutboundHistoryClause();
   const funnelRow = db
     .prepare(
       `SELECT
@@ -2355,10 +2446,10 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
          COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'read' THEN 1 ELSE 0 END), 0) AS read_count,
          COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'played' THEN 1 ELSE 0 END), 0) AS played,
          COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
-         COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0) AS totalInbound,
+         0 AS totalInbound,
          COALESCE(SUM(CASE WHEN direction = 'outbound' AND (triggered_by = 'auto_reply' OR triggered_by LIKE 'autoreply:%') THEN 1 ELSE 0 END), 0) AS autoRepliesTriggered
        FROM message_logs
-       WHERE created_at >= @startUtc ${msgScopeSql}`
+       WHERE created_at >= @startUtc AND ${appOutboundWhere} ${msgScopeSql}`
     )
     .get(params);
 
@@ -2368,9 +2459,9 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
          date(created_at, '+7 hours') AS day,
          COALESCE(SUM(CASE WHEN direction = 'outbound' AND status IN ('sent', 'delivered', 'read', 'played') THEN 1 ELSE 0 END), 0) AS sent,
          COALESCE(SUM(CASE WHEN direction = 'outbound' AND status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
-         COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0) AS inbound
+         0 AS inbound
        FROM message_logs
-       WHERE created_at >= @startUtc ${msgScopeSql}
+       WHERE created_at >= @startUtc AND ${appOutboundWhere} ${msgScopeSql}
        GROUP BY date(created_at, '+7 hours')
        ORDER BY day ASC`
     )
@@ -2398,7 +2489,7 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
          COALESCE(SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END), 0) AS outbound,
          COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0) AS inbound
        FROM message_logs
-       WHERE created_at >= @startUtc ${msgScopeSql}
+       WHERE created_at >= @startUtc AND ${appOutboundWhere} ${msgScopeSql}
        GROUP BY hour_wib
        ORDER BY hour_wib ASC`
     )
@@ -2441,7 +2532,7 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
       .prepare(
         `SELECT session_id, COUNT(*) AS cnt
          FROM message_logs
-         WHERE direction = 'outbound' AND status IN ('queued', 'processing', 'sent', 'delivered', 'read', 'played')
+         WHERE ${appOutboundWhere} AND status IN ('queued', 'processing', 'sent', 'delivered', 'read', 'played')
            AND created_at >= @todayStartUtc ${msgScopeSql}
          GROUP BY session_id`
       )
@@ -2453,13 +2544,22 @@ function getMessageAnalytics({ sessionId = null, sessionIds = null, days = 7 } =
       .prepare(
         `SELECT session_id, COUNT(*) AS cnt
          FROM message_logs
-         WHERE direction = 'outbound' AND status IN ('processing', 'sent', 'delivered', 'read', 'played')
+         WHERE ${appOutboundWhere} AND status IN ('processing', 'sent', 'delivered', 'read', 'played')
            AND created_at >= @hourAgoUtc ${msgScopeSql}
          GROUP BY session_id`
       )
       .all(params)
       .map((r) => [r.session_id, Number(r.cnt || 0)])
   );
+
+  safeAddDeletedQuotaBySessionMap(db, sentTodayMap, todayStartUtc, {
+    sessionId,
+    sessionIds,
+  });
+  safeAddDeletedQuotaBySessionMap(db, sentHourMap, hourAgoUtc, {
+    sessionId,
+    sessionIds,
+  });
 
   const sessionQuotas = sessionRows.map((s) => {
     const effectiveDailyLimit = getSessionEffectiveDailyLimit(s);
@@ -2849,6 +2949,353 @@ function deleteInternalNote(noteId, sessionId = null) {
   return res.changes > 0;
 }
 
+function extractCandidateLocalMediaRefs(rows = []) {
+  const refs = new Set();
+  for (const row of rows) {
+    if (!row) continue;
+    if (row.media_url && String(row.media_url).startsWith('local://')) {
+      refs.add(String(row.media_url).trim());
+    }
+    const items = parseJsonSafe(row.media_items_json || '[]', []);
+    if (Array.isArray(items)) {
+      for (const it of items) {
+        const u = it?.url || it?.mediaUrl || it?.mediaRef;
+        if (u && String(u).startsWith('local://')) refs.add(String(u).trim());
+      }
+    }
+  }
+  return Array.from(refs);
+}
+
+function cleanupOrphanedMediaAfterDelete(candidateMediaRefs = []) {
+  if (!Array.isArray(candidateMediaRefs) || candidateMediaRefs.length === 0) return 0;
+  try {
+    const { getProtectedLocalMediaRefs } = require('./maintenance');
+    const mediaStore = require('../utils/mediaStore');
+    const protectedRefs = getProtectedLocalMediaRefs();
+    return mediaStore.deleteLocalMediaFiles(candidateMediaRefs, protectedRefs, {
+      allowSubdirs: ['outbound', 'inbound'],
+    });
+  } catch {
+    return 0;
+  }
+}
+
+function executeDeleteMessageLogRows(db, candidateRows = [], { allowedSessionIds = null } = {}) {
+  const allowedSet = Array.isArray(allowedSessionIds) ? new Set(allowedSessionIds) : null;
+  const deletableRows = [];
+  const skippedQueuedIds = [];
+  const skippedUnauthorizedIds = [];
+
+  for (const row of candidateRows) {
+    if (!row || !row.id) continue;
+    const st = String(row.status || '').toLowerCase();
+    if (st === 'queued' || st === 'processing') {
+      skippedQueuedIds.push(Number(row.id));
+      continue;
+    }
+    if (allowedSet && !allowedSet.has(row.session_id)) {
+      skippedUnauthorizedIds.push(Number(row.id));
+      continue;
+    }
+    deletableRows.push(row);
+  }
+
+  if (deletableRows.length === 0) {
+    return {
+      deletedCount: 0,
+      deletedIds: [],
+      skippedQueuedCount: skippedQueuedIds.length,
+      skippedQueuedIds,
+      skippedUnauthorizedCount: skippedUnauthorizedIds.length,
+      touchedPeers: [],
+      candidateMediaRefs: [],
+    };
+  }
+
+  const deletedIds = deletableRows.map((r) => Number(r.id));
+  const candidateMediaRefs = extractCandidateLocalMediaRefs(deletableRows);
+  const touchedPairMap = new Map();
+  const waPairs = [];
+  const quotaCutoffUtc = new Date(Date.now() - 48 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+  const quotaEntries = [];
+
+  for (const r of deletableRows) {
+    const pKey = canonicalPeerKey(r.peer_key || r.target_number);
+    if (r.session_id && pKey) {
+      touchedPairMap.set(`${r.session_id}::${pKey}`, { session_id: r.session_id, peer_key: pKey });
+    }
+    if (r.session_id && r.wa_message_id) {
+      waPairs.push({ session_id: r.session_id, wa_message_id: r.wa_message_id });
+    }
+    if (
+      r.direction === 'outbound' &&
+      String(r.status || '').toLowerCase() !== 'failed' &&
+      r.created_at &&
+      String(r.created_at) >= quotaCutoffUtc
+    ) {
+      quotaEntries.push({ session_id: r.session_id, created_at: r.created_at });
+    }
+  }
+
+  const tx = db.transaction(() => {
+    if (quotaEntries.length > 0) {
+      const insertLedger = db.prepare(
+        'INSERT INTO deleted_outbound_quota_ledger (session_id, created_at) VALUES (?, ?)'
+      );
+      for (const item of quotaEntries) {
+        insertLedger.run(item.session_id, item.created_at);
+      }
+    }
+
+    const chunkSize = 400;
+    for (let i = 0; i < deletedIds.length; i += chunkSize) {
+      const chunk = deletedIds.slice(i, i + chunkSize);
+      const ph = chunk.map(() => '?').join(', ');
+      db.prepare(`DELETE FROM message_logs WHERE id IN (${ph})`).run(...chunk);
+    }
+
+    if (waPairs.length > 0) {
+      const delPollStmt = db.prepare(
+        'DELETE FROM poll_votes WHERE session_id = ? AND parent_wa_message_id = ?'
+      );
+      for (const wp of waPairs) {
+        delPollStmt.run(wp.session_id, wp.wa_message_id);
+      }
+    }
+
+    const outboundWhere = buildAppOutboundHistoryClause();
+    const remainAggStmt = db.prepare(
+      `SELECT COUNT(*) AS cnt, MAX(id) AS last_id
+       FROM message_logs
+       WHERE session_id = ?
+         AND ${outboundWhere}
+         AND (peer_key = ? OR (peer_key IS NULL AND target_number = ?))`
+    );
+    const getLastRowStmt = db.prepare('SELECT id, content, status, created_at FROM message_logs WHERE id = ?');
+    const updateConvStmt = db.prepare(
+      `UPDATE conversations
+       SET last_log_id = ?,
+           last_message = ?,
+           last_direction = 'outbound',
+           last_status = ?,
+           last_at = ?,
+           message_count = ?,
+           updated_at = datetime('now')
+       WHERE session_id = ? AND peer_key = ?`
+    );
+    const delConvStmt = db.prepare('DELETE FROM conversations WHERE session_id = ? AND peer_key = ?');
+    const delReadStmt = db.prepare('DELETE FROM inbox_read_state WHERE session_id = ? AND peer_key = ?');
+    const delMetaStmt = db.prepare('DELETE FROM inbox_conversations_meta WHERE session_id = ? AND peer_key = ?');
+    const delNoteStmt = db.prepare('DELETE FROM inbox_internal_notes WHERE session_id = ? AND peer_key = ?');
+
+    for (const pair of touchedPairMap.values()) {
+      const agg = remainAggStmt.get(pair.session_id, pair.peer_key, pair.peer_key);
+      const remainCnt = Number(agg?.cnt || 0);
+      if (remainCnt > 0 && agg?.last_id) {
+        const latest = getLastRowStmt.get(agg.last_id);
+        updateConvStmt.run(
+          agg.last_id,
+          latest?.content || '',
+          latest?.status || 'sent',
+          latest?.created_at || new Date().toISOString().slice(0, 19).replace('T', ' '),
+          remainCnt,
+          pair.session_id,
+          pair.peer_key
+        );
+      } else {
+        delConvStmt.run(pair.session_id, pair.peer_key);
+        delReadStmt.run(pair.session_id, pair.peer_key);
+        delMetaStmt.run(pair.session_id, pair.peer_key);
+        delNoteStmt.run(pair.session_id, pair.peer_key);
+      }
+    }
+  });
+
+  tx();
+  invalidateGatewaySummaryStatsCache();
+
+  return {
+    deletedCount: deletableRows.length,
+    deletedIds,
+    skippedQueuedCount: skippedQueuedIds.length,
+    skippedQueuedIds,
+    skippedUnauthorizedCount: skippedUnauthorizedIds.length,
+    touchedPeers: Array.from(touchedPairMap.values()),
+    candidateMediaRefs,
+  };
+}
+
+function deleteHistoryLogsByIds(logIds = [], { allowedSessionIds = null } = {}) {
+  if (!isDbOpen() || !Array.isArray(logIds) || logIds.length === 0) {
+    return {
+      deletedCount: 0,
+      deletedIds: [],
+      skippedQueuedCount: 0,
+      skippedQueuedIds: [],
+      skippedUnauthorizedCount: 0,
+      deletedMediaCount: 0,
+    };
+  }
+  const db = getDb();
+  const cleanIds = Array.from(
+    new Set(
+      logIds
+        .map((id) => Number(id))
+        .filter((id) => Number.isInteger(id) && id > 0)
+    )
+  ).slice(0, 2000);
+  if (cleanIds.length === 0) {
+    return {
+      deletedCount: 0,
+      deletedIds: [],
+      skippedQueuedCount: 0,
+      skippedQueuedIds: [],
+      skippedUnauthorizedCount: 0,
+      deletedMediaCount: 0,
+    };
+  }
+
+  const fetched = [];
+  const chunkSize = 400;
+  for (let i = 0; i < cleanIds.length; i += chunkSize) {
+    const chunk = cleanIds.slice(i, i + chunkSize);
+    const ph = chunk.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT id, session_id, peer_key, target_number, direction, status, wa_message_id, media_url, media_items_json, created_at
+         FROM message_logs
+         WHERE id IN (${ph}) AND ${buildAppOutboundHistoryClause()}`
+      )
+      .all(...chunk);
+    fetched.push(...rows);
+  }
+
+  const res = executeDeleteMessageLogRows(db, fetched, { allowedSessionIds });
+  const deletedMediaCount = cleanupOrphanedMediaAfterDelete(res.candidateMediaRefs);
+  return {
+    deletedCount: res.deletedCount,
+    deletedIds: res.deletedIds,
+    skippedQueuedCount: res.skippedQueuedCount,
+    skippedQueuedIds: res.skippedQueuedIds,
+    skippedUnauthorizedCount: res.skippedUnauthorizedCount,
+    deletedMediaCount,
+  };
+}
+
+function deleteHistoryByPeer({
+  peerKey,
+  groupScope = 'session_peer',
+  session_id,
+  session_ids,
+  status,
+  source,
+  triggered_by,
+  q,
+  dateFrom,
+  dateTo,
+  applyFilters = false,
+} = {}) {
+  if (!isDbOpen()) {
+    return { deletedCount: 0, deletedIds: [], skippedQueuedCount: 0, skippedQueuedIds: [], deletedMediaCount: 0 };
+  }
+  const safeScope = normalizeHistoryGroupScope(groupScope);
+  const rawPeer = String(peerKey || '').trim();
+  const targetPeer = canonicalPeerKey(rawPeer);
+  if (!rawPeer && !targetPeer) {
+    return { deletedCount: 0, deletedIds: [], skippedQueuedCount: 0, skippedQueuedIds: [], deletedMediaCount: 0 };
+  }
+
+  const filter = buildMessageLogFilterClause({
+    session_id: safeScope === 'session_peer' ? session_id : session_id || undefined,
+    session_ids,
+    ...(applyFilters ? { status, source, triggered_by, q, dateFrom, dateTo } : {}),
+    includeContactNameSearch: true,
+    tableRef: 'm',
+  });
+  if (filter.empty) {
+    return { deletedCount: 0, deletedIds: [], skippedQueuedCount: 0, skippedQueuedIds: [], deletedMediaCount: 0 };
+  }
+
+  const clauses = [...filter.clauses];
+  const params = { ...filter.params };
+  const effectivePeer = targetPeer || rawPeer;
+  params.targetPeer = effectivePeer;
+  if (rawPeer && rawPeer !== effectivePeer) {
+    params.rawPeer = rawPeer;
+    clauses.push('(m.peer_key = @targetPeer OR (m.peer_key IS NULL AND m.target_number IN (@targetPeer, @rawPeer)))');
+  } else {
+    clauses.push('(m.peer_key = @targetPeer OR (m.peer_key IS NULL AND m.target_number = @targetPeer))');
+  }
+
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT m.id, m.session_id, m.peer_key, m.target_number, m.direction, m.status, m.wa_message_id, m.media_url, m.media_items_json, m.created_at
+       FROM message_logs m
+       WHERE ${clauses.join(' AND ')}`
+    )
+    .all(params);
+
+  const res = executeDeleteMessageLogRows(db, rows);
+  const deletedMediaCount = cleanupOrphanedMediaAfterDelete(res.candidateMediaRefs);
+  return {
+    deletedCount: res.deletedCount,
+    deletedIds: res.deletedIds,
+    skippedQueuedCount: res.skippedQueuedCount,
+    skippedQueuedIds: res.skippedQueuedIds,
+    deletedMediaCount,
+  };
+}
+
+function deleteHistoryByFilter({
+  session_id,
+  session_ids,
+  status,
+  source,
+  triggered_by,
+  q,
+  dateFrom,
+  dateTo,
+} = {}) {
+  if (!isDbOpen()) {
+    return { deletedCount: 0, deletedIds: [], skippedQueuedCount: 0, skippedQueuedIds: [], deletedMediaCount: 0 };
+  }
+  const filter = buildMessageLogFilterClause({
+    session_id,
+    session_ids,
+    status,
+    source,
+    triggered_by,
+    q,
+    dateFrom,
+    dateTo,
+    includeContactNameSearch: true,
+    tableRef: 'message_logs',
+  });
+  if (filter.empty) {
+    return { deletedCount: 0, deletedIds: [], skippedQueuedCount: 0, skippedQueuedIds: [], deletedMediaCount: 0 };
+  }
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT id, session_id, peer_key, target_number, direction, status, wa_message_id, media_url, media_items_json, created_at
+       FROM message_logs
+       ${filter.whereSql}`
+    )
+    .all(filter.params);
+
+  const res = executeDeleteMessageLogRows(db, rows);
+  const deletedMediaCount = cleanupOrphanedMediaAfterDelete(res.candidateMediaRefs);
+  return {
+    deletedCount: res.deletedCount,
+    deletedIds: res.deletedIds,
+    skippedQueuedCount: res.skippedQueuedCount,
+    skippedQueuedIds: res.skippedQueuedIds,
+    deletedMediaCount,
+  };
+}
+
 
 module.exports = {
   createMessageLog,
@@ -2901,4 +3348,9 @@ module.exports = {
   getInternalNoteById,
   addInternalNote,
   deleteInternalNote,
+  deleteHistoryLogsByIds,
+  deleteHistoryByPeer,
+  deleteHistoryByFilter,
+  safeCountDeletedQuotaSince,
+  safeAddDeletedQuotaBySessionMap,
 };

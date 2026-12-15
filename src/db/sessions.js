@@ -373,6 +373,8 @@ function getTodayOutboundCountsMap(sessionIds = []) {
          FROM message_logs
          WHERE session_id IN (${placeholders})
            AND direction = 'outbound'
+           AND COALESCE(LOWER(triggered_by), '') NOT IN ('history_sync', 'phone_sync')
+           AND COALESCE(LOWER(source_channel), '') NOT IN ('history_sync', 'phone_sync')
            AND status != 'failed'
            AND created_at >= ?
            AND created_at < ?
@@ -382,6 +384,12 @@ function getTodayOutboundCountsMap(sessionIds = []) {
     for (const r of rows) {
       map.set(r.session_id, Number(r.cnt || 0));
     }
+  }
+  try {
+    const { safeAddDeletedQuotaBySessionMap } = require('./messages');
+    safeAddDeletedQuotaBySessionMap(db, map, startUtc, { endUtc, sessionIds });
+  } catch {
+    // Non-fatal if ledger helper unavailable
   }
   return map;
 }

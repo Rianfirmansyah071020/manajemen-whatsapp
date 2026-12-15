@@ -62,16 +62,26 @@ test('Sidebar totalMessages API (RBAC + >99 uncapped) & frontend badge contract'
     });
     const opCookie = extractCookie(loginOp.headers.get('set-cookie'));
 
-    // Insert 105 messages in sb-s1 (60 inbound + 45 outbound) and 15 in sb-s2
+    // Insert 105 outbound messages in sb-s1 (60 API + 45 dashboard) and 15 in sb-s2; verify inbound is rejected
+    const rejectedInbound = db.createMessageLog({
+      session_id: 'sb-s1',
+      direction: 'inbound',
+      target_number: '628000000000',
+      content: 'Private inbound skipped',
+      status: 'received',
+    });
+    assert.equal(rejectedInbound, null);
+
     const batch1 = [];
     for (let i = 0; i < 60; i += 1) {
       batch1.push({
         session_id: 'sb-s1',
-        direction: 'inbound',
+        direction: 'outbound',
+        source_channel: 'api',
         target_number: `628111000${String(i).padStart(3, '0')}`,
         message_type: 'text',
-        content: `Masuk ${i}`,
-        status: 'received',
+        content: `API Outbound ${i}`,
+        status: 'sent',
       });
     }
     for (let i = 0; i < 45; i += 1) {
@@ -96,13 +106,13 @@ test('Sidebar totalMessages API (RBAC + >99 uncapped) & frontend badge contract'
     }
     db.createMessageLogsBulk(batch1);
 
-    // Admin sees total 120 across both sessions (>99 uncapped)
+    // Admin sees total 120 app/API outbound messages across both sessions (>99 uncapped)
     const adminUnread = await (
       await fetch(`${baseUrl}/api/messages/inbox/unread`, { headers: { Cookie: adminCookie } })
     ).json();
     assert.equal(adminUnread.success, true);
     assert.equal(adminUnread.totalMessages, 120);
-    assert.equal(adminUnread.data['sb-s1'].unreadMessages, 60);
+    assert.equal(adminUnread.data['sb-s1']?.unreadMessages || 0, 0);
 
     // Operator only has access to sb-s1 -> totalMessages 105
     const opUnread = await (

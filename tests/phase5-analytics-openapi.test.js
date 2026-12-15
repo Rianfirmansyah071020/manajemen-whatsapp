@@ -99,7 +99,8 @@ test('Phase 5: Operational Analytics API (RBAC, Funnel, Top Auto-Reply, WIB Heat
     db.createMessageLog({ session_id: 's-p5-1', direction: 'outbound', target_number: '628113', status: 'delivered' });
     db.createMessageLog({ session_id: 's-p5-1', direction: 'outbound', target_number: '628114', status: 'read', triggered_by: 'auto_reply' });
     db.createMessageLog({ session_id: 's-p5-1', direction: 'outbound', target_number: '628115', status: 'failed' });
-    db.createMessageLog({ session_id: 's-p5-1', direction: 'inbound', target_number: '628114', status: 'received' });
+    const rejectedInbound = db.createMessageLog({ session_id: 's-p5-1', direction: 'inbound', target_number: '628114', status: 'received' });
+    assert.equal(rejectedInbound, null);
     db.createMessageLog({ session_id: 's-p5-2', direction: 'outbound', target_number: '628222', status: 'read' });
 
     const ar1 = db.createAutoReply({ session_id: 's-p5-1', keyword: 'info poli', reply_text: 'Buka 08.00' });
@@ -118,7 +119,7 @@ test('Phase 5: Operational Analytics API (RBAC, Funnel, Top Auto-Reply, WIB Heat
     assert.equal(adminAnalytics.data.funnel.delivered, 3); // delivered, read, read
     assert.equal(adminAnalytics.data.funnel.readOrPlayed, 2);
     assert.equal(adminAnalytics.data.funnel.failed, 1);
-    assert.equal(adminAnalytics.data.funnel.totalInbound, 1);
+    assert.equal(adminAnalytics.data.funnel.totalInbound, 0);
     assert.equal(adminAnalytics.data.funnel.autoRepliesTriggered, 1);
     assert.equal(adminAnalytics.data.hourlyWib.length, 24);
     assert.ok(Array.isArray(adminAnalytics.data.dailyChart) && adminAnalytics.data.dailyChart.length === 7);
@@ -132,7 +133,7 @@ test('Phase 5: Operational Analytics API (RBAC, Funnel, Top Auto-Reply, WIB Heat
       { sent: 0, inbound: 0, failed: 0, total: 0 }
     );
     assert.equal(adminChartTotals.sent, 4);
-    assert.equal(adminChartTotals.inbound, 1);
+    assert.equal(adminChartTotals.inbound, 0);
     assert.equal(adminChartTotals.failed, 1);
     assert.equal(adminAnalytics.data.topAutoReplies[0].keyword, 'info poli');
     assert.equal(adminAnalytics.data.topAutoReplies[0].hit_count, 3);
@@ -153,7 +154,7 @@ test('Phase 5: Operational Analytics API (RBAC, Funnel, Top Auto-Reply, WIB Heat
       { sent: 0, inbound: 0, failed: 0 }
     );
     assert.equal(opChartTotals.sent, 3);
-    assert.equal(opChartTotals.inbound, 1);
+    assert.equal(opChartTotals.inbound, 0);
     assert.equal(opChartTotals.failed, 1);
     assert.equal(opAnalytics.data.sessionQuotas.length, 1);
     assert.equal(opAnalytics.data.sessionQuotas[0].session_id, 's-p5-1');

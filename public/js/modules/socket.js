@@ -221,13 +221,8 @@ export function connectSocket() {
 
   socket.on('session:log', (entry) => handlers.addLiveLog?.(entry));
 
-  socket.on('message:received', (logRow) => {
-    if (!logRow) return;
-    handlers.prependDbLog?.(logRow);
-    handlers.scheduleHistoryRefresh?.();
-    handlers.handleLiveMessageForHistory?.(logRow, true);
-    handlers.handleLiveMessageForInbox?.(logRow, true);
-    handlers.scheduleTotalMessageSync?.(350);
+  socket.on('message:received', () => {
+    // Personal incoming WhatsApp messages are processed in-memory only and never injected into History UI.
   });
 
   socket.on('message:status', (logRow) => {

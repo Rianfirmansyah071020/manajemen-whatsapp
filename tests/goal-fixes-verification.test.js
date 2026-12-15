@@ -291,39 +291,43 @@ test('Goal Fixes HTTP/API: RBAC api_key redaction, retry-bulk, inbox read/unread
     // 15:30 WIB == 08:30 UTC
     assert.equal(schedUpdJson.data.scheduled_at, '2026-12-20 08:30:00');
 
-    // 4. Inbox persistent read/unread & conversation unreadCount
-    const inb1 = db.createMessageLog({
+    // 4. Inbox read/unread stays private (no inbound persisted) while outbound conversation threads & mark-read work
+    assert.equal(
+      db.createMessageLog({
+        session_id: 'unit-igd',
+        direction: 'inbound',
+        message_type: 'text',
+        target_number: '6285500001111',
+        content: 'Halo RSUD',
+        status: 'received',
+      }),
+      null
+    );
+    const outConv1 = db.createMessageLog({
       session_id: 'unit-igd',
-      direction: 'inbound',
+      direction: 'outbound',
+      source_channel: 'dashboard',
       message_type: 'text',
       target_number: '6285500001111',
-      content: 'Halo RSUD',
-      status: 'received',
-    });
-    const inb2 = db.createMessageLog({
-      session_id: 'unit-igd',
-      direction: 'inbound',
-      message_type: 'text',
-      target_number: '6285500001111',
-      content: 'Tanya jadwal poli',
-      status: 'received',
+      content: 'Info jadwal poli pagi',
+      status: 'sent',
     });
     const unreadRes1 = await fetch(`${baseUrl}/api/messages/inbox/unread`, { headers: { Cookie: adminCookie } });
     const unread1 = await unreadRes1.json();
     assert.equal(unreadRes1.status, 200);
-    assert.equal(unread1.data['unit-igd'].unreadMessages, 2);
-    assert.equal(unread1.data['unit-igd'].unreadPeers, 1);
+    assert.equal(unread1.data['unit-igd']?.unreadMessages || 0, 0);
 
     const convList1 = await fetch(`${baseUrl}/api/messages/conversations?session_id=unit-igd`, {
       headers: { Cookie: adminCookie },
     });
     const convJson1 = await convList1.json();
-    assert.equal(convJson1.data[0].unreadCount, 2);
+    assert.equal(convJson1.data.length, 1);
+    assert.equal(convJson1.data[0].unreadCount, 0);
 
     const markRes = await fetch(`${baseUrl}/api/messages/inbox/read`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ session_id: 'unit-igd', peer: '6285500001111', lastReadLogId: inb2.id }),
+      body: JSON.stringify({ session_id: 'unit-igd', peer: '6285500001111', lastReadLogId: outConv1.id }),
     });
     assert.equal(markRes.status, 200);
 
@@ -345,7 +349,7 @@ test('Goal Fixes HTTP/API: RBAC api_key redaction, retry-bulk, inbox read/unread
     const retryBulkRes = await fetch(`${baseUrl}/api/messages/retry-bulk`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ logIds: [failLog.id, inb1.id], forceQueue: true }),
+      body: JSON.stringify({ logIds: [failLog.id, outConv1.id], forceQueue: true }),
     });
     assert.equal(retryBulkRes.status, 202);
     const retryBulkJson = await retryBulkRes.json();

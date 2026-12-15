@@ -100,13 +100,19 @@ function syncInboxBulkBarUi() {
   const bar = byId('inboxBulkBar');
   const toggleBtn = byId('btnToggleInboxBulk');
   const countEl = byId('inboxBulkCountLabel');
+  const delBtn = byId('btnInboxBulkDelete');
+  const sid = byId('inboxSessionSelect')?.value || null;
   const on = Boolean(state.inboxBulkMode);
   if (toggleBtn) {
     toggleBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     toggleBtn.classList.toggle('app-btn-primary', on);
     toggleBtn.classList.toggle('app-btn-secondary', !on);
   }
-  if (bar) bar.classList.toggle('hidden', !on);
+  if (delBtn) delBtn.classList.toggle('hidden', !canDeleteSessionHistory(sid));
+  if (bar) {
+    bar.classList.toggle('hidden', !on);
+    if (on) refreshIcons(bar);
+  }
   if (countEl) countEl.textContent = `${state.inboxSelectedPeers?.size || 0} dipilih`;
 }
 
@@ -507,7 +513,7 @@ function openMessageDetailModal(logId) {
   const retryBtn = byId('btnModalRetryMessage');
 
   if (titleEl) {
-    titleEl.textContent = `Detail Pesan #${row.id} (${row.direction === 'inbound' ? 'Masuk' : 'Keluar'})`;
+    titleEl.textContent = `Detail Pesan Keluar #${row.id}`;
   }
 
   const badgeCls = getMsgStatusBadgeClass(row.status);
@@ -530,7 +536,7 @@ function openMessageDetailModal(logId) {
           <dd class="mt-0.5"><span class="${badgeCls}">${escapeHtml(formatStatusLabel(row.status))}</span></dd>
         </div>
         <div>
-          <dt class="app-text-muted">${row.direction === 'inbound' ? 'Nomor Pengirim' : 'Nomor Tujuan'}</dt>
+          <dt class="app-text-muted">Nomor Tujuan</dt>
           <dd class="font-mono app-text-primary mt-0.5 break-all">${escapeHtml(row.target_number)}</dd>
         </div>
         <div>
@@ -589,6 +595,14 @@ function openMessageDetailModal(logId) {
     cancelBtn.dataset.cancelLog = canCancel ? String(row.id) : '';
   }
 
+  const deleteBtn = byId('btnModalDeleteMessage');
+  if (deleteBtn) {
+    const isQueuedOrProc = ['queued', 'processing'].includes(String(row.status || '').toLowerCase());
+    const canDel = !isQueuedOrProc && canDeleteSessionHistory(row.session_id);
+    deleteBtn.classList.toggle('hidden', !canDel);
+    deleteBtn.dataset.deleteLog = canDel ? String(row.id) : '';
+  }
+
   if (retryBtn) {
     const canRetry = row.direction === 'outbound' && row.status === 'failed';
     retryBtn.classList.toggle('hidden', !canRetry);
@@ -598,22 +612,80 @@ function openMessageDetailModal(logId) {
   openModal('messageDetailModal');
 }
 
+function canDeleteSessionHistory(sessionId = null) {
+  if (!state.authType) return false;
+  if (state.role === 'admin' || state.role === 'master' || state.authType === 'apikey') {
+    return true;
+  }
+  const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+  if (sessionId) {
+    const match = sessions.find((s) => s.session_id === sessionId);
+    if (!match) return false;
+    return ['owner', 'operator'].includes(String(match.my_permission || match.permission || '').toLowerCase());
+  }
+  return sessions.some((s) => ['owner', 'operator'].includes(String(s.my_permission || s.permission || '').toLowerCase()));
+}
+
+function getSelectedFailedIdsFromHistory() {
+  const rowMap = new Map(state.historyRows.map((r) => [Number(r.id), r]));
+  const out = [];
+  for (const id of state.historySelectedIds) {
+    const row = rowMap.get(Number(id));
+    if (row && row.direction === 'outbound' && row.status === 'failed') {
+      out.push(Number(id));
+    }
+  }
+  return out;
+}
+
 function syncHistoryFailedSelectionToolbar() {
-  const retryableVisibleIds = state.historyRows
-    .filter((r) => r.direction === 'outbound' && r.status === 'failed')
+  const isFlat = state.historyViewMode === 'flat';
+  const deletableVisibleIds = state.historyRows
+    .filter((r) => !['queued', 'processing'].includes(String(r.status || '').toLowerCase()))
     .map((r) => Number(r.id));
-  const selected = state.historySelectedFailedIds;
-  const count = selected.size;
+  const selectedIds = state.historySelectedIds instanceof Set ? state.historySelectedIds : new Set();
+  const visibleSelectedFailed = getSelectedFailedIdsFromHistory();
+  state.historySelectedFailedIds = new Set(visibleSelectedFailed);
+
+  const count = selectedIds.size;
+  const failedCount = visibleSelectedFailed.length;
   const countEl = byId('selectedHistoryFailedCount');
   const bulkBtn = byId('btnBulkRetryHistory');
+  const delCountEl = byId('selectedHistoryDeleteCount');
+  const bulkDelBtn = byId('btnBulkDeleteHistory');
+  const filteredDelBtn = byId('btnDeleteFilteredHistory');
   const selectAllEl = byId('checkSelectAllHistoryFailed');
-  if (countEl) countEl.textContent = String(count);
-  if (bulkBtn) bulkBtn.classList.toggle('hidden', count === 0);
+  const canDeleteAny = canDeleteSessionHistory(byId('histSessionSelect')?.value || null);
+
+  if (countEl) countEl.textContent = String(failedCount);
+  if (bulkBtn) bulkBtn.classList.toggle('hidden', !isFlat || failedCount === 0);
+  if (delCountEl) delCountEl.textContent = String(count);
+  if (bulkDelBtn) bulkDelBtn.classList.toggle('hidden', !isFlat || count === 0 || !canDeleteAny);
+  if (filteredDelBtn) filteredDelBtn.classList.toggle('hidden', !canDeleteAny);
   if (selectAllEl) {
-    selectAllEl.disabled = retryableVisibleIds.length === 0;
+    selectAllEl.disabled = deletableVisibleIds.length === 0;
     selectAllEl.checked =
-      retryableVisibleIds.length > 0 && retryableVisibleIds.every((id) => selected.has(id));
+      deletableVisibleIds.length > 0 && deletableVisibleIds.every((id) => selectedIds.has(id));
   }
+}
+
+function getHistoryOriginBadgeHtml(row) {
+  const src = String(row?.source_channel || '').trim().toLowerCase();
+  const trig = String(row?.triggered_by || '').trim().toLowerCase();
+  if (src === 'api' || trig.startsWith('apikey:') || trig === 'master') {
+    return '<span class="app-badge app-badge-sky text-[11px]">API</span>';
+  }
+  if (
+    src === 'automation' ||
+    trig.startsWith('schedule:') ||
+    trig.startsWith('campaign:') ||
+    trig.startsWith('autoreply:') ||
+    trig.startsWith('flow:') ||
+    ['auto_reply', 'auto_optout', 'auto_resubscribe', 'call_auto_reply', 'ai_fallback', 'forward'].includes(trig)
+  ) {
+    return '<span class="app-badge app-badge-amber text-[11px]">Otomasi</span>';
+  }
+  return '<span class="app-badge app-badge-neutral text-[11px]">Dashboard</span>';
 }
 
 function getHistoryFilterParams() {
@@ -622,7 +694,7 @@ function getHistoryFilterParams() {
     session_id: byId('histSessionSelect')?.value || '',
     source: byId('histSourceSelect')?.value || '',
     status: byId('histStatusSelect')?.value || '',
-    direction: byId('histDirectionSelect')?.value || '',
+    direction: byId('histDirectionSelect')?.value || 'outbound',
     dateFrom: byId('histDateFrom')?.value || '',
     dateTo: byId('histDateTo')?.value || '',
     groupScope: byId('histGroupScopeSelect')?.value || state.historyGroupScope || 'session_peer',
@@ -643,6 +715,8 @@ function syncHistoryLayoutMode() {
   const listPane = byId('historyPeerListPane');
   const threadPane = byId('historyThreadPane');
   const bulkBtn = byId('btnBulkRetryHistory');
+  const bulkDelBtn = byId('btnBulkDeleteHistory');
+  const filteredDelBtn = byId('btnDeleteFilteredHistory');
 
   if (btnGrouped) {
     btnGrouped.setAttribute('aria-pressed', isGrouped ? 'true' : 'false');
@@ -657,9 +731,13 @@ function syncHistoryLayoutMode() {
   if (scopeWrap) {
     scopeWrap.classList.toggle('hidden', !isGrouped);
   }
-  if (isGrouped && bulkBtn) {
-    bulkBtn.classList.add('hidden');
-  } else if (!isGrouped) {
+  if (filteredDelBtn) {
+    filteredDelBtn.classList.toggle('hidden', !canDeleteSessionHistory(byId('histSessionSelect')?.value || null));
+  }
+  if (isGrouped) {
+    if (bulkBtn) bulkBtn.classList.add('hidden');
+    if (bulkDelBtn) bulkDelBtn.classList.add('hidden');
+  } else {
     syncHistoryFailedSelectionToolbar();
   }
 
@@ -791,11 +869,11 @@ function renderGroupedHistoryList() {
   const topLabel = byId('historyTotalLabel');
   if (topLabel) {
     if (p.total === 0) {
-      topLabel.textContent = '0 nomor pengirim/kontak sesuai filter';
+      topLabel.textContent = '0 nomor tujuan sesuai filter';
     } else {
       const start = (p.page - 1) * p.limit + 1;
       const end = start + Math.max(0, state.historyGroupedRows.length - 1);
-      topLabel.textContent = `Menampilkan ${start}-${end} dari ${p.total} nomor pengirim/kontak`;
+      topLabel.textContent = `Menampilkan ${start}-${end} dari ${p.total} nomor tujuan`;
     }
   }
 
@@ -803,7 +881,7 @@ function renderGroupedHistoryList() {
   if (!container) return;
   if (state.historyGroupedRows.length === 0) {
     container.innerHTML =
-      '<p class="text-xs app-text-muted py-8 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Tidak ada nomor pengirim atau penerima yang cocok dengan filter.</p>';
+      '<p class="text-xs app-text-muted py-8 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Tidak ada riwayat pesan keluar dari aplikasi/API yang cocok dengan filter.</p>';
     return;
   }
 
@@ -833,7 +911,7 @@ function renderGroupedHistoryList() {
         activeScope === 'peer' && g.session_count > 1
           ? `${g.session_id} (+${g.session_count - 1})`
           : g.session_id || '-';
-      const dirPrefix = g.last_direction === 'inbound' ? 'Masuk: ' : 'Keluar: ';
+      const dirPrefix = 'Keluar: ';
       const preview = formatGroupedPreviewSnippet(g);
       const lastStatusBadge = getMsgStatusBadgeClass(g.last_status);
 
@@ -846,36 +924,56 @@ function renderGroupedHistoryList() {
           ? `<span class="app-badge app-badge-amber text-[11px] font-mono tabular-nums">${g.queued_count} antre</span>`
           : '';
 
+      const canDeleteCard = canDeleteSessionHistory(activeScope === 'peer' ? null : g.session_id);
+      const deleteCardBtn = canDeleteCard
+        ? `<div class="flex items-center pr-1.5 pl-1 shrink-0 border-l border-[var(--border-subtle)]/70">
+             <button
+               type="button"
+               data-delete-group-peer="${escapeHtml(g.peer_key)}"
+               data-delete-group-session="${escapeHtml(g.session_id || '')}"
+               data-delete-group-name="${escapeHtml(titleName)}"
+               title="Hapus riwayat chat ${escapeHtml(titleName)}"
+               aria-label="Hapus riwayat chat ${escapeHtml(titleName)}"
+               class="w-9 h-9 min-h-[36px] rounded-xl flex items-center justify-center app-text-muted hover:text-[var(--danger-text)] hover:bg-[var(--danger-surface)] transition-colors"
+             >
+               <i data-lucide="trash-2" class="w-4 h-4" aria-hidden="true"></i>
+             </button>
+           </div>`
+        : '';
+
       return `
-        <button
-          type="button"
-          data-history-group-peer="${escapeHtml(g.peer_key)}"
-          data-history-group-session="${escapeHtml(g.session_id || '')}"
-          class="w-full min-h-[44px] text-left rounded-2xl border p-3 text-xs flex items-start gap-2.5 transition-colors ${activeCls}"
-        >
-          <span class="w-9 h-9 rounded-full border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
-          <div class="min-w-0 flex-1 space-y-1">
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0">
-                <p class="font-bold app-text-primary truncate">${escapeHtml(titleName)}</p>
-                ${showSubNumber ? `<p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(g.peer_key)}</p>` : ''}
+        <div class="rounded-2xl border flex items-stretch overflow-hidden transition-colors ${activeCls}">
+          <button
+            type="button"
+            data-history-group-peer="${escapeHtml(g.peer_key)}"
+            data-history-group-session="${escapeHtml(g.session_id || '')}"
+            class="flex-1 min-w-0 min-h-[44px] text-left p-3 text-xs flex items-start gap-2.5"
+          >
+            <span class="w-9 h-9 rounded-full border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="font-bold app-text-primary truncate">${escapeHtml(titleName)}</p>
+                  ${showSubNumber ? `<p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(g.peer_key)}</p>` : ''}
+                </div>
+                <span class="font-mono text-[11px] app-text-muted shrink-0 tabular-nums">${escapeHtml(formatTime(g.last_at))}</span>
               </div>
-              <span class="font-mono text-[11px] app-text-muted shrink-0 tabular-nums">${escapeHtml(formatTime(g.last_at))}</span>
+              <p class="truncate app-text-secondary">${escapeHtml(dirPrefix)}${escapeHtml(preview)}</p>
+              <div class="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                <div class="flex flex-wrap items-center gap-1">
+                  <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(sessionLabel)}</span>
+                  <span class="font-mono text-[11px] app-text-muted tabular-nums">${Number(g.outbound_count || g.total_count || 0)} pesan keluar</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1">
+                  ${failedPill}
+                  ${queuedPill}
+                  <span class="${lastStatusBadge} text-[11px]">${escapeHtml(formatStatusLabel(g.last_status))}</span>
+                </div>
+              </div>
             </div>
-            <p class="truncate app-text-secondary">${escapeHtml(dirPrefix)}${escapeHtml(preview)}</p>
-            <div class="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-              <div class="flex flex-wrap items-center gap-1">
-                <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(sessionLabel)}</span>
-                <span class="font-mono text-[11px] app-text-muted tabular-nums">${g.total_count} pesan (${g.inbound_count} masuk / ${g.outbound_count} keluar)</span>
-              </div>
-              <div class="flex flex-wrap items-center gap-1">
-                ${failedPill}
-                ${queuedPill}
-                <span class="${lastStatusBadge} text-[11px]">${escapeHtml(formatStatusLabel(g.last_status))}</span>
-              </div>
-            </div>
-          </div>
-        </button>
+          </button>
+          ${deleteCardBtn}
+        </div>
       `;
     })
     .join('');
@@ -908,8 +1006,8 @@ function renderHistoryThreadHeader() {
       : info.session_id || active.session_id || '-';
   const hasFiltersInForm = Boolean(
     byId('histQueryInput')?.value.trim() ||
+      byId('histSourceSelect')?.value ||
       byId('histStatusSelect')?.value ||
-      byId('histDirectionSelect')?.value ||
       byId('histDateFrom')?.value ||
       byId('histDateTo')?.value
   );
@@ -922,6 +1020,10 @@ function renderHistoryThreadHeader() {
   const openInboxBtn = inboxSessionId
     ? `<button type="button" id="btnHistoryOpenInbox" class="app-btn app-btn-xs app-btn-secondary shrink-0"><i data-lucide="message-square" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Buka Live Inbox</span></button>`
     : '';
+  const canDeletePeer = canDeleteSessionHistory(state.historyGroupScope === 'peer' ? null : inboxSessionId || null);
+  const deletePeerBtn = canDeletePeer
+    ? `<button type="button" id="btnHistoryDeletePeer" class="app-btn app-btn-xs app-btn-danger shrink-0" title="Hapus seluruh riwayat chat nomor ini"><i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Hapus Riwayat</span></button>`
+    : '';
 
   headerEl.innerHTML = `
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -933,12 +1035,13 @@ function renderHistoryThreadHeader() {
           ${info.is_opted_out ? '<span class="app-badge app-badge-danger text-[11px]">Opt-Out</span>' : ''}
         </div>
         <p class="font-mono text-[11px] app-text-muted tabular-nums">
-          Total ${Number(summary.totalCount || state.historyThread.length)} pesan | Masuk ${Number(summary.inboundCount || 0)} | Keluar ${Number(summary.outboundCount || 0)}${Number(summary.failedCount || 0) > 0 ? ` | <span class="text-[var(--danger-text)] font-bold">${Number(summary.failedCount)} gagal</span>` : ''}
+          Total ${Number(summary.outboundCount || summary.totalCount || state.historyThread.length)} pesan keluar (Aplikasi &amp; API)${Number(summary.failedCount || 0) > 0 ? ` | <span class="text-[var(--danger-text)] font-bold">${Number(summary.failedCount)} gagal</span>` : ''}
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-1.5 shrink-0">
         ${filterToggleBtn}
         ${openInboxBtn}
+        ${deletePeerBtn}
       </div>
     </div>
   `;
@@ -1294,6 +1397,7 @@ export function renderHistoryTable() {
   const container = byId('historyTableContainer');
   if (!container) return;
   if (state.historyRows.length === 0) {
+    state.historySelectedIds.clear();
     state.historySelectedFailedIds.clear();
     syncHistoryFailedSelectionToolbar();
     container.innerHTML =
@@ -1304,15 +1408,14 @@ export function renderHistoryTable() {
   const rowsHtml = state.historyRows
     .map((row) => {
       const statusBadge = getMsgStatusBadgeClass(row.status);
-      const isInbound = row.direction === 'inbound';
+      const isQueuedOrProc = ['queued', 'processing'].includes(String(row.status || '').toLowerCase());
       const isFailedOutbound = row.direction === 'outbound' && row.status === 'failed';
-      const checked = isFailedOutbound && state.historySelectedFailedIds.has(Number(row.id)) ? 'checked' : '';
-      const dirBadge = isInbound
-        ? '<span class="app-badge app-badge-emerald text-[11px] inline-flex items-center gap-1"><i data-lucide="arrow-down-left" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Masuk</span></span>'
-        : '<span class="app-badge app-badge-neutral text-[11px] inline-flex items-center gap-1"><i data-lucide="arrow-up-right" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Keluar</span></span>';
-      const senderNote = row.sender_jid
-        ? `<div class="text-[11px] font-mono app-text-muted">Pengirim: ${escapeHtml(String(row.sender_jid).split('@')[0])}</div>`
-        : '';
+      const canDeleteRow = !isQueuedOrProc && canDeleteSessionHistory(row.session_id);
+      const isSelectable = !isQueuedOrProc && (isFailedOutbound || canDeleteRow);
+      const checked = isSelectable && state.historySelectedIds.has(Number(row.id)) ? 'checked' : '';
+      const dirBadge = '<span class="app-badge app-badge-neutral text-[11px] inline-flex items-center gap-1"><i data-lucide="arrow-up-right" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Keluar</span></span>';
+      const originBadge = getHistoryOriginBadgeHtml(row);
+      const senderNote = '';
       const rawContent = String(row.content || '');
       const snippet = rawContent.length > 120 ? `${rawContent.slice(0, 117)}...` : rawContent || '-';
       const mediaCount = getRowMediaList(row).length;
@@ -1327,9 +1430,9 @@ export function renderHistoryTable() {
         <tr>
           <td class="w-10">
             ${
-              isFailedOutbound
+              isSelectable
                 ? `<label class="min-h-[44px] sm:min-h-[36px] min-w-[44px] sm:min-w-[36px] flex items-center justify-center cursor-pointer">
-                     <input type="checkbox" class="history-failed-check app-checkbox" data-history-check="${row.id}" aria-label="Pilih log gagal #${row.id}" ${checked} />
+                     <input type="checkbox" class="history-failed-check app-checkbox" data-history-check="${row.id}" aria-label="Pilih catatan pesan #${row.id}" ${checked} />
                    </label>`
                 : '<span class="sr-only">-</span>'
             }
@@ -1341,12 +1444,8 @@ export function renderHistoryTable() {
           <td class="whitespace-nowrap">
             <div class="flex flex-wrap items-center gap-1.5">
               ${dirBadge}
+              ${originBadge}
               <span class="font-mono font-medium app-text-primary">${escapeHtml(row.session_id)}</span>
-              ${
-                row.source_channel === 'api' || String(row.triggered_by || '').startsWith('apikey:')
-                  ? '<span class="app-badge app-badge-sky text-[11px]">API</span>'
-                  : ''
-              }
             </div>
             ${
               row.triggered_by || row.api_key_prefix
@@ -1381,6 +1480,11 @@ export function renderHistoryTable() {
                   ? `<button type="button" data-retry-log="${row.id}" class="app-btn app-btn-xs app-btn-primary">Kirim Ulang</button>`
                   : ''
               }
+              ${
+                canDeleteRow
+                  ? `<button type="button" data-delete-log="${row.id}" class="app-btn app-btn-xs app-btn-danger">Hapus</button>`
+                  : ''
+              }
             </div>
           </td>
         </tr>
@@ -1394,13 +1498,13 @@ export function renderHistoryTable() {
         <thead>
           <tr>
             <th class="w-10">
-              <label class="min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer" title="Pilih semua pesan gagal pada halaman ini">
-                <input id="checkSelectAllHistoryFailed" type="checkbox" class="app-checkbox" aria-label="Pilih semua pesan gagal di halaman ini" />
+              <label class="min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer" title="Pilih semua pesan pada halaman ini">
+                <input id="checkSelectAllHistoryFailed" type="checkbox" class="app-checkbox" aria-label="Pilih semua pesan di halaman ini" />
               </label>
             </th>
             <th>ID &amp; Waktu</th>
-            <th>Sesi &amp; Arah</th>
-            <th>Nomor / Peer</th>
+            <th>Sesi &amp; Sumber</th>
+            <th>Nomor Tujuan</th>
             <th>Cuplikan Pesan</th>
             <th>Status</th>
             <th>Aksi</th>
@@ -1417,6 +1521,14 @@ export function renderHistoryTable() {
 export async function loadHistoryTable(page = 1) {
   const token = historyTracker.next();
   const container = byId('historyTableContainer');
+  if (
+    state.authType === 'user' &&
+    state.role !== 'admin' &&
+    state.role !== 'master' &&
+    (!Array.isArray(state.sessions) || state.sessions.length === 0)
+  ) {
+    await loadSessions({ silent: true }).catch(() => {});
+  }
   const filters = getHistoryFilterParams();
   const isGrouped = state.historyViewMode !== 'flat';
   state.historyGroupScope = filters.groupScope === 'peer' ? 'peer' : 'session_peer';
@@ -2057,6 +2169,7 @@ function renderInboxConversations() {
   if (state.inboxConversations.length === 0) {
     container.innerHTML =
       '<p class="text-xs app-text-muted py-6 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada riwayat percakapan untuk akun ini.</p>';
+    syncInboxBulkBarUi();
     return;
   }
   const sid = byId('inboxSessionSelect')?.value || '';
@@ -2121,27 +2234,44 @@ function renderInboxConversations() {
              <input type="checkbox" data-inbox-bulk-check="${escapeHtml(c.peer)}" aria-label="Pilih percakapan ${escapeHtml(c.name || c.peer)}" class="app-checkbox" ${isChecked ? 'checked' : ''} />
            </label>`
         : '';
+      const deleteInboxCardBtn = canDeleteSessionHistory(sid)
+        ? `<div class="flex items-center pr-1.5 pl-1 shrink-0 border-l border-[var(--border-subtle)]/70">
+             <button
+               type="button"
+               data-delete-inbox-peer="${escapeHtml(c.peer)}"
+               data-delete-inbox-name="${escapeHtml(c.name || c.peer)}"
+               title="Hapus riwayat chat ${escapeHtml(c.name || c.peer)}"
+               aria-label="Hapus riwayat chat ${escapeHtml(c.name || c.peer)}"
+               class="w-9 h-9 min-h-[36px] rounded-xl flex items-center justify-center app-text-muted hover:text-[var(--danger-text)] hover:bg-[var(--danger-surface)] transition-colors"
+             >
+               <i data-lucide="trash-2" class="w-4 h-4" aria-hidden="true"></i>
+             </button>
+           </div>`
+        : '';
       return `
         <div class="flex items-stretch gap-1.5">
           ${bulkCheckboxHtml}
-          <button type="button" data-inbox-peer="${escapeHtml(c.peer)}" class="flex-1 min-w-0 min-h-[44px] text-left rounded-2xl border p-2.5 text-xs flex items-start gap-2.5 transition-colors ${activeCls}">
-            <span class="w-9 h-9 rounded-full border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
-            <div class="min-w-0 flex-1 space-y-0.5">
-              <div class="flex items-center justify-between gap-2">
-                <span class="font-bold app-text-primary truncate">${escapeHtml(c.name || c.peer)}</span>
-                <span class="inline-flex items-center gap-1 shrink-0">
-                  ${slaBadge}
-                  ${handoffBadge}
-                  ${ticketBadge}
-                  ${assigneePill}
-                  ${unreadPill}
-                  <span class="font-mono text-[11px] app-text-muted tabular-nums">${escapeHtml(c.messageCount || 0)}</span>
-                </span>
+          <div class="flex-1 min-w-0 rounded-2xl border flex items-stretch overflow-hidden transition-colors ${activeCls}">
+            <button type="button" data-inbox-peer="${escapeHtml(c.peer)}" class="flex-1 min-w-0 min-h-[44px] text-left p-2.5 text-xs flex items-start gap-2.5">
+              <span class="w-9 h-9 rounded-full border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
+              <div class="min-w-0 flex-1 space-y-0.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-bold app-text-primary truncate">${escapeHtml(c.name || c.peer)}</span>
+                  <span class="inline-flex items-center gap-1 shrink-0">
+                    ${slaBadge}
+                    ${handoffBadge}
+                    ${ticketBadge}
+                    ${assigneePill}
+                    ${unreadPill}
+                    <span class="font-mono text-[11px] app-text-muted tabular-nums">${escapeHtml(c.messageCount || 0)}</span>
+                  </span>
+                </div>
+                <p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(c.peer)}${displayTime ? ` | ${escapeHtml(formatTime(displayTime))}` : ''}${c.isOptedOut ? ' | Opt-Out' : ''}${mutedTag}${archivedTag}</p>
+                <p class="truncate app-text-secondary">${escapeHtml(dirPrefix)}${escapeHtml(c.lastMessage || '-')}</p>
               </div>
-              <p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(c.peer)}${displayTime ? ` | ${escapeHtml(formatTime(displayTime))}` : ''}${c.isOptedOut ? ' | Opt-Out' : ''}${mutedTag}${archivedTag}</p>
-              <p class="truncate app-text-secondary">${escapeHtml(dirPrefix)}${escapeHtml(c.lastMessage || '-')}</p>
-            </div>
-          </button>
+            </button>
+            ${deleteInboxCardBtn}
+          </div>
         </div>
       `;
     })
@@ -2316,6 +2446,9 @@ function renderInboxPeerHeader(conv) {
         handoffActive ? 'app-btn-amber' : 'app-btn-secondary'
       } shrink-0">${handoffActive ? 'Aktifkan Bot Kembali' : 'Mode Petugas (Jeda Bot)'}</button>`
     : '';
+  const deletePeerBtn = canDeleteSessionHistory(conv.session_id || null)
+    ? `<button type="button" id="btnInboxDeletePeer" class="app-btn app-btn-xs app-btn-danger shrink-0" title="Hapus seluruh riwayat chat percakapan ini"><i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Hapus Riwayat</span></button>`
+    : '';
   headerEl.innerHTML = `
     <div class="space-y-2">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2342,6 +2475,7 @@ function renderInboxPeerHeader(conv) {
             ${conv.isArchived ? 'Keluarkan Arsip' : 'Arsipkan'}
           </button>
           ${optBtn}
+          ${deletePeerBtn}
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[var(--border-subtle)] text-[11px]">
@@ -2361,6 +2495,7 @@ function renderInboxPeerHeader(conv) {
       </div>
     </div>
   `;
+  refreshIcons(headerEl);
 }
 
 function clearInboxQuoteTarget() {
@@ -2369,26 +2504,33 @@ function clearInboxQuoteTarget() {
   if (byId('inboxQuotePreview')) byId('inboxQuotePreview').textContent = '';
 }
 
+function resetActiveInboxThreadUi(placeholderText = 'Pilih salah satu percakapan untuk membuka riwayat obrolan.') {
+  if (state.inboxActiveConv) {
+    emitInboxViewing(state.inboxActiveConv.session_id, state.inboxActiveConv.peer, false);
+  }
+  state.inboxActiveConv = null;
+  state.inboxThread = [];
+  state.inboxNotes = [];
+  inboxNotesForceOpen = false;
+  state.inboxThreadMeta = { hasMore: false, oldestId: null, loadingOlder: false };
+  state.inboxMobileThreadOpen = false;
+  clearInboxQuoteTarget();
+  clearInboxMediaAttachment();
+  setInboxReplyEnabled(false);
+  renderInboxNotesPanel();
+  renderInboxPresenceBanner();
+  const headerEl = byId('inboxActivePeerHeader');
+  if (headerEl) {
+    headerEl.innerHTML = `<span class="text-xs app-text-muted">${escapeHtml(placeholderText)}</span>`;
+  }
+  syncInboxMobilePane();
+  renderInboxThread();
+}
+
 export function clearActiveInboxSession(sessionId) {
   if (!sessionId) return;
   if (state.inboxActiveConv?.session_id === sessionId) {
-    emitInboxViewing(state.inboxActiveConv.session_id, state.inboxActiveConv.peer, false);
-    state.inboxActiveConv = null;
-    state.inboxThread = [];
-    state.inboxNotes = [];
-    inboxNotesForceOpen = false;
-    state.inboxMobileThreadOpen = false;
-    clearInboxQuoteTarget();
-    clearInboxMediaAttachment();
-    setInboxReplyEnabled(false);
-    renderInboxNotesPanel();
-    renderInboxPresenceBanner();
-    const headerEl = byId('inboxActivePeerHeader');
-    if (headerEl) {
-      headerEl.innerHTML = '<span class="text-xs app-text-muted">Sesi telah dihapus atau dicabut. Pilih akun/percakapan lain.</span>';
-    }
-    syncInboxMobilePane();
-    renderInboxThread();
+    resetActiveInboxThreadUi('Sesi telah dihapus atau dicabut. Pilih akun/percakapan lain.');
   }
   if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'inbox') {
     loadInboxConversations(1);
@@ -2570,6 +2712,8 @@ function renderMessageBubbleHtml(m, { threadRows = [], mode = 'inbox', showSessi
       : '';
 
   let actionControls = '';
+  const isQueuedOrProc = ['queued', 'processing'].includes(String(m.status || '').toLowerCase());
+  const canDeleteBubble = Boolean(m.id && !isQueuedOrProc && canDeleteSessionHistory(m.session_id));
   if (isHistory) {
     const cancelBtn =
       isOut && m.status === 'queued' && m.id
@@ -2578,8 +2722,11 @@ function renderMessageBubbleHtml(m, { threadRows = [], mode = 'inbox', showSessi
     const detailBtn = m.id
       ? `<button type="button" data-detail-log="${m.id}" class="inline-flex items-center gap-1 underline opacity-90 hover:opacity-100">Detail</button>`
       : '';
-    if (cancelBtn || detailBtn) {
-      actionControls = `<span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 ml-2">${cancelBtn}${detailBtn}</span>`;
+    const deleteBubbleBtn = canDeleteBubble
+      ? `<button type="button" data-delete-log="${m.id}" class="inline-flex items-center gap-1 underline opacity-90 hover:opacity-100">Hapus</button>`
+      : '';
+    if (cancelBtn || detailBtn || deleteBubbleBtn) {
+      actionControls = `<span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 ml-2">${cancelBtn}${detailBtn}${deleteBubbleBtn}</span>`;
     }
   } else {
     const canInteractWa = Boolean(m.wa_message_id) && !m.is_revoked;
@@ -2594,8 +2741,11 @@ function renderMessageBubbleHtml(m, { threadRows = [], mode = 'inbox', showSessi
          <button type="button" data-forward-msg="${escapeHtml(m.wa_message_id)}" title="Teruskan pesan ke kontak lain" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="forward" class="w-3 h-3" aria-hidden="true"></i><span>Teruskan</span></button>
          ${isOut ? `<button type="button" data-revoke-msg="${escapeHtml(m.wa_message_id)}" title="Tarik atau hapus pesan" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="undo-2" class="w-3 h-3" aria-hidden="true"></i><span>Tarik</span></button>` : ''}`
       : '';
-    if (starBtn || waControls) {
-      actionControls = `<span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 ml-2">${starBtn}${waControls}</span>`;
+    const deleteInboxBubbleBtn = canDeleteBubble
+      ? `<button type="button" data-delete-log="${m.id}" title="Hapus catatan pesan ini dari riwayat" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="trash-2" class="w-3 h-3" aria-hidden="true"></i><span>Hapus</span></button>`
+      : '';
+    if (starBtn || waControls || deleteInboxBubbleBtn) {
+      actionControls = `<span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 ml-2">${starBtn}${waControls}${deleteInboxBubbleBtn}</span>`;
     }
   }
 
@@ -3231,7 +3381,7 @@ export function bindHistoryEvents() {
     byId('histSessionSelect').value = '';
     if (byId('histSourceSelect')) byId('histSourceSelect').value = '';
     byId('histStatusSelect').value = '';
-    byId('histDirectionSelect').value = '';
+    if (byId('histDirectionSelect')) byId('histDirectionSelect').value = 'outbound';
     byId('histDateFrom').value = '';
     byId('histDateTo').value = '';
     await loadHistoryTable(1);
@@ -3265,15 +3415,159 @@ export function bindHistoryEvents() {
     });
   };
 
+  const refreshAfterHistoryDelete = async ({
+    deletedPeer = null,
+    deletedPeers = null,
+    deletedSessionId = null,
+    skippedQueuedCount = 0,
+  } = {}) => {
+    if (state.historySelectedIds instanceof Set) state.historySelectedIds.clear();
+    if (state.historySelectedFailedIds instanceof Set) state.historySelectedFailedIds.clear();
+    const targetPeerKeys = new Set(
+      [deletedPeer, ...(Array.isArray(deletedPeers) ? deletedPeers : [])]
+        .filter(Boolean)
+        .map((p) => canonicalPeerKeyClient(p) || p)
+    );
+    if (targetPeerKeys.size > 0 && state.inboxSelectedPeers instanceof Set) {
+      for (const selectedPeer of Array.from(state.inboxSelectedPeers)) {
+        const key = canonicalPeerKeyClient(selectedPeer) || selectedPeer;
+        if (targetPeerKeys.has(key)) state.inboxSelectedPeers.delete(selectedPeer);
+      }
+      syncInboxBulkBarUi();
+    }
+    if (targetPeerKeys.size > 0 && state.historyActiveGroup) {
+      const activePeer = canonicalPeerKeyClient(state.historyActiveGroup.peer_key) || state.historyActiveGroup.peer_key;
+      if (
+        targetPeerKeys.has(activePeer) &&
+        (state.historyGroupScope === 'peer' || !deletedSessionId || state.historyActiveGroup.session_id === deletedSessionId)
+      ) {
+        state.historyActiveGroup = null;
+        state.historyThread = [];
+        state.historyMobileThreadOpen = false;
+      }
+    }
+    let inboxCleared = false;
+    if (targetPeerKeys.size > 0 && state.inboxActiveConv) {
+      const activeInboxPeer = canonicalPeerKeyClient(state.inboxActiveConv.peer) || state.inboxActiveConv.peer;
+      if (
+        targetPeerKeys.has(activeInboxPeer) &&
+        (!deletedSessionId || state.inboxActiveConv.session_id === deletedSessionId) &&
+        skippedQueuedCount === 0
+      ) {
+        resetActiveInboxThreadUi('Riwayat percakapan dihapus. Pilih salah satu percakapan lain.');
+        inboxCleared = true;
+      }
+    }
+    await reloadCurrentHistoryState({ reloadThread: true });
+    if (
+      state.historyViewMode === 'grouped' &&
+      state.historyActiveGroup &&
+      Array.isArray(state.historyThread) &&
+      state.historyThread.length === 0 &&
+      !(state.historyThreadMeta?.applyFilters && Number(state.historyThreadMeta?.summary?.totalCount || 0) > 0)
+    ) {
+      state.historyActiveGroup = null;
+      state.historyMobileThreadOpen = false;
+      renderHistoryThreadHeader();
+      renderHistoryThread();
+      syncHistoryLayoutMode();
+    }
+    syncHistoryFailedSelectionToolbar();
+    await loadInboxUnreadSummary({ force: true });
+    if (!inboxCleared && state.inboxActiveConv) {
+      await reloadInboxThreadFromServer({ scrollMode: 'keep' });
+      if (
+        Array.isArray(state.inboxThread) &&
+        state.inboxThread.length === 0 &&
+        !byId('inboxThreadSearchInput')?.value.trim() &&
+        !state.inboxStarredOnly
+      ) {
+        resetActiveInboxThreadUi('Seluruh pesan pada percakapan ini telah dihapus.');
+      }
+    }
+    const shouldReloadInboxConvs =
+      (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'inbox') ||
+      (Array.isArray(state.inboxConversations) && state.inboxConversations.length > 0);
+    if (shouldReloadInboxConvs) {
+      await loadInboxConversations(1);
+    }
+  };
+
+  const executeDeleteSingleLog = (logId) => {
+    openConfirmModal(
+      'Hapus Catatan Pesan',
+      `Hapus permanen catatan pesan #${logId} dari riwayat aplikasi? Log Kirim API dan kuota kirim harian tetap terjaga.`,
+      async () => {
+        try {
+          const res = await apiFetch(`/api/messages/logs/${encodeURIComponent(logId)}`, { method: 'DELETE' });
+          const d = res.data || {};
+          showToast(
+            `Catatan #${logId} dihapus${d.deletedMediaCount ? ` (${d.deletedMediaCount} media yatim dibersihkan)` : ''}.`,
+            'success'
+          );
+          await refreshAfterHistoryDelete();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    );
+  };
+
+  const executeDeletePeerHistory = ({ peer, sessionId = '', displayName = '', forceScope = null }) => {
+    const scope =
+      forceScope === 'session_peer'
+        ? 'session_peer'
+        : forceScope === 'peer'
+          ? 'peer'
+          : state.historyGroupScope === 'peer'
+            ? 'peer'
+            : 'session_peer';
+    const label = displayName && displayName !== peer ? `${displayName} (${peer})` : peer;
+    const scopeText =
+      scope === 'peer'
+        ? 'di seluruh sesi yang Anda kelola'
+        : `pada sesi ${sessionId || '-'}`;
+    openConfirmModal(
+      'Hapus Riwayat Percakapan',
+      `Hapus permanen seluruh riwayat chat keluar untuk ${label} ${scopeText}? Pesan yang masih dalam antrean (queued/processing) akan dilewati.`,
+      async () => {
+        try {
+          const res = await apiFetch('/api/messages/logs/delete-peer', {
+            method: 'POST',
+            body: JSON.stringify({
+              peer,
+              session_id: scope === 'session_peer' ? sessionId : byId('histSessionSelect')?.value || undefined,
+              groupScope: scope,
+              applyFilters: false,
+            }),
+          });
+          const d = res.data || {};
+          const skipSuffix = d.skippedQueuedCount ? ` (${d.skippedQueuedCount} pesan antre dilewati)` : '';
+          showToast(
+            `${d.deletedCount || 0} pesan riwayat ${label} dihapus${skipSuffix}.`,
+            (d.deletedCount || 0) > 0 ? 'success' : 'warn'
+          );
+          await refreshAfterHistoryDelete({
+            deletedPeer: peer,
+            deletedSessionId: sessionId || null,
+            skippedQueuedCount: d.skippedQueuedCount || 0,
+          });
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    );
+  };
+
   byId('historyTableContainer')?.addEventListener('change', (e) => {
     const selectAll = e.target.closest('#checkSelectAllHistoryFailed');
     if (selectAll) {
       const checked = selectAll.checked;
       state.historyRows
-        .filter((r) => r.direction === 'outbound' && r.status === 'failed')
+        .filter((r) => !['queued', 'processing'].includes(String(r.status || '').toLowerCase()))
         .forEach((r) => {
-          if (checked) state.historySelectedFailedIds.add(Number(r.id));
-          else state.historySelectedFailedIds.delete(Number(r.id));
+          if (checked) state.historySelectedIds.add(Number(r.id));
+          else state.historySelectedIds.delete(Number(r.id));
         });
       document.querySelectorAll('.history-failed-check').forEach((cb) => {
         cb.checked = checked;
@@ -3284,14 +3578,14 @@ export function bindHistoryEvents() {
     const rowCb = e.target.closest('input[data-history-check]');
     if (rowCb) {
       const id = Number(rowCb.dataset.historyCheck);
-      if (rowCb.checked) state.historySelectedFailedIds.add(id);
-      else state.historySelectedFailedIds.delete(id);
+      if (rowCb.checked) state.historySelectedIds.add(id);
+      else state.historySelectedIds.delete(id);
       syncHistoryFailedSelectionToolbar();
     }
   });
 
   byId('btnBulkRetryHistory')?.addEventListener('click', async () => {
-    const logIds = Array.from(state.historySelectedFailedIds);
+    const logIds = getSelectedFailedIdsFromHistory();
     if (logIds.length === 0) return;
     const btn = byId('btnBulkRetryHistory');
     btn.disabled = true;
@@ -3302,6 +3596,7 @@ export function bindHistoryEvents() {
       });
       const okCount = res.data?.queuedCount || 0;
       const skipCount = res.data?.skippedCount || 0;
+      state.historySelectedIds.clear();
       state.historySelectedFailedIds.clear();
       showToast(
         `${okCount} pesan gagal masuk kembali ke antrean${skipCount > 0 ? ` (${skipCount} dilewati)` : ''}`,
@@ -3314,6 +3609,77 @@ export function bindHistoryEvents() {
       btn.disabled = false;
       syncHistoryFailedSelectionToolbar();
     }
+  });
+
+  byId('btnBulkDeleteHistory')?.addEventListener('click', () => {
+    const logIds = Array.from(state.historySelectedIds || []);
+    if (logIds.length === 0) return;
+    openConfirmModal(
+      'Hapus Riwayat Terpilih',
+      `Hapus permanen ${logIds.length} catatan pesan terpilih dari riwayat? Pesan antrean (queued/processing) dilewati, sementara Log Kirim API & kuota harian tetap terjaga.`,
+      async () => {
+        const btn = byId('btnBulkDeleteHistory');
+        if (btn) btn.disabled = true;
+        try {
+          const res = await apiFetch('/api/messages/logs/delete-bulk', {
+            method: 'POST',
+            body: JSON.stringify({ logIds }),
+          });
+          const d = res.data || {};
+          const skipSuffix = d.skippedQueuedCount ? ` (${d.skippedQueuedCount} antre dilewati)` : '';
+          showToast(
+            `${d.deletedCount || 0} catatan riwayat dihapus${skipSuffix}.`,
+            (d.deletedCount || 0) > 0 ? 'success' : 'warn'
+          );
+          await refreshAfterHistoryDelete();
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      }
+    );
+  });
+
+  byId('btnDeleteFilteredHistory')?.addEventListener('click', () => {
+    const filters = getHistoryFilterParams();
+    const scopeLabel = filters.session_id ? `sesi ${filters.session_id}` : 'semua sesi yang dapat Anda kelola';
+    const hasFilter = Boolean(filters.q || filters.source || filters.status || filters.dateFrom || filters.dateTo);
+    openConfirmModal(
+      'Hapus Riwayat Sesuai Filter',
+      `Hapus permanen ${hasFilter ? 'seluruh riwayat yang cocok dengan filter aktif' : 'SELURUH riwayat pesan keluar'} pada ${scopeLabel}? Pesan yang masih antre dilewati; Log Kirim API dan kuota harian tetap aman.`,
+      async () => {
+        const btn = byId('btnDeleteFilteredHistory');
+        if (btn) btn.disabled = true;
+        try {
+          const res = await apiFetch('/api/messages/logs/delete-filtered', {
+            method: 'POST',
+            body: JSON.stringify({
+              session_id: filters.session_id || undefined,
+              source: filters.source || undefined,
+              status: filters.status || undefined,
+              q: filters.q || undefined,
+              dateFrom: filters.dateFrom || undefined,
+              dateTo: filters.dateTo || undefined,
+            }),
+          });
+          const d = res.data || {};
+          const skipSuffix = d.skippedQueuedCount ? ` (${d.skippedQueuedCount} antre dilewati)` : '';
+          showToast(
+            `${d.deletedCount || 0} catatan riwayat dihapus${skipSuffix}.`,
+            (d.deletedCount || 0) > 0 ? 'success' : 'warn'
+          );
+          state.historyActiveGroup = null;
+          state.historyThread = [];
+          state.historyMobileThreadOpen = false;
+          await refreshAfterHistoryDelete();
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      }
+    );
   });
 
   byId('btnRetryFilteredHistory')?.addEventListener('click', () => {
@@ -3350,6 +3716,15 @@ export function bindHistoryEvents() {
   });
 
   byId('historyTableContainer')?.addEventListener('click', async (e) => {
+    const deleteGroupBtn = e.target.closest('button[data-delete-group-peer]');
+    if (deleteGroupBtn) {
+      executeDeletePeerHistory({
+        peer: deleteGroupBtn.dataset.deleteGroupPeer,
+        sessionId: deleteGroupBtn.dataset.deleteGroupSession || '',
+        displayName: deleteGroupBtn.dataset.deleteGroupName || '',
+      });
+      return;
+    }
     const groupRow = e.target.closest('[data-history-group-peer]');
     if (groupRow) {
       await openHistoryPeerThread(
@@ -3371,10 +3746,28 @@ export function bindHistoryEvents() {
     const retryBtn = e.target.closest('button[data-retry-log]');
     if (retryBtn) {
       await executeRetry(retryBtn.dataset.retryLog);
+      return;
+    }
+    const deleteBtn = e.target.closest('button[data-delete-log]');
+    if (deleteBtn) {
+      executeDeleteSingleLog(deleteBtn.dataset.deleteLog);
     }
   });
 
   byId('historyThreadHeader')?.addEventListener('click', async (e) => {
+    const deletePeerBtn = e.target.closest('#btnHistoryDeletePeer');
+    if (deletePeerBtn && state.historyActiveGroup) {
+      const targetSid =
+        state.historyThreadMeta?.peerInfo?.session_id || state.historyActiveGroup.session_id || '';
+      const displayName =
+        state.historyThreadMeta?.peerInfo?.display_name || state.historyActiveGroup.display_name || '';
+      executeDeletePeerHistory({
+        peer: state.historyActiveGroup.peer_key,
+        sessionId: targetSid,
+        displayName,
+      });
+      return;
+    }
     const toggleFilterBtn = e.target.closest('#btnHistoryThreadToggleFilter');
     if (toggleFilterBtn && state.historyActiveGroup) {
       state.historyThreadMeta.applyFilters = !state.historyThreadMeta.applyFilters;
@@ -3436,6 +3829,11 @@ export function bindHistoryEvents() {
       await executeRetry(retryBtn.dataset.retryLog);
       return;
     }
+    const deleteBtn = e.target.closest('button[data-delete-log]');
+    if (deleteBtn) {
+      executeDeleteSingleLog(deleteBtn.dataset.deleteLog);
+      return;
+    }
     const previewPdfBtn = e.target.closest('button[data-preview-pdf]');
     if (previewPdfBtn) {
       openPdfPreviewTab(previewPdfBtn.dataset.previewPdf, previewPdfBtn.dataset.mediaIndex || '0');
@@ -3474,13 +3872,20 @@ export function bindHistoryEvents() {
     await executeRetry(logId);
   });
 
+  byId('btnModalDeleteMessage')?.addEventListener('click', (e) => {
+    const logId = e.currentTarget.dataset.deleteLog;
+    if (!logId) return;
+    closeModal('messageDetailModal');
+    executeDeleteSingleLog(logId);
+  });
+
   byId('btnExportCsv')?.addEventListener('click', () => {
     const params = new URLSearchParams();
     const qVal = byId('histQueryInput').value.trim();
     const sVal = byId('histSessionSelect').value;
     const srcVal = byId('histSourceSelect')?.value || '';
     const stVal = byId('histStatusSelect').value;
-    const dirVal = byId('histDirectionSelect').value;
+    const dirVal = byId('histDirectionSelect')?.value || 'outbound';
     const dfVal = byId('histDateFrom').value;
     const dtVal = byId('histDateTo').value;
     if (qVal) params.set('q', qVal);
@@ -3558,23 +3963,7 @@ export function bindHistoryEvents() {
   });
 
   byId('inboxSessionSelect')?.addEventListener('change', () => {
-    if (state.inboxActiveConv) {
-      emitInboxViewing(state.inboxActiveConv.session_id, state.inboxActiveConv.peer, false);
-    }
-    state.inboxActiveConv = null;
-    state.inboxThread = [];
-    state.inboxNotes = [];
-    inboxNotesForceOpen = false;
-    state.inboxThreadMeta = { hasMore: false, oldestId: null, loadingOlder: false };
-    state.inboxMobileThreadOpen = false;
-    syncInboxMobilePane();
-    setInboxReplyEnabled(false);
-    clearInboxMediaAttachment();
-    renderInboxNotesPanel();
-    renderInboxPresenceBanner();
-    const peerHeader = byId('inboxActivePeerHeader');
-    if (peerHeader) peerHeader.textContent = 'Pilih salah satu percakapan untuk membuka riwayat obrolan.';
-    byId('inboxThreadContainer').innerHTML = '';
+    resetActiveInboxThreadUi('Pilih salah satu percakapan untuk membuka riwayat obrolan.');
     loadInboxConversations(1);
   });
 
@@ -3718,6 +4107,61 @@ export function bindHistoryEvents() {
     const peers = Array.from(state.inboxSelectedPeers || []);
     if (!sid || peers.length === 0) return showToast('Pilih minimal satu percakapan', 'warn');
     const action = actBtn.dataset.inboxBulkAct;
+    if (action === 'delete') {
+      if (!canDeleteSessionHistory(sid)) {
+        return showToast('Peran Anda tidak diizinkan menghapus riwayat percakapan.', 'error');
+      }
+      openConfirmModal(
+        'Hapus Riwayat Percakapan Terpilih',
+        `Hapus permanen seluruh riwayat chat keluar untuk ${peers.length} percakapan terpilih pada sesi ${sid}? Pesan yang masih dalam antrean (queued/processing) akan dilewati.`,
+        async () => {
+          actBtn.disabled = true;
+          try {
+            const results = await Promise.allSettled(
+              peers.map((peer) =>
+                apiFetch('/api/messages/logs/delete-peer', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    peer,
+                    session_id: sid,
+                    groupScope: 'session_peer',
+                    applyFilters: false,
+                  }),
+                })
+              )
+            );
+            let okPeers = [];
+            let deletedTotal = 0;
+            let skippedTotal = 0;
+            results.forEach((r, idx) => {
+              if (r.status === 'fulfilled') {
+                okPeers.push(peers[idx]);
+                deletedTotal += Number(r.value?.data?.deletedCount || 0);
+                skippedTotal += Number(r.value?.data?.skippedQueuedCount || 0);
+              }
+            });
+            state.inboxSelectedPeers.clear();
+            state.inboxBulkMode = false;
+            syncInboxBulkBarUi();
+            const skipSuffix = skippedTotal > 0 ? ` (${skippedTotal} pesan antre dilewati)` : '';
+            showToast(
+              `${deletedTotal} pesan dari ${okPeers.length}/${peers.length} percakapan dihapus${skipSuffix}.`,
+              deletedTotal > 0 ? 'success' : 'warn'
+            );
+            await refreshAfterHistoryDelete({
+              deletedPeers: okPeers,
+              deletedSessionId: sid,
+              skippedQueuedCount: skippedTotal,
+            });
+          } catch (err) {
+            showToast(err.message, 'error');
+          } finally {
+            actBtn.disabled = false;
+          }
+        }
+      );
+      return;
+    }
     actBtn.disabled = true;
     try {
       const results = await Promise.allSettled(
@@ -3925,6 +4369,15 @@ export function bindHistoryEvents() {
   byId('inboxActivePeerHeader')?.addEventListener('click', async (e) => {
     const conv = state.inboxActiveConv;
     if (!conv) return;
+    if (e.target.closest('#btnInboxDeletePeer')) {
+      executeDeletePeerHistory({
+        peer: conv.peer,
+        sessionId: conv.session_id,
+        displayName: conv.name || conv.peer,
+        forceScope: 'session_peer',
+      });
+      return;
+    }
     if (e.target.closest('[data-inbox-claim]')) {
       try {
         const res = await apiFetch(
@@ -4250,6 +4703,16 @@ export function bindHistoryEvents() {
       }
       return;
     }
+    const deleteInboxBtn = e.target.closest('button[data-delete-inbox-peer]');
+    if (deleteInboxBtn) {
+      executeDeletePeerHistory({
+        peer: deleteInboxBtn.dataset.deleteInboxPeer,
+        sessionId: byId('inboxSessionSelect')?.value || '',
+        displayName: deleteInboxBtn.dataset.deleteInboxName || '',
+        forceScope: 'session_peer',
+      });
+      return;
+    }
     const btn = e.target.closest('button[data-inbox-peer]');
     if (btn) openInboxThread(btn.dataset.inboxPeer);
   });
@@ -4258,6 +4721,11 @@ export function bindHistoryEvents() {
     const olderBtn = e.target.closest('#btnInboxLoadOlder');
     if (olderBtn) {
       loadOlderInboxMessages();
+      return;
+    }
+    const deleteLogBtn = e.target.closest('button[data-delete-log]');
+    if (deleteLogBtn) {
+      executeDeleteSingleLog(deleteLogBtn.dataset.deleteLog);
       return;
     }
     const retryBtn = e.target.closest('button[data-retry-log]');

@@ -292,14 +292,15 @@ test('Stage 1: pagination, QR omission, campaign mediaRef, streaming CSV export,
     assert.equal(auditJson.data.length, 3);
     assert.ok(auditJson.pagination.total >= 3);
 
-    // Conversations & cursor thread pagination + logs limit clamping + logs streaming CSV
+    // Conversations & cursor thread pagination + logs limit clamping + logs streaming CSV (outbound app/API only)
     for (let i = 1; i <= 6; i += 1) {
       db.createMessageLog({
         session_id: 'sess-1',
-        direction: i % 2 === 0 ? 'inbound' : 'outbound',
+        direction: 'outbound',
+        source_channel: i % 2 === 0 ? 'api' : 'dashboard',
         target_number: i <= 4 ? '628999000111' : `62899900022${i}`,
         content: `Pesan percakapan ke-${i}`,
-        status: i % 2 === 0 ? 'received' : 'sent',
+        status: 'sent',
       });
     }
 

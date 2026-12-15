@@ -218,25 +218,17 @@ test('Smart Auto-Reply end-to-end: SessionManager, cooldown reset on update, con
     ).json();
     assert.equal(arPoliGigi.success, true);
 
-    // 1. Incoming "haii" with WhatsApp notifyName "Budi" matches "hai" smart rule
-    const inbound1 = db.createMessageLog({
-      session_id: 's-smart',
-      direction: 'inbound',
-      target_number: '6281122334455',
-      message_type: 'chat',
-      content: 'haii',
-      status: 'received',
-    });
+    // 1. Incoming "haii" with WhatsApp notifyName "Budi" matches "hai" smart rule in memory (no DB inbound log)
     const match1 = await SessionManager._handleInboundAutomation('s-smart', '6281122334455@c.us', 'haii', {
       resolvedPhone: '6281122334455',
       isGroup: false,
       hasText: true,
       notifyName: 'Budi',
-      inboundLogId: inbound1.id,
     });
     assert.equal(match1.ruleId, arGreet.data.id);
     const outLog1 = db.getMessageLogById(match1.logId);
     assert.equal(outLog1.content, 'Halo Budi, ada yang bisa dibantu?');
+    assert.equal(outLog1.source_channel, 'automation');
 
     // 2. Updating the rule immediately clears active cooldown so same peer gets replied right away
     const patchRes = await fetch(`${baseUrl}/api/auto-replies/${arGreet.data.id}`, {
@@ -258,23 +250,17 @@ test('Smart Auto-Reply end-to-end: SessionManager, cooldown reset on update, con
       'Haloo Budi, silakan sebutkan keperluan Anda.'
     );
 
-    // 3. Multi-turn conversation context carry-over ("mau tanya jadwal poli" -> "kalau yang gigi?")
-    const prevTurn = db.createMessageLog({
-      session_id: 's-smart',
-      direction: 'inbound',
-      target_number: '6289988776655',
-      message_type: 'chat',
-      content: 'mau tanya jadwal poli dong',
-      status: 'received',
-    });
-    const followUp = db.createMessageLog({
-      session_id: 's-smart',
-      direction: 'inbound',
-      target_number: '6289988776655',
-      message_type: 'chat',
-      content: 'kalau yang gigi?',
-      status: 'received',
-    });
+    // 3. Multi-turn conversation context carry-over purely in memory ("mau tanya jadwal poli" -> "kalau yang gigi?")
+    await SessionManager._handleInboundAutomation(
+      's-smart',
+      '6289988776655@c.us',
+      'mau tanya jadwal poli dong',
+      {
+        resolvedPhone: '6289988776655',
+        isGroup: false,
+        hasText: true,
+      }
+    );
     const matchCtx = await SessionManager._handleInboundAutomation(
       's-smart',
       '6289988776655@c.us',
@@ -283,11 +269,14 @@ test('Smart Auto-Reply end-to-end: SessionManager, cooldown reset on update, con
         resolvedPhone: '6289988776655',
         isGroup: false,
         hasText: true,
-        inboundLogId: followUp.id,
       }
     );
-    assert.ok(prevTurn.id < followUp.id);
     assert.equal(matchCtx.ruleId, arPoliGigi.data.id);
+    assert.equal(
+      db.getDb().prepare("SELECT COUNT(*) AS cnt FROM message_logs WHERE direction = 'inbound'").get().cnt,
+      0,
+      'Incoming user chats must never be persisted to SQLite'
+    );
 
     // 4. Simulation endpoint tests saved rules and unsaved draft without incrementing hit_count
     const hitsBefore = db.getAutoReplyById(arGreet.data.id).hit_count;

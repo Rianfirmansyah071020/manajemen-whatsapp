@@ -362,6 +362,134 @@ const MIGRATIONS = [
       db.exec('CREATE INDEX IF NOT EXISTS idx_logs_triggered_by ON message_logs(triggered_by, id DESC)');
     },
   },
+  {
+    version: '008',
+    name: 'purge_private_chat_history',
+    up(db) {
+      // Remove personal incoming chats, WA history_sync pulls, and phone_sync records permanently.
+      db.exec(`
+        DELETE FROM message_logs
+        WHERE direction != 'outbound'
+           OR LOWER(COALESCE(triggered_by, '')) IN ('history_sync', 'phone_sync')
+           OR LOWER(COALESCE(source_channel, '')) IN ('history_sync', 'phone_sync');
+
+        UPDATE message_logs
+        SET source_channel = CASE
+          WHEN LOWER(COALESCE(triggered_by, '')) = 'master' OR LOWER(COALESCE(triggered_by, '')) LIKE 'apikey:%' THEN 'api'
+          WHEN LOWER(COALESCE(triggered_by, '')) LIKE 'user:%' OR LOWER(COALESCE(triggered_by, '')) LIKE '%:retry%' THEN 'dashboard'
+          WHEN LOWER(COALESCE(triggered_by, '')) LIKE 'schedule:%'
+            OR LOWER(COALESCE(triggered_by, '')) LIKE 'campaign:%'
+            OR LOWER(COALESCE(triggered_by, '')) LIKE 'autoreply:%'
+            OR LOWER(COALESCE(triggered_by, '')) LIKE 'flow:%'
+            OR LOWER(COALESCE(triggered_by, '')) IN ('auto_reply', 'auto_optout', 'auto_resubscribe', 'call_auto_reply', 'ai_fallback', 'forward')
+          THEN 'automation'
+          ELSE 'dashboard'
+        END
+        WHERE COALESCE(TRIM(source_channel), '') = '';
+
+        DELETE FROM poll_votes
+        WHERE NOT EXISTS (
+          SELECT 1 FROM message_logs m
+          WHERE m.session_id = poll_votes.session_id
+            AND m.wa_message_id = poll_votes.parent_wa_message_id
+        );
+
+        DELETE FROM conversations
+        WHERE NOT EXISTS (
+          SELECT 1 FROM message_logs m
+          WHERE m.session_id = conversations.session_id
+            AND COALESCE(NULLIF(m.peer_key, ''), m.target_number) = conversations.peer_key
+        );
+
+        DELETE FROM inbox_read_state
+        WHERE NOT EXISTS (
+          SELECT 1 FROM conversations c
+          WHERE c.session_id = inbox_read_state.session_id
+            AND c.peer_key = inbox_read_state.peer_key
+        );
+
+        DELETE FROM inbox_conversations_meta
+        WHERE NOT EXISTS (
+          SELECT 1 FROM conversations c
+          WHERE c.session_id = inbox_conversations_meta.session_id
+            AND c.peer_key = inbox_conversations_meta.peer_key
+        );
+
+        DELETE FROM inbox_internal_notes
+        WHERE NOT EXISTS (
+          SELECT 1 FROM conversations c
+          WHERE c.session_id = inbox_internal_notes.session_id
+            AND c.peer_key = inbox_internal_notes.peer_key
+        );
+
+        WITH agg AS (
+          SELECT
+            session_id,
+            COALESCE(NULLIF(peer_key, ''), target_number) AS norm_peer,
+            MAX(id) AS last_id,
+            COUNT(*) AS msg_cnt
+          FROM message_logs
+          GROUP BY session_id, norm_peer
+        )
+        UPDATE conversations
+        SET
+          last_log_id = (
+            SELECT a.last_id FROM agg a
+            WHERE a.session_id = conversations.session_id AND a.norm_peer = conversations.peer_key
+          ),
+          last_inbound_id = 0,
+          last_inbound_at = NULL,
+          last_message = COALESCE((
+            SELECT m.content FROM message_logs m
+            JOIN agg a ON a.last_id = m.id
+            WHERE a.session_id = conversations.session_id AND a.norm_peer = conversations.peer_key
+          ), ''),
+          last_direction = 'outbound',
+          last_status = COALESCE((
+            SELECT m.status FROM message_logs m
+            JOIN agg a ON a.last_id = m.id
+            WHERE a.session_id = conversations.session_id AND a.norm_peer = conversations.peer_key
+          ), 'sent'),
+          last_at = COALESCE((
+            SELECT m.created_at FROM message_logs m
+            JOIN agg a ON a.last_id = m.id
+            WHERE a.session_id = conversations.session_id AND a.norm_peer = conversations.peer_key
+          ), conversations.last_at),
+          message_count = COALESCE((
+            SELECT a.msg_cnt FROM agg a
+            WHERE a.session_id = conversations.session_id AND a.norm_peer = conversations.peer_key
+          ), 1),
+          first_unanswered_in_at = NULL,
+          updated_at = datetime('now');
+      `);
+
+      const hasFts = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = 'message_logs_fts' LIMIT 1")
+        .get();
+      if (hasFts) {
+        try {
+          db.exec("INSERT INTO message_logs_fts(message_logs_fts) VALUES('rebuild');");
+        } catch {
+          // Ignore if FTS table is unavailable in constrained builds
+        }
+      }
+    },
+  },
+  {
+    version: '009',
+    name: 'deleted_outbound_quota_ledger',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS deleted_outbound_quota_ledger (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          session_id TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_deleted_quota_sess_time
+          ON deleted_outbound_quota_ledger(session_id, created_at);
+      `);
+    },
+  },
 ];
 
 function computeMigrationChecksum(m) {

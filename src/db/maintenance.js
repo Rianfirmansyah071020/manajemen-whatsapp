@@ -688,6 +688,11 @@ function pruneOldLogs(days = 90) {
     db.prepare("DELETE FROM chatbot_states WHERE expires_at <= datetime('now')").run();
     db.prepare('DELETE FROM auto_reply_cooldowns WHERE expires_at <= ?').run(nowMs);
     try {
+      db.prepare("DELETE FROM deleted_outbound_quota_ledger WHERE created_at < datetime('now', '-7 days')").run();
+    } catch {
+      // ignore if ledger table absent in legacy test mocks
+    }
+    try {
       db.prepare("DELETE FROM auth_sessions WHERE expires_at < datetime('now', '-7 days')").run();
     } catch {
       // ignore

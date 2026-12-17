@@ -401,6 +401,40 @@ function markMediaMissingInDom(cacheKey) {
   }
 }
 
+function extractFilenameFromUrlClient(rawUrl) {
+  const str = String(rawUrl || '').trim();
+  if (!str || str.startsWith('local://')) return '';
+  try {
+    const parsed = new URL(str);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    let pathname = parsed.pathname || '';
+    try {
+      pathname = decodeURIComponent(pathname);
+    } catch {}
+    const seg = pathname.split('/').filter(Boolean).pop() || '';
+    if (!seg || !/\.[a-z0-9]{1,10}$/i.test(seg)) return '';
+    if (/\.(?:php|asp|aspx|jsp|cgi|html?)$/i.test(seg)) return '';
+    return seg;
+  } catch {
+    return '';
+  }
+}
+
+function formatMediaPlaceholderLabel(rawText, itemList = [], fallbackFilename = '') {
+  const raw = String(rawText || '').trim();
+  const match = raw.match(/^\[(?:(\d+)\s+)?Media:\s*(https?:\/\/[^\]]+)\]$/i);
+  if (!match) return raw;
+  const countPrefix = match[1] ? `${match[1]} ` : '';
+  const firstItem = Array.isArray(itemList) && itemList.length > 0 ? itemList[0] : null;
+  const cleanName =
+    firstItem?.filename ||
+    fallbackFilename ||
+    extractFilenameFromUrlClient(match[2]) ||
+    extractFilenameFromUrlClient(firstItem?.sourceUrl) ||
+    'lampiran';
+  return `[${countPrefix}Media: ${cleanName}]`;
+}
+
 async function downloadLogMediaAttachment(logId, mediaIdx = '0', defaultFilename = 'lampiran') {
   const idxStr = String(mediaIdx ?? '0');
   const cacheKey = `${logId}:${idxStr}`;
@@ -410,7 +444,7 @@ async function downloadLogMediaAttachment(logId, mediaIdx = '0', defaultFilename
     return;
   }
   const result = await downloadAuthorizedFile(
-    `/api/messages/media/${encodeURIComponent(logId)}?index=${encodeURIComponent(idxStr)}`,
+    `/api/messages/media/${encodeURIComponent(logId)}?index=${encodeURIComponent(idxStr)}&download=1`,
     defaultFilename
   );
   if (result && !result.ok && (result.status === 404 || result.status === 410)) {
@@ -424,8 +458,18 @@ function renderMediaListMarkup(row, items, { compact = false } = {}) {
     .map((item, idx) => {
       const url = String(item.url || '');
       const mime = String(item.mimetype || '').toLowerCase();
-      const safeName = escapeHtml(item.filename || `lampiran-${row.id}-${idx + 1}`);
-      if (url.startsWith('local://')) {
+      const isLocal = url.startsWith('local://');
+      const isHttp = /^https?:\/\//i.test(url);
+      if (!isLocal && !isHttp) return '';
+
+      const resolvedDisplayName =
+        item.filename ||
+        extractFilenameFromUrlClient(url) ||
+        extractFilenameFromUrlClient(item.sourceUrl) ||
+        `lampiran-${row.id ?? 'media'}-${idx + 1}`;
+      const safeName = escapeHtml(resolvedDisplayName);
+
+      if (row.id != null) {
         const cacheKey = `${row.id}:${idx}`;
         const isMissing = isLocalMediaMissing(row, item, idx);
         if (isMissing) {
@@ -435,15 +479,15 @@ function renderMediaListMarkup(row, items, { compact = false } = {}) {
             </div>
           `;
         }
-        const isImg = mime.startsWith('image/');
-        const isAudio = mime.startsWith('audio/');
-        const isVideo = mime.startsWith('video/');
-        const isPdf = mime === 'application/pdf' || /\.pdf$/i.test(String(item.filename || ''));
+        const isImg = mime.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(resolvedDisplayName);
+        const isAudio = mime.startsWith('audio/') || /\.(?:mp3|ogg|m4a|aac|amr|wav|opus)$/i.test(resolvedDisplayName);
+        const isVideo = mime.startsWith('video/') || /\.(?:mp4|3gp|mov|webm)$/i.test(resolvedDisplayName);
+        const isPdf = mime === 'application/pdf' || /\.pdf$/i.test(resolvedDisplayName);
         return `
           <div data-media-wrap="${cacheKey}" class="space-y-1.5 ${idx > 0 ? 'pt-1.5 border-t border-current/15' : 'pt-0.5'}">
-            ${isImg ? `<img data-media-log-id="${row.id}" data-media-index="${idx}" alt="${safeName}" class="hidden ${compact ? 'max-h-40' : 'max-h-48'} max-w-full rounded-lg border border-black/10 object-contain" />` : ''}
-            ${isAudio ? `<audio controls preload="metadata" data-media-log-id="${row.id}" data-media-index="${idx}" data-media-tag="audio" class="hidden w-full max-w-xs"></audio>` : ''}
-            ${isVideo ? `<video controls preload="metadata" data-media-log-id="${row.id}" data-media-index="${idx}" data-media-tag="video" class="hidden ${compact ? 'max-h-40' : 'max-h-56'} max-w-full rounded-lg border border-black/10"></video>` : ''}
+            ${isLocal && isImg ? `<img data-media-log-id="${row.id}" data-media-index="${idx}" alt="${safeName}" class="hidden ${compact ? 'max-h-40' : 'max-h-48'} max-w-full rounded-lg border border-black/10 object-contain" />` : ''}
+            ${isLocal && isAudio ? `<audio controls preload="metadata" data-media-log-id="${row.id}" data-media-index="${idx}" data-media-tag="audio" class="hidden w-full max-w-xs"></audio>` : ''}
+            ${isLocal && isVideo ? `<video controls preload="metadata" data-media-log-id="${row.id}" data-media-index="${idx}" data-media-tag="video" class="hidden ${compact ? 'max-h-40' : 'max-h-56'} max-w-full rounded-lg border border-black/10"></video>` : ''}
             <p data-media-missing="${cacheKey}" class="hidden text-[11px] font-mono opacity-80 italic">File media sudah kedaluwarsa atau dihapus dari server.</p>
             <div class="flex flex-wrap items-center gap-1.5" data-media-actions="${cacheKey}">
               ${
@@ -456,8 +500,8 @@ function renderMediaListMarkup(row, items, { compact = false } = {}) {
           </div>
         `;
       }
-      if (/^https?:\/\//i.test(url)) {
-        return `<div class="${idx > 0 ? 'pt-1' : ''}"><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="underline text-xs font-mono break-all">${escapeHtml(item.filename || url)}</a></div>`;
+      if (isHttp) {
+        return `<div class="${idx > 0 ? 'pt-1' : ''}"><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="underline text-xs font-mono break-all">${safeName}</a></div>`;
       }
       return '';
     })
@@ -483,20 +527,51 @@ async function openPdfPreviewTab(logId, mediaIdx = '0') {
         }
       );
       if (!res.ok) {
+        let serverErr = '';
+        try {
+          const ct = res.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            const payload = await res.json();
+            serverErr = String(payload?.error || payload?.message || '').trim();
+          }
+        } catch {}
         if (res.status === 404 || res.status === 410) {
           markMediaMissingInDom(cacheKey);
         }
         throw new Error(
-          res.status === 404 || res.status === 410
-            ? 'File media sudah kedaluwarsa atau dihapus dari server'
-            : 'Gagal membuka pratinjau file'
+          serverErr ||
+            (res.status === 404 || res.status === 410
+              ? 'File media sudah kedaluwarsa atau dihapus dari server'
+              : 'Gagal membuka pratinjau file')
         );
       }
-      const blob = await res.blob();
-      objUrl = URL.createObjectURL(blob);
+      const rawBlob = await res.blob();
+      const pdfBlob =
+        rawBlob.type && rawBlob.type !== 'application/octet-stream'
+          ? rawBlob
+          : new Blob([rawBlob], { type: 'application/pdf' });
+      objUrl = URL.createObjectURL(pdfBlob);
       state.mediaObjectUrls.set(cacheKey, objUrl);
     }
-    window.open(objUrl, '_blank', 'noopener,noreferrer');
+    const opened = window.open(objUrl, '_blank', 'noopener,noreferrer');
+    if (!opened) {
+      if (window.Swal && typeof window.Swal.fire === 'function') {
+        const res = await window.Swal.fire({
+          title: 'Pratinjau PDF Siap',
+          html: `<p class="text-xs mb-3">Browser memblokir popup otomatis. Klik tombol di bawah untuk membuka PDF atau mengunduhnya:</p><a href="${escapeHtml(objUrl)}" target="_blank" rel="noopener noreferrer" class="app-btn app-btn-sm app-btn-primary inline-flex items-center justify-center">Buka PDF di Tab Baru</a>`,
+          showCancelButton: true,
+          showConfirmButton: true,
+          confirmButtonText: 'Unduh PDF',
+          cancelButtonText: 'Tutup',
+        });
+        if (res?.isConfirmed) {
+          await downloadLogMediaAttachment(logId, mediaIdx, 'dokumen.pdf');
+        }
+      } else {
+        showToast('Popup diblokir browser; mengunduh file PDF...', 'info');
+        await downloadLogMediaAttachment(logId, mediaIdx, 'dokumen.pdf');
+      }
+    }
   } catch (err) {
     showToast(err.message || 'Gagal membuka pratinjau PDF', 'error');
   }
@@ -520,7 +595,13 @@ function openMessageDetailModal(logId) {
   const mediaList = getRowMediaList(row);
   const mediaDesc =
     mediaList.length > 0
-      ? mediaList.map((it, i) => `${i + 1}. ${it.filename || it.mimetype || 'Media'} (${it.url})`).join(' | ')
+      ? mediaList
+          .map((it, i) => {
+            const label = it.filename || extractFilenameFromUrlClient(it.url) || it.mimetype || 'Media';
+            const srcNote = it.sourceUrl ? ` | Sumber: ${it.sourceUrl}` : '';
+            return `${i + 1}. ${label} (${it.url}${srcNote})`;
+          })
+          .join(' | ')
       : '-';
 
   if (bodyEl) {
@@ -768,7 +849,11 @@ function syncHistoryLayoutMode() {
 
 function formatGroupedPreviewSnippet(g) {
   if (g.last_is_revoked) return 'Pesan ditarik / dihapus';
-  const raw = String(g.last_content || '').trim();
+  const raw = formatMediaPlaceholderLabel(
+    String(g.last_content || '').trim(),
+    g.last_media_items || [],
+    g.last_media_filename || ''
+  );
   if (raw) return raw.length > 90 ? `${raw.slice(0, 87)}...` : raw;
   const mediaCount = Number(g.last_media_count || 0);
   if (mediaCount > 0) return mediaCount > 1 ? `[${mediaCount} Lampiran Media]` : '[Lampiran Media]';
@@ -2577,7 +2662,11 @@ function formatStructuredInboxContent(m) {
   if (m.is_revoked) {
     return '<p class="italic opacity-80">Pesan ini telah ditarik / dihapus</p>';
   }
-  const raw = String(m.content || `[${m.message_type || 'pesan'}]`).trim();
+  const raw = formatMediaPlaceholderLabel(
+    String(m.content || `[${m.message_type || 'pesan'}]`).trim(),
+    getRowMediaList(m),
+    m.media_filename || ''
+  );
   if (raw.startsWith('[Lokasi')) {
     const inner = raw.slice(7, raw.endsWith(']') ? -1 : raw.length).replace(/^:\s*/, '').trim();
     const coordMatch = inner.match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);

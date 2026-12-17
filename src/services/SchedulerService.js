@@ -926,15 +926,20 @@ class SchedulerService {
           maxBytes: 20 * 1024 * 1024,
           timeoutMs: 15000,
         });
+        const resolvedName =
+          item.filename ||
+          fetched.filename ||
+          mediaStore.extractFilenameFromUrl(fetched.url || rawUrl) ||
+          'campaign-media';
         const mime =
-          item.mimetype ||
-          fetched.mimetype ||
-          mediaStore.inferMimeFromFilename(item.filename || rawUrl, 'application/octet-stream');
+          (item.mimetype && item.mimetype !== 'application/octet-stream' ? item.mimetype : '') ||
+          (fetched.mimetype && fetched.mimetype !== 'application/octet-stream' ? fetched.mimetype : '') ||
+          mediaStore.inferMimeFromFilename(resolvedName || rawUrl, 'application/octet-stream');
         if (mediaStore.isAllowedMediaMime(mime)) {
           const stored = await mediaStore.storeBase64MediaAsync({
             base64: fetched.buffer.toString('base64'),
             mimetype: mime,
-            filename: item.filename || 'campaign-media',
+            filename: resolvedName,
             subdir: 'outbound',
           });
           out.push({

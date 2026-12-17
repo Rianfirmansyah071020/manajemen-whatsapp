@@ -86,10 +86,16 @@ class CloudApiDriver extends WaTransportAdapter {
 
     if (rawUrl && /^https?:\/\//i.test(String(rawUrl).trim())) {
       const cleanUrl = String(rawUrl).trim();
-      const mediaType = inferCloudMediaKind(mimetype || mediaStore.inferMimeFromFilename(cleanUrl));
+      const extractedName = mediaStore.extractFilenameFromUrl(cleanUrl);
+      const effectiveFilename = spec.filename || extractedName || '';
+      const effectiveMime =
+        (mimetype && mimetype !== 'application/octet-stream' ? mimetype : '') ||
+        mediaStore.inferMimeFromFilename(effectiveFilename || cleanUrl, '') ||
+        mimetype;
+      const mediaType = inferCloudMediaKind(effectiveMime);
       const bodyObj = { link: cleanUrl };
       if (caption && mediaType !== 'audio') bodyObj.caption = String(caption);
-      if (mediaType === 'document' && spec.filename) bodyObj.filename = String(spec.filename);
+      if (mediaType === 'document' && effectiveFilename) bodyObj.filename = String(effectiveFilename);
       return { mediaType, bodyObj };
     }
 

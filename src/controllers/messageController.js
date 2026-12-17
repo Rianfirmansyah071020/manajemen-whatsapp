@@ -316,6 +316,8 @@ function buildQueueMediaFields(items = [], fallbackCaption = '') {
         }
       : {
           mediaUrl: first.url,
+          ...(first.mimetype ? { mimetype: first.mimetype } : {}),
+          ...(first.filename ? { filename: first.filename } : {}),
         }),
     mediaItems: items,
     ...(fallbackCaption ? { caption: fallbackCaption } : {}),
@@ -2007,27 +2009,166 @@ async function getMessageMedia(req, res) {
           : [];
     const targetItem = mediaList[idx];
 
-    if (!targetItem || !targetItem.url || !String(targetItem.url).startsWith('local://')) {
-      return res.status(404).json({ success: false, error: 'Lampiran media lokal tidak tersedia' });
+    if (!targetItem || !targetItem.url) {
+      return res.status(404).json({ success: false, error: 'Lampiran media tidak tersedia' });
     }
 
-    const resolvedPath = mediaStore.resolveLocalMediaPath(targetItem.url);
-    if (!resolvedPath) {
-      return res.status(404).json({ success: false, error: 'File lampiran sudah tidak ada di disk' });
-    }
-
-    const mime = targetItem.mimetype || logRow.media_mime || 'application/octet-stream';
-    const rawName = targetItem.filename || logRow.media_filename || `media-${logId}-${idx + 1}`;
+    const targetUrl = String(targetItem.url).trim();
     const inlineRequested = String(req.query.download || '') !== '1';
 
-    res.setHeader('Content-Type', mime);
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader(
-      'Content-Disposition',
-      mediaStore.buildContentDisposition(inlineRequested ? 'inline' : 'attachment', rawName)
-    );
-    res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
-    return res.sendFile(resolvedPath);
+    if (targetUrl.startsWith('local://')) {
+      const resolvedPath = mediaStore.resolveLocalMediaPath(targetUrl);
+      if (!resolvedPath) {
+        return res.status(404).json({ success: false, error: 'File lampiran sudah tidak ada di disk' });
+      }
+
+      const rawName =
+        targetItem.filename ||
+        logRow.media_filename ||
+        mediaStore.extractFilenameFromUrl(targetItem.sourceUrl) ||
+        `media-${logId}-${idx + 1}`;
+      const rawMime = targetItem.mimetype || logRow.media_mime || '';
+      const inferredMime = mediaStore.inferMimeFromFilename(rawName, '');
+      const mime =
+        rawMime && rawMime !== 'application/octet-stream'
+          ? rawMime
+          : inferredMime || rawMime || 'application/octet-stream';
+      const safeName = mediaStore.ensureFilenameExtension(rawName, mime, `media-${logId}-${idx + 1}`);
+
+      res.setHeader('Content-Type', mime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        mediaStore.buildContentDisposition(inlineRequested ? 'inline' : 'attachment', safeName)
+      );
+      res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+      return res.sendFile(resolvedPath);
+    }
+
+    if (/^https?:\/\//i.test(targetUrl)) {
+      const urlCheck = await WebhookService.validateResolvedUrl(targetUrl);
+      if (!urlCheck.ok) {
+        return res.status(400).json({
+          success: false,
+          error: urlCheck.reason || 'URL media tidak valid atau ditolak kebijakan SSRF',
+        });
+      }
+
+      let fetched;
+      try {
+        fetched = await WebhookService._fetchBufferWithSsrfGuard(targetUrl, {
+          maxBytes: 25 * 1024 * 1024,
+          timeoutMs: 20000,
+        });
+      } catch (fetchErr) {
+        const msg = String(fetchErr?.message || '');
+        if (/HTTP\s*(?:404|410)\b/i.test(msg)) {
+          return res.status(404).json({
+            success: false,
+            error: 'File media di server asal sudah tidak tersedia atau kedaluwarsa (404)',
+          });
+        }
+        return res.status(502).json({
+          success: false,
+          error: sanitizeClientErrorMessage(fetchErr) || 'Gagal mengambil file media dari server asal',
+        });
+      }
+
+      const fetchedMime = mediaStore.sanitizeMimeType(fetched.mimetype || '', '');
+      if (
+        fetchedMime &&
+        fetchedMime !== 'application/octet-stream' &&
+        !mediaStore.isAllowedMediaMime(fetchedMime)
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: `Tipe media "${fetchedMime}" dari server asal tidak diizinkan`,
+        });
+      }
+
+      const urlExtracted = mediaStore.extractFilenameFromUrl(fetched.url || targetUrl);
+      const rawExplicit =
+        targetItem.filename || (idx === 0 ? logRow.media_filename : '') || '';
+      const cleanExplicit = rawExplicit ? mediaStore.sanitizeFilename(rawExplicit, '') : '';
+      const resolvedBase =
+        cleanExplicit && cleanExplicit !== 'attachment' && cleanExplicit !== urlExtracted
+          ? cleanExplicit
+          : fetched.filename || cleanExplicit || urlExtracted || '';
+      const itemMime = targetItem.mimetype || (idx === 0 ? logRow.media_mime : '') || '';
+      const cleanItemMime = itemMime ? mediaStore.sanitizeMimeType(itemMime, '') : '';
+      const effectiveMime =
+        (cleanItemMime && cleanItemMime !== 'application/octet-stream' ? cleanItemMime : '') ||
+        (fetchedMime && fetchedMime !== 'application/octet-stream' ? fetchedMime : '') ||
+        mediaStore.inferMimeFromFilename(resolvedBase || fetched.url || targetUrl, '') ||
+        cleanItemMime ||
+        fetchedMime ||
+        'application/octet-stream';
+      const magicCheckMime = effectiveMime === 'application/octet-stream' ? 'application/pdf' : effectiveMime;
+      if (!mediaStore.verifyMagicBytes(fetched.buffer, magicCheckMime, false)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Konten file dari server asal tidak valid atau berupa halaman HTML/eksekutabel',
+        });
+      }
+
+      const effectiveFilename = mediaStore.ensureFilenameExtension(
+        resolvedBase,
+        effectiveMime,
+        `media-${logId}-${idx + 1}`
+      );
+
+      try {
+        const stored = await mediaStore.storeBufferMediaAsync({
+          buffer: fetched.buffer,
+          mimetype: effectiveMime,
+          filename: effectiveFilename,
+          subdir: 'outbound',
+          skipMagicCheck: true,
+        });
+        if (stored && typeof db.updateMessageLogMedia === 'function') {
+          const nextItems = mediaList.map((it, mIdx) =>
+            mIdx === idx
+              ? {
+                  ...it,
+                  url: stored.mediaRef,
+                  sourceUrl: it.sourceUrl || targetUrl,
+                  mimetype: stored.mimetype,
+                  filename: stored.filename,
+                }
+              : it
+          );
+          const primaryItem = nextItems[0] || {};
+          const shouldRefreshContent =
+            logRow.content &&
+            /^\[(?:\d+\s+)?Media:\s*https?:\/\/[^\]]+\]$/i.test(String(logRow.content).trim());
+          const refreshedContent = shouldRefreshContent
+            ? nextItems.length > 1
+              ? `[${nextItems.length} Media: ${primaryItem.filename || primaryItem.url || 'lampiran'}]`
+              : `[Media: ${primaryItem.filename || primaryItem.url}]`
+            : undefined;
+          db.updateMessageLogMedia(logRow.id, {
+            media_url: primaryItem.url || stored.mediaRef,
+            media_mime: primaryItem.mimetype || stored.mimetype,
+            media_filename: primaryItem.filename || stored.filename,
+            media_items: nextItems,
+            ...(refreshedContent !== undefined ? { content: refreshedContent } : {}),
+          });
+        }
+      } catch {
+        // Non-fatal: continue streaming fetched buffer even if disk cache write fails
+      }
+
+      res.setHeader('Content-Type', effectiveMime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        mediaStore.buildContentDisposition(inlineRequested ? 'inline' : 'attachment', effectiveFilename)
+      );
+      res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+      return res.send(fetched.buffer);
+    }
+
+    return res.status(404).json({ success: false, error: 'Lampiran media lokal tidak tersedia' });
   } catch (err) {
     return sendServerError(res, err);
   }

@@ -475,6 +475,51 @@ function updateMessageLogStatus(id, fields = {}) {
 }
 
 
+function updateMessageLogMedia(id, { media_url, media_mime, media_filename, media_items, content } = {}) {
+  if (!id || !isDbOpen()) return null;
+  const db = getDb();
+  const sets = ["updated_at = datetime('now')"];
+  const params = { id: Number(id) };
+
+  if (media_url !== undefined) {
+    sets.push('media_url = @media_url');
+    params.media_url = media_url;
+  }
+  if (media_mime !== undefined) {
+    sets.push('media_mime = @media_mime');
+    params.media_mime = media_mime;
+  }
+  if (media_filename !== undefined) {
+    sets.push('media_filename = @media_filename');
+    params.media_filename = media_filename;
+  }
+  if (Array.isArray(media_items)) {
+    sets.push('media_items_json = @media_items_json');
+    params.media_items_json = JSON.stringify(media_items);
+  }
+  if (content !== undefined) {
+    sets.push('content = @content');
+    params.content = String(content);
+  }
+
+  if (sets.length <= 1) {
+    return getMessageLogById(id);
+  }
+
+  db.prepare(`UPDATE message_logs SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  const updatedRow = db.prepare('SELECT * FROM message_logs WHERE id = ?').get(Number(id)) || null;
+  if (updatedRow && content !== undefined && updatedRow.peer_key) {
+    db.prepare(
+      `UPDATE conversations
+       SET last_message = ?, updated_at = datetime('now')
+       WHERE session_id = ? AND peer_key = ? AND last_log_id = ?`
+    ).run(String(updatedRow.content || '').slice(0, 4000), updatedRow.session_id, updatedRow.peer_key, updatedRow.id);
+  }
+  invalidateGatewaySummaryStatsCache();
+  return hydrateMessageLog(updatedRow);
+}
+
+
 const ACK_STATUS_RANK = {
   queued: 0,
   processing: 1,
@@ -555,6 +600,51 @@ function updateMessageLogByWaId(waMessageId, status, sessionId = null, errorMess
       ).run(updatedRow.status, updatedRow.session_id, updatedRow.peer_key, updatedRow.id);
     }
     syncCampaignRunsFromLog(db, updatedRow.id, updatedRow.status, updatedRow.error_message);
+  }
+  invalidateGatewaySummaryStatsCache();
+  return hydrateMessageLog(updatedRow);
+}
+
+
+function updateMessageLogMedia(id, { media_url, media_mime, media_filename, media_items, content } = {}) {
+  if (!id || !isDbOpen()) return null;
+  const db = getDb();
+  const sets = ["updated_at = datetime('now')"];
+  const params = { id: Number(id) };
+
+  if (media_url !== undefined) {
+    sets.push('media_url = @media_url');
+    params.media_url = media_url;
+  }
+  if (media_mime !== undefined) {
+    sets.push('media_mime = @media_mime');
+    params.media_mime = media_mime;
+  }
+  if (media_filename !== undefined) {
+    sets.push('media_filename = @media_filename');
+    params.media_filename = media_filename;
+  }
+  if (Array.isArray(media_items)) {
+    sets.push('media_items_json = @media_items_json');
+    params.media_items_json = JSON.stringify(media_items);
+  }
+  if (content !== undefined) {
+    sets.push('content = @content');
+    params.content = String(content);
+  }
+
+  if (sets.length <= 1) {
+    return getMessageLogById(id);
+  }
+
+  db.prepare(`UPDATE message_logs SET ${sets.join(', ')} WHERE id = @id`).run(params);
+  const updatedRow = db.prepare('SELECT * FROM message_logs WHERE id = ?').get(Number(id)) || null;
+  if (updatedRow && content !== undefined && updatedRow.peer_key) {
+    db.prepare(
+      `UPDATE conversations
+       SET last_message = ?, updated_at = datetime('now')
+       WHERE session_id = ? AND peer_key = ? AND last_log_id = ?`
+    ).run(String(updatedRow.content || '').slice(0, 4000), updatedRow.session_id, updatedRow.peer_key, updatedRow.id);
   }
   invalidateGatewaySummaryStatsCache();
   return hydrateMessageLog(updatedRow);
@@ -3302,6 +3392,7 @@ module.exports = {
   createMessageLogsBulk,
   updateMessageLogJobIdsBulk,
   updateMessageLogStatus,
+  updateMessageLogMedia,
   updateMessageLogByWaId,
   getMessageLogByWaId,
   getExistingWaIdsSet,

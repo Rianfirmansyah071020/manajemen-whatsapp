@@ -150,6 +150,30 @@ async function parseMultipartBody(req, res, next) {
   }
 
   if (uploadedFiles.length > 0) {
+    if (uploadedFiles.length === 1) {
+      const explicitFieldName = String(
+        parsedBody.filename ??
+          parsedBody.fileName ??
+          parsedBody.file_name ??
+          parsedBody.mediaFilename ??
+          parsedBody.media_filename ??
+          ''
+      ).trim();
+      if (explicitFieldName) {
+        uploadedFiles[0].filename = mediaStore.ensureFilenameExtension(
+          explicitFieldName,
+          uploadedFiles[0].mimetype,
+          'attachment'
+        );
+        const inferredFromExplicit = mediaStore.inferMimeFromFilename(uploadedFiles[0].filename, '');
+        if (
+          inferredFromExplicit &&
+          (!uploadedFiles[0].mimetype || uploadedFiles[0].mimetype === 'application/octet-stream')
+        ) {
+          uploadedFiles[0].mimetype = inferredFromExplicit;
+        }
+      }
+    }
     const existingItems = Array.isArray(parsedBody.mediaItems) ? parsedBody.mediaItems : [];
     parsedBody.mediaItems = [...existingItems, ...uploadedFiles];
   }

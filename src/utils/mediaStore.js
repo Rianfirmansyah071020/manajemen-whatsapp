@@ -183,8 +183,100 @@ function sanitizeFilename(rawName, fallback = 'attachment') {
     .replace(/["'<>|:*?]/g, '_')
     .trim();
   const base = path.basename(normalized).replace(/^\.+/, '').trim();
-  const safe = base.slice(0, 140);
+  let safe = base;
+  if (base.length > 140) {
+    const ext = path.extname(base).slice(0, 12);
+    const stem = base.slice(0, Math.max(1, 140 - ext.length));
+    safe = `${stem}${ext}`;
+  }
   return safe || fallback;
+}
+
+const KNOWN_MEDIA_EXTENSIONS = new Set([
+  ...Object.keys(EXT_TO_MIME),
+  '.opus',
+  '.tsv',
+  '.ppt',
+  '.rar',
+  '.7z',
+  '.odt',
+  '.ods',
+  '.odp',
+  '.rtf',
+  '.vcf',
+  '.ics',
+  '.heic',
+  '.avif',
+  '.bmp',
+  '.tif',
+  '.tiff',
+]);
+
+function extractFilenameFromUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw || raw.startsWith('local://')) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    let pathname = parsed.pathname || '';
+    try {
+      pathname = decodeURIComponent(pathname);
+    } catch {
+      // Keep raw pathname when percent-encoding is malformed
+    }
+    const seg = path.posix.basename(pathname.replace(/\\/g, '/')).trim();
+    if (!seg || seg === '.' || seg === '..') return '';
+    const ext = path.extname(seg).toLowerCase();
+    if (!ext || !KNOWN_MEDIA_EXTENSIONS.has(ext)) return '';
+    const stem = seg.slice(0, seg.length - ext.length).trim();
+    if (!stem) return '';
+    const clean = sanitizeFilename(seg, '');
+    if (!clean || clean === 'attachment') return '';
+    return clean;
+  } catch {
+    return '';
+  }
+}
+
+function parseContentDispositionFilename(headerVal) {
+  const raw = String(headerVal || '').trim();
+  if (!raw) return '';
+  const extMatch = raw.match(/filename\*\s*=\s*(?:UTF-8''|utf-8''|)([^;\r\n]+)/i);
+  if (extMatch && extMatch[1]) {
+    const token = extMatch[1].trim().replace(/^["']|["']$/g, '');
+    let decoded = token;
+    try {
+      decoded = decodeURIComponent(token);
+    } catch {
+      // Keep raw token if percent-encoding is malformed
+    }
+    const clean = sanitizeFilename(decoded, '');
+    if (clean && clean !== 'attachment') return clean;
+  }
+  const quotedMatch = raw.match(/filename\s*=\s*"([^"\r\n]+)"/i);
+  if (quotedMatch && quotedMatch[1]) {
+    const clean = sanitizeFilename(quotedMatch[1], '');
+    if (clean && clean !== 'attachment') return clean;
+  }
+  const unquotedMatch = raw.match(/filename\s*=\s*([^;\r\n]+)/i);
+  if (unquotedMatch && unquotedMatch[1]) {
+    const clean = sanitizeFilename(unquotedMatch[1].replace(/^['"]|['"]$/g, ''), '');
+    if (clean && clean !== 'attachment') return clean;
+  }
+  return '';
+}
+
+function ensureFilenameExtension(filename, mimetype, fallbackBase = 'attachment') {
+  const clean = sanitizeFilename(filename, '');
+  const mimeExt = MIME_TO_EXT[sanitizeMimeType(mimetype, '')] || '';
+  const validMimeExt = mimeExt && mimeExt !== '.bin' ? mimeExt : '';
+  if (!clean || clean === 'attachment') {
+    return `${fallbackBase}${validMimeExt || '.bin'}`;
+  }
+  if (!path.extname(clean) && validMimeExt) {
+    return `${clean}${validMimeExt}`;
+  }
+  return clean;
 }
 
 function buildContentDisposition(dispositionType, filename) {
@@ -203,7 +295,19 @@ function sanitizeSubdir(subdir) {
 }
 
 function inferMimeFromFilename(filename, fallback = 'application/octet-stream') {
-  const ext = path.extname(String(filename || '')).trim().toLowerCase();
+  const raw = String(filename || '').trim();
+  if (!raw) return fallback;
+  let candidate = raw;
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      candidate = new URL(raw).pathname || raw;
+    } catch {
+      candidate = raw.split(/[?#]/)[0];
+    }
+  } else {
+    candidate = raw.split(/[?#]/)[0];
+  }
+  const ext = path.extname(candidate).trim().toLowerCase();
   return EXT_TO_MIME[ext] || fallback;
 }
 
@@ -265,7 +369,8 @@ function storeBase64Media({ base64, mimetype = 'application/octet-stream', filen
   if (!decoded.ok) return null;
 
   const { buf } = decoded;
-  const ext = inferExtension(filename, safeMime);
+  const effectiveName = ensureFilenameExtension(filename, safeMime, 'attachment');
+  const ext = inferExtension(effectiveName, safeMime);
   const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32);
   const storedName = `${sha}${ext}`;
   const targetDir = path.join(getMediaBaseDir(), folder);
@@ -278,7 +383,7 @@ function storeBase64Media({ base64, mimetype = 'application/octet-stream', filen
   return {
     mediaRef: `local://${folder}/${storedName}`,
     mimetype: safeMime,
-    filename: sanitizeFilename(filename, `attachment${ext}`),
+    filename: effectiveName,
     sizeBytes: buf.length,
     sha256: sha,
   };
@@ -291,13 +396,49 @@ async function storeBase64MediaAsync({ base64, mimetype = 'application/octet-str
   if (!decoded.ok) return null;
 
   const { buf } = decoded;
-  const ext = inferExtension(filename, safeMime);
+  const effectiveName = ensureFilenameExtension(filename, safeMime, 'attachment');
+  const ext = inferExtension(effectiveName, safeMime);
   const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32);
   const storedName = `${sha}${ext}`;
   const written = await writeMediaBufferAsync({
     buf,
     safeMime,
-    safeFilename: sanitizeFilename(filename, `attachment${ext}`),
+    safeFilename: effectiveName,
+    storedName,
+    folder,
+    sha,
+  });
+
+  return {
+    mediaRef: written.mediaRef,
+    mimetype: written.mimetype,
+    filename: written.filename,
+    sizeBytes: written.sizeBytes,
+    sha256: written.sha256,
+  };
+}
+
+async function storeBufferMediaAsync({
+  buffer,
+  mimetype = 'application/octet-stream',
+  filename = 'attachment',
+  subdir = 'outbound',
+  skipMagicCheck = false,
+  strictMagic = null,
+} = {}) {
+  const folder = sanitizeSubdir(subdir);
+  const safeMime = sanitizeMimeType(mimetype);
+  const checked = validateBufferMediaSecurity(buffer, safeMime, { skipMagicCheck, strictMagic });
+  if (!checked.ok) return null;
+
+  const effectiveName = ensureFilenameExtension(filename, safeMime, 'attachment');
+  const ext = inferExtension(effectiveName, safeMime);
+  const sha = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 32);
+  const storedName = `${sha}${ext}`;
+  const written = await writeMediaBufferAsync({
+    buf: buffer,
+    safeMime,
+    safeFilename: effectiveName,
     storedName,
     folder,
     sha,
@@ -456,8 +597,17 @@ async function resolveOutboundMediaItems(body = {}, options = {}) {
     const rawRef =
       raw.mediaRef ?? (typeof rawUrl === 'string' && rawUrl.startsWith('local://') ? rawUrl : null);
     const rawBase64 = raw.mediaBase64 ?? raw.media_base64 ?? raw.base64;
+    const rawFilename =
+      raw.filename ??
+      raw.fileName ??
+      raw.file_name ??
+      raw.mediaFilename ??
+      raw.media_filename ??
+      (rawList.length === 1
+        ? body?.filename ?? body?.fileName ?? body?.file_name ?? body?.mediaFilename ?? body?.media_filename
+        : undefined);
     const mime = raw.mimetype ? sanitizeMimeType(raw.mimetype, '') : '';
-    const fname = raw.filename ? sanitizeFilename(raw.filename) : null;
+    const fname = rawFilename ? sanitizeFilename(rawFilename, '') : null;
 
     if (rawRef) {
       const cleanRef = String(rawRef).trim();
@@ -505,14 +655,23 @@ async function resolveOutboundMediaItems(body = {}, options = {}) {
           return { ok: false, code: 400, error: `URL media tidak valid atau ditolak: ${check.reason}` };
         }
       }
-      if (mime && !isAllowedMediaMime(mime)) {
-        return { ok: false, code: 400, error: `Tipe media "${mime}" tidak diizinkan` };
+      const urlFilename = extractFilenameFromUrl(cleanUrl);
+      const effectiveName = fname
+        ? ensureFilenameExtension(fname, mime || inferMimeFromFilename(urlFilename || cleanUrl, ''))
+        : urlFilename || null;
+      const effectiveMime =
+        (mime && mime !== 'application/octet-stream' ? mime : '') ||
+        inferMimeFromFilename(effectiveName || cleanUrl, '') ||
+        mime ||
+        null;
+      if (effectiveMime && !isAllowedMediaMime(effectiveMime)) {
+        return { ok: false, code: 400, error: `Tipe media "${effectiveMime}" tidak diizinkan` };
       }
       prepared.push({
         kind: 'url',
         url: cleanUrl,
-        mimetype: mime || null,
-        filename: fname || null,
+        mimetype: effectiveMime,
+        filename: effectiveName,
         ...(itemCaption !== undefined ? { caption: itemCaption } : {}),
       });
       continue;
@@ -541,10 +700,7 @@ async function resolveOutboundMediaItems(body = {}, options = {}) {
           error: `Total ukuran seluruh lampiran melebihi batas (${Math.round(maxTotalBytes / (1024 * 1024))} MB)`,
         };
       }
-      const safeName = sanitizeFilename(
-        fname || 'attachment',
-        `attachment${inferExtension(fname, effectiveBufMime)}`
-      );
+      const safeName = ensureFilenameExtension(fname, effectiveBufMime, 'attachment');
       const ext = inferExtension(safeName, effectiveBufMime);
       const sha = crypto.createHash('sha256').update(rawBuffer).digest('hex').slice(0, 32);
       prepared.push({
@@ -597,10 +753,7 @@ async function resolveOutboundMediaItems(body = {}, options = {}) {
           error: `Total ukuran seluruh lampiran melebihi batas (${Math.round(maxTotalBytes / (1024 * 1024))} MB)`,
         };
       }
-      const safeName = sanitizeFilename(
-        fname || 'attachment',
-        `attachment${inferExtension(fname, effectiveBase64Mime)}`
-      );
+      const safeName = ensureFilenameExtension(fname, effectiveBase64Mime, 'attachment');
       const ext = inferExtension(safeName, effectiveBase64Mime);
       const sha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32);
       prepared.push({
@@ -1073,6 +1226,9 @@ module.exports = {
   getMediaBaseDir,
   sanitizeMimeType,
   sanitizeFilename,
+  extractFilenameFromUrl,
+  parseContentDispositionFilename,
+  ensureFilenameExtension,
   buildContentDisposition,
   isAllowedMediaMime,
   inferMimeFromFilename,
@@ -1080,6 +1236,7 @@ module.exports = {
   verifyMagicBytes,
   storeBase64Media,
   storeBase64MediaAsync,
+  storeBufferMediaAsync,
   resolveLocalMediaPath,
   deleteLocalMediaFiles,
   pruneOldMediaFiles,

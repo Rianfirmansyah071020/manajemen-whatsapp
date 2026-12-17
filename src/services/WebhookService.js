@@ -7,6 +7,7 @@ const net = require('net');
 const tls = require('tls');
 const db = require('../config/db');
 const { appendFileLog } = require('../utils/logger');
+const mediaStore = require('../utils/mediaStore');
 
 const ORIGINAL_GLOBAL_FETCH = globalThis.fetch;
 
@@ -865,6 +866,8 @@ class WebhookService {
 
         const mimetype =
           String(res.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
+        const dispositionFilename =
+          mediaStore.parseContentDispositionFilename(res.headers.get('content-disposition')) || null;
         if (!res.body || typeof res.body.getReader !== 'function') {
           const buf = Buffer.from(await res.arrayBuffer());
           if (buf.length > maxBytes) {
@@ -872,7 +875,7 @@ class WebhookService {
             err.nonRetryable = true;
             throw err;
           }
-          return { buffer: buf, mimetype, url: currentUrl };
+          return { buffer: buf, mimetype, url: currentUrl, filename: dispositionFilename };
         }
 
         const reader = res.body.getReader();
@@ -895,7 +898,7 @@ class WebhookService {
         } finally {
           reader.cancel().catch(() => {});
         }
-        return { buffer: Buffer.concat(chunks), mimetype, url: currentUrl };
+        return { buffer: Buffer.concat(chunks), mimetype, url: currentUrl, filename: dispositionFilename };
       } finally {
         clearTimeout(timer);
       }

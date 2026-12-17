@@ -479,7 +479,7 @@ class SessionManager {
     this.authReadyTimers.set(sessionId, { probeTimer, timeoutTimer });
   }
 
-  async _buildMessageMedia(spec = {}) {
+  async _buildMessageMediaWithMeta(spec = {}) {
     const rawUrl = spec.mediaUrl || (spec.url && !String(spec.url).startsWith('local://') ? spec.url : null);
     const rawRef = spec.mediaRef || (spec.url && String(spec.url).startsWith('local://') ? spec.url : null);
     const rawBase64 = spec.mediaBase64 || spec.base64;
@@ -502,10 +502,19 @@ class SessionManager {
           err.nonRetryable = true;
           throw err;
         }
+        const urlExtractedName = mediaStore.extractFilenameFromUrl(fetched.url || rawUrl);
+        const specMime = spec.mimetype ? mediaStore.sanitizeMimeType(spec.mimetype, '') : '';
+        const rawSpecName = spec.filename ? mediaStore.sanitizeFilename(spec.filename, '') : '';
+        const resolvedBaseName =
+          rawSpecName && rawSpecName !== 'attachment' && rawSpecName !== urlExtractedName
+            ? rawSpecName
+            : fetched.filename || rawSpecName || urlExtractedName || '';
         const guessedMime =
-          spec.mimetype ||
+          (specMime && specMime !== 'application/octet-stream' ? specMime : '') ||
+          (fetchedMime && fetchedMime !== 'application/octet-stream' ? fetchedMime : '') ||
+          mediaStore.inferMimeFromFilename(resolvedBaseName || fetched.url || rawUrl, '') ||
+          specMime ||
           fetchedMime ||
-          mediaStore.inferMimeFromFilename(spec.filename || fetched.url || rawUrl) ||
           'application/octet-stream';
         const magicCheckMime = guessedMime === 'application/octet-stream' ? 'application/pdf' : guessedMime;
         if (!mediaStore.verifyMagicBytes(fetched.buffer, magicCheckMime, false)) {
@@ -515,11 +524,19 @@ class SessionManager {
           err.nonRetryable = true;
           throw err;
         }
-        return new MessageMedia(
-          guessedMime,
-          fetched.buffer.toString('base64'),
-          spec.filename || 'attachment'
-        );
+        const effectiveFilename = mediaStore.ensureFilenameExtension(resolvedBaseName, guessedMime, 'attachment');
+        return {
+          media: new MessageMedia(
+            guessedMime,
+            fetched.buffer.toString('base64'),
+            effectiveFilename
+          ),
+          fetchedBuffer: fetched.buffer,
+          resolvedMime: guessedMime,
+          resolvedFilename: effectiveFilename,
+          originalUrl: rawUrl,
+          isRemoteUrl: true,
+        };
       } catch (fetchErr) {
         if (
           fetchErr?.nonRetryable === undefined &&
@@ -539,18 +556,44 @@ class SessionManager {
         throw err;
       }
       const buffer = await fs.promises.readFile(resolvedPath);
+      const specMime = spec.mimetype ? mediaStore.sanitizeMimeType(spec.mimetype, '') : '';
       const inferredMime =
-        spec.mimetype || mediaStore.inferMimeFromFilename(spec.filename || resolvedPath) || 'application/octet-stream';
-      return new MessageMedia(
+        (specMime && specMime !== 'application/octet-stream' ? specMime : '') ||
+        mediaStore.inferMimeFromFilename(spec.filename || resolvedPath, '') ||
+        specMime ||
+        'application/octet-stream';
+      const effectiveFilename = mediaStore.ensureFilenameExtension(
+        spec.filename || path.basename(resolvedPath),
         inferredMime,
-        buffer.toString('base64'),
-        spec.filename || path.basename(resolvedPath)
+        'attachment'
       );
+      return {
+        media: new MessageMedia(inferredMime, buffer.toString('base64'), effectiveFilename),
+        fetchedBuffer: null,
+        resolvedMime: inferredMime,
+        resolvedFilename: effectiveFilename,
+        originalUrl: rawRef,
+        isRemoteUrl: false,
+      };
     }
     if (rawBase64 && spec.mimetype) {
-      return new MessageMedia(spec.mimetype, rawBase64, spec.filename || 'attachment');
+      const safeMime = mediaStore.sanitizeMimeType(spec.mimetype);
+      const effectiveFilename = mediaStore.ensureFilenameExtension(spec.filename, safeMime, 'attachment');
+      return {
+        media: new MessageMedia(safeMime, rawBase64, effectiveFilename),
+        fetchedBuffer: null,
+        resolvedMime: safeMime,
+        resolvedFilename: effectiveFilename,
+        originalUrl: null,
+        isRemoteUrl: false,
+      };
     }
     return null;
+  }
+
+  async _buildMessageMedia(spec = {}) {
+    const built = await this._buildMessageMediaWithMeta(spec);
+    return built ? built.media : null;
   }
 
   _collectMediaSpecs(payload = {}) {
@@ -2714,7 +2757,7 @@ class SessionManager {
 
     let sentMsg;
     const sentIds = [];
-    const existingLog =
+    let existingLog =
       payload.logId && (typeof db.isDbOpen !== 'function' || db.isDbOpen())
         ? db.getMessageLogById(payload.logId)
         : null;
@@ -2764,16 +2807,88 @@ class SessionManager {
         if (resumeIdx > 0) {
           for (const prevId of alreadySentMediaIds) sentIds.push(prevId);
         }
+        const workingMediaItems =
+          Array.isArray(existingLog?.media_items) && existingLog.media_items.length === mediaSpecs.length
+            ? existingLog.media_items.map((it) => ({ ...it }))
+            : mediaSpecs.map((sp) => ({
+                url: sp.mediaRef || sp.mediaUrl || sp.url || null,
+                mimetype: sp.mimetype || null,
+                filename: sp.filename || null,
+                ...(sp.caption !== undefined ? { caption: sp.caption } : {}),
+              }));
         for (let i = resumeIdx; i < mediaSpecs.length; i += 1) {
-          const spec = mediaSpecs[i];
-          const media = await this._buildMessageMedia(spec);
-          if (!media) {
+          const rawSpec = mediaSpecs[i];
+          const cachedItem = workingMediaItems[i];
+          const hasCachedLocal =
+            cachedItem?.url &&
+            String(cachedItem.url).startsWith('local://') &&
+            Boolean(mediaStore.resolveLocalMediaPath(cachedItem.url));
+          const effectiveSpec =
+            hasCachedLocal && !(rawSpec.mediaRef || String(rawSpec.url || '').startsWith('local://'))
+              ? {
+                  ...rawSpec,
+                  mediaRef: cachedItem.url,
+                  mediaUrl: undefined,
+                  url: cachedItem.url,
+                  mimetype: cachedItem.mimetype || rawSpec.mimetype,
+                  filename: cachedItem.filename || rawSpec.filename,
+                }
+              : rawSpec;
+          const built = await this._buildMessageMediaWithMeta(effectiveSpec);
+          if (!built || !built.media) {
             const err = new Error('Lampiran media tidak valid atau kosong');
             err.nonRetryable = true;
             throw err;
           }
-          const itemCaption = spec.caption !== undefined ? spec.caption : i === 0 ? sharedCaption : '';
-          const msgRes = await client.sendMessage(chatId, media, {
+          if (
+            built.isRemoteUrl &&
+            built.fetchedBuffer &&
+            payload.logId &&
+            (typeof db.isDbOpen !== 'function' || db.isDbOpen()) &&
+            typeof db.updateMessageLogMedia === 'function'
+          ) {
+            try {
+              const stored = await mediaStore.storeBufferMediaAsync({
+                buffer: built.fetchedBuffer,
+                mimetype: built.resolvedMime,
+                filename: built.resolvedFilename,
+                subdir: 'outbound',
+                skipMagicCheck: true,
+              });
+              if (stored) {
+                const prevItem =
+                  workingMediaItems[i] && typeof workingMediaItems[i] === 'object' ? workingMediaItems[i] : {};
+                workingMediaItems[i] = {
+                  ...prevItem,
+                  url: stored.mediaRef,
+                  sourceUrl: prevItem.sourceUrl || built.originalUrl,
+                  mimetype: stored.mimetype,
+                  filename: stored.filename,
+                };
+                const primaryItem = workingMediaItems[0] || workingMediaItems[i];
+                const shouldRefreshContent =
+                  existingLog?.content &&
+                  /^\[(?:\d+\s+)?Media:\s*https?:\/\/[^\]]+\]$/i.test(String(existingLog.content).trim());
+                const refreshedContent = shouldRefreshContent
+                  ? workingMediaItems.length > 1
+                    ? `[${workingMediaItems.length} Media: ${primaryItem.filename || primaryItem.url || 'lampiran'}]`
+                    : `[Media: ${primaryItem.filename || primaryItem.url}]`
+                  : undefined;
+                const updatedLog = db.updateMessageLogMedia(payload.logId, {
+                  media_url: primaryItem.url,
+                  media_mime: primaryItem.mimetype || null,
+                  media_filename: primaryItem.filename || null,
+                  media_items: workingMediaItems,
+                  ...(refreshedContent !== undefined ? { content: refreshedContent } : {}),
+                });
+                if (updatedLog) existingLog = updatedLog;
+              }
+            } catch {
+              // Local caching is best-effort and must not block WhatsApp delivery.
+            }
+          }
+          const itemCaption = rawSpec.caption !== undefined ? rawSpec.caption : i === 0 ? sharedCaption : '';
+          const msgRes = await client.sendMessage(chatId, built.media, {
             ...baseSendOptions,
             caption: itemCaption,
           });

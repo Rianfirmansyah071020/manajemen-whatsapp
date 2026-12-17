@@ -12,12 +12,17 @@ function hasExplicitDataEncryptionKey() {
 }
 
 function resolvePreviousSecretInputs() {
-  const raw = String(process.env.PREVIOUS_DATA_ENCRYPTION_KEY || '').trim();
-  if (!raw) return [];
+  const combinedRaw = [
+    String(process.env.PREVIOUS_DATA_ENCRYPTION_KEY || '').trim(),
+    String(process.env.IMPORT_ALLOWED_DECRYPTION_KEYS || '').trim(),
+  ]
+    .filter(Boolean)
+    .join(',');
+  if (!combinedRaw) return [];
   const primary = resolveMasterSecretInput();
   return Array.from(
     new Set(
-      raw
+      combinedRaw
         .split(',')
         .map((s) => s.trim())
         .filter((s) => Boolean(s) && s !== primary)
@@ -254,10 +259,31 @@ function decryptBinaryBuffer(inputBuffer, secretOverride = null) {
     decipher.setAuthTag(authTag);
     return Buffer.concat([decipher.update(encrypted), decipher.final()]);
   };
+
+  const candidates = Array.isArray(secretOverride)
+    ? secretOverride.map((s) => String(s || '').trim()).filter(Boolean)
+    : secretOverride !== null && secretOverride !== undefined && String(secretOverride).trim()
+      ? [String(secretOverride).trim()]
+      : null;
+
+  if (candidates && candidates.length > 0) {
+    let lastErr = null;
+    for (const candidate of candidates) {
+      try {
+        return decryptWith(candidate);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    const safeErr = new Error('Gagal mendekripsi arsip backup: kunci dekripsi tidak cocok atau data rusak');
+    safeErr.statusCode = 400;
+    safeErr.cause = lastErr;
+    throw safeErr;
+  }
+
   try {
-    return decryptWith(secretOverride);
+    return decryptWith(null);
   } catch (err) {
-    if (secretOverride !== null) throw err;
     for (const prevSecret of resolvePreviousSecretInputs()) {
       try {
         return decryptWith(prevSecret);
@@ -265,7 +291,10 @@ function decryptBinaryBuffer(inputBuffer, secretOverride = null) {
         // Try next keyring secret
       }
     }
-    throw err;
+    const safeErr = new Error('Gagal mendekripsi arsip backup: kunci dekripsi tidak cocok atau data rusak');
+    safeErr.statusCode = 400;
+    safeErr.cause = err;
+    throw safeErr;
   }
 }
 

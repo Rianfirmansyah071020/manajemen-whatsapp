@@ -20,6 +20,7 @@ const { debounce, escapeHtml, promptDialogValue } = window.GwUtils;
 
 const contactsTracker = createRequestTracker();
 const groupsTracker = createRequestTracker();
+const blockedTracker = createRequestTracker();
 let pendingContactTabularImport = null;
 let lastInvalidImportCsv = '';
 
@@ -388,6 +389,13 @@ export async function refreshTargetPickersIfSessionMatches(sid) {
   }
 }
 
+function formatBlockedSourceBadge(source) {
+  if (source === 'opt_out_and_wa') return { label: 'Opt-Out + Blokir WA', cls: 'app-badge-amber' };
+  if (source === 'whatsapp_block') return { label: 'Blokir WhatsApp', cls: 'app-badge-indigo' };
+  if (source === 'opt_out') return { label: 'Opt-Out CRM', cls: 'app-badge-amber' };
+  return { label: source || 'opt_out', cls: 'app-badge-amber' };
+}
+
 export async function refreshBlockedContactsCount(sid = '') {
   const targetSid = sid || byId('contactsSessionSelect')?.value || state.sessions[0]?.session_id || '';
   const countBadge = byId('blockedContactsTabCount');
@@ -396,12 +404,16 @@ export async function refreshBlockedContactsCount(sid = '') {
     countBadge.textContent = '0';
     return;
   }
+  const token = blockedTracker.next();
   try {
-    const res = await apiFetch(`/api/sessions/${encodeURIComponent(targetSid)}/contacts/blocked`);
+    const res = await apiFetch(`/api/sessions/${encodeURIComponent(targetSid)}/contacts/blocked`, {
+      signal: blockedTracker.signal(),
+    });
+    if (!blockedTracker.isLatest(token)) return;
     const rows = Array.isArray(res.data) ? res.data : [];
     countBadge.textContent = String(rows.length);
   } catch {
-    // Keep existing badge text if live blocked check cannot run right now.
+    // Aborted or unavailable; keep existing badge text quietly.
   }
 }
 
@@ -444,34 +456,61 @@ export async function loadBlockedContactsList() {
     if (countBadge) countBadge.textContent = '0';
     return;
   }
+  const token = blockedTracker.next();
   try {
-    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/blocked`);
+    const res = await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/blocked`, {
+      signal: blockedTracker.signal(),
+    });
+    if (!blockedTracker.isLatest(token)) return;
     const rows = Array.isArray(res.data) ? res.data : [];
+    const meta = res.meta || {};
     if (countBadge) countBadge.textContent = String(rows.length);
+
+    const noticeHtml =
+      meta.waSynced === false && meta.warning
+        ? `<div class="app-subcard px-3.5 py-2.5 flex items-center gap-2 text-xs app-text-secondary">
+             <i data-lucide="info" class="w-4 h-4 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
+             <span>${escapeHtml(meta.warning)}</span>
+           </div>`
+        : '';
+
     if (rows.length === 0) {
-      container.innerHTML =
-        '<p class="text-xs app-text-muted py-6 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Tidak ada kontak Opt-Out atau diblokir pada sesi ini.</p>';
+      container.innerHTML = `
+        ${noticeHtml}
+        <p class="text-xs app-text-muted py-6 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Tidak ada kontak Opt-Out atau diblokir pada sesi ini.</p>`;
+      refreshIcons(container);
       return;
     }
+
     container.innerHTML = `
+      ${noticeHtml}
       <div class="app-table-wrap app-scroll-thin">
         <table class="app-table">
           <thead><tr><th>Nama</th><th>Nomor WA</th><th>Sumber</th><th>Aksi</th></tr></thead>
           <tbody>
             ${rows
-              .map(
-                (r) => `<tr>
+              .map((r) => {
+                const phone = r.phone_number || r.number || '';
+                const contactId = Number.isFinite(Number(r.contact_id))
+                  ? Number(r.contact_id)
+                  : Number.isFinite(Number(r.id))
+                    ? Number(r.id)
+                    : 0;
+                const badge = formatBlockedSourceBadge(r.source);
+                return `<tr>
                   <td class="font-semibold app-text-primary">${escapeHtml(r.name || '-')}</td>
-                  <td class="font-mono text-xs">${escapeHtml(r.phone_number || r.id || '-')}</td>
-                  <td><span class="app-badge app-badge-amber text-[11px]">${escapeHtml(r.source || 'opt_out')}</span></td>
-                  <td><button type="button" data-unblock-contact="${escapeHtml(r.phone_number || '')}" data-contact-id="${Number(r.id || 0)}" class="app-btn app-btn-xs app-btn-secondary">Aktifkan / Buka Blokir</button></td>
-                </tr>`
-              )
+                  <td class="font-mono text-xs">${escapeHtml(phone || r.id || '-')}</td>
+                  <td><span class="app-badge ${badge.cls} text-[11px]">${escapeHtml(badge.label)}</span></td>
+                  <td><button type="button" data-unblock-contact="${escapeHtml(phone)}" data-contact-id="${contactId}" data-wa-blocked="${r.wa_blocked ? '1' : '0'}" class="app-btn app-btn-xs app-btn-secondary">Aktifkan / Buka Blokir</button></td>
+                </tr>`;
+              })
               .join('')}
           </tbody>
         </table>
       </div>`;
+    refreshIcons(container);
   } catch (err) {
+    if (err?.isAborted || err?.name === 'AbortError' || !blockedTracker.isLatest(token)) return;
     container.innerHTML = `<p class="text-xs text-[var(--danger-text)] py-4">${escapeHtml(err.message)}</p>`;
   }
 }
@@ -566,6 +605,7 @@ export function bindContactEvents() {
     const sid = byId('contactsSessionSelect')?.value;
     const peer = unblockBtn.dataset.unblockContact;
     const contactId = Number(unblockBtn.dataset.contactId || 0);
+    const waBlocked = unblockBtn.dataset.waBlocked === '1';
     if (!sid || !peer) return;
     unblockBtn.disabled = true;
     try {
@@ -575,13 +615,15 @@ export function bindContactEvents() {
           method: 'PATCH',
           body: JSON.stringify({ is_opted_out: false }),
         });
-        try {
-          await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/block`, {
-            method: 'POST',
-            body: JSON.stringify({ peer, block: false }),
-          });
-        } catch (err) {
-          waErr = err;
+        if (waBlocked) {
+          try {
+            await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/block`, {
+              method: 'POST',
+              body: JSON.stringify({ peer, block: false }),
+            });
+          } catch (err) {
+            waErr = err;
+          }
         }
       } else {
         await apiFetch(`/api/sessions/${encodeURIComponent(sid)}/contacts/block`, {

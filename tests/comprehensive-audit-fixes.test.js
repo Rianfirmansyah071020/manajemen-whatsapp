@@ -280,6 +280,35 @@ test('Audit Fixes Integration: DB bugs, Security/RBAC, QueueService.totals.pause
     const blockedJson = await blockedRes.json();
     assert.equal(blockedJson.data.length, 1);
     assert.equal(blockedJson.data[0].number, '628111111111');
+    assert.equal(blockedJson.data[0].phone_number, '628111111111');
+    assert.equal(blockedJson.data[0].is_opted_out, true);
+    assert.equal(blockedJson.data[0].wa_blocked, true);
+    assert.equal(blockedJson.data[0].source, 'opt_out_and_wa');
+
+    // Disconnected session MUST NOT throw 409 Conflict; returns 200 with DB Opt-Out contacts + meta
+    db.createSession({
+      session_id: 's-audit-disc',
+      account_name: 'Sesi Terputus',
+      api_key: 'audit-key-disc',
+      status: 'disconnected',
+    });
+    db.upsertSessionContact({
+      session_id: 's-audit-disc',
+      phone_number: '628777888999',
+      name: 'Kontak Opt-Out Offline',
+      is_opted_out: true,
+    });
+    const discBlockedRes = await fetch(`${baseUrl}/api/sessions/s-audit-disc/contacts/blocked`, {
+      headers: { Cookie: adminCookie },
+    });
+    assert.equal(discBlockedRes.status, 200);
+    const discBlockedJson = await discBlockedRes.json();
+    assert.equal(discBlockedJson.data.length, 1);
+    assert.equal(discBlockedJson.data[0].phone_number, '628777888999');
+    assert.equal(discBlockedJson.data[0].source, 'opt_out');
+    assert.ok(discBlockedJson.data[0].contact_id > 0);
+    assert.equal(discBlockedJson.data[0].wa_blocked, false);
+    assert.equal(discBlockedJson.meta.waSynced, false);
 
     // Search q='100%' must match literal 100% and NOT 'Pasien 1000'
     db.upsertSessionContact({

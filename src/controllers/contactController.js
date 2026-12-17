@@ -951,10 +951,90 @@ async function listBlockedContacts(req, res) {
   try {
     const { sessionId } = req.params;
     if (!requireSessionOr404(sessionId, res)) return undefined;
-    const list = await SessionManager.getWaBlockedContacts(sessionId);
-    return res.json({ success: true, data: list });
+
+    const optOutRows =
+      typeof db.listOptedOutSessionContacts === 'function'
+        ? db.listOptedOutSessionContacts(sessionId)
+        : [];
+    const waResult =
+      typeof SessionManager.getWaBlockedContactsSafe === 'function'
+        ? await SessionManager.getWaBlockedContactsSafe(sessionId)
+        : {
+            contacts: await SessionManager.getWaBlockedContacts(sessionId),
+            waConnected: true,
+            waSynced: true,
+            driverType: 'wwebjs',
+            warning: null,
+          };
+
+    const mergedMap = new Map();
+    const addEntry = (rawKey, patch) => {
+      const norm = normalizePhoneDigits(rawKey) || String(rawKey || '').trim();
+      if (!norm) return;
+      const prev = mergedMap.get(norm);
+      if (!prev) {
+        mergedMap.set(norm, {
+          id: patch.id || norm,
+          contact_id: Number(patch.contact_id || 0),
+          number: norm,
+          phone_number: norm,
+          name: patch.name || '',
+          source: patch.source || 'opt_out',
+          notes: patch.notes || null,
+          is_opted_out: Boolean(patch.is_opted_out),
+          wa_blocked: Boolean(patch.wa_blocked),
+        });
+        return;
+      }
+      prev.contact_id = prev.contact_id || Number(patch.contact_id || 0);
+      prev.name = prev.name || patch.name || '';
+      prev.notes = prev.notes || patch.notes || null;
+      prev.is_opted_out = prev.is_opted_out || Boolean(patch.is_opted_out);
+      prev.wa_blocked = prev.wa_blocked || Boolean(patch.wa_blocked);
+      if (patch.wa_blocked && patch.id) prev.id = patch.id;
+      if (prev.is_opted_out && prev.wa_blocked) prev.source = 'opt_out_and_wa';
+      else if (prev.wa_blocked) prev.source = 'whatsapp_block';
+      else prev.source = 'opt_out';
+    };
+
+    for (const row of optOutRows) {
+      addEntry(row.phone_number, {
+        id: row.id,
+        contact_id: Number(row.id || 0),
+        name: row.name || '',
+        notes: row.notes || null,
+        source: 'opt_out',
+        is_opted_out: true,
+        wa_blocked: false,
+      });
+    }
+
+    for (const waItem of Array.isArray(waResult.contacts) ? waResult.contacts : []) {
+      const rawPhone = waItem.phone_number || waItem.number || String(waItem.id || '').split('@')[0];
+      addEntry(rawPhone, {
+        id: waItem.id || rawPhone,
+        contact_id: 0,
+        name: waItem.name || '',
+        source: 'whatsapp_block',
+        is_opted_out: false,
+        wa_blocked: true,
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: Array.from(mergedMap.values()),
+      meta: {
+        waConnected: Boolean(waResult.waConnected),
+        waSynced: Boolean(waResult.waSynced),
+        driverType: waResult.driverType || 'wwebjs',
+        optOutCount: optOutRows.length,
+        waBlockedCount: Array.isArray(waResult.contacts) ? waResult.contacts.length : 0,
+        warning: waResult.warning || null,
+      },
+    });
   } catch (err) {
-    return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
+    return sendServerError(res, err);
   }
 }
 

@@ -3212,11 +3212,67 @@ class SessionManager {
     }
     if (typeof client.getBlockedContacts !== 'function') return [];
     const list = await client.getBlockedContacts();
-    return (Array.isArray(list) ? list : []).map((c) => ({
-      id: c.id?._serialized || '',
-      number: c.number || String(c.id?.user || ''),
-      name: c.name || c.pushname || '',
-    }));
+    return (Array.isArray(list) ? list : []).map((c) => {
+      const rawNum = c.number || String(c.id?.user || '');
+      const phone = normalizePhoneDigits(rawNum) || rawNum;
+      return {
+        id: c.id?._serialized || '',
+        number: phone,
+        phone_number: phone,
+        name: c.name || c.pushname || '',
+        source: 'whatsapp_block',
+        wa_blocked: true,
+      };
+    });
+  }
+
+  async getWaBlockedContactsSafe(sessionId) {
+    const sessionRow =
+      typeof db.isDbOpen !== 'function' || db.isDbOpen() ? db.getSessionById(sessionId) : null;
+    const driverType = String(sessionRow?.driver_type || 'wwebjs');
+    const state = this.getState(sessionId);
+    const effectiveStatus = state?.status || sessionRow?.status || 'disconnected';
+
+    if (driverType === 'cloud_api') {
+      return {
+        contacts: [],
+        waConnected: effectiveStatus === 'connected',
+        waSynced: false,
+        driverType,
+        warning:
+          'Driver Meta Cloud API tidak menyediakan daftar blokir WhatsApp Web; menampilkan kontak Opt-Out dari CRM.',
+      };
+    }
+
+    const client = this.clients.get(sessionId);
+    if (!client || state.status !== 'connected') {
+      return {
+        contacts: [],
+        waConnected: false,
+        waSynced: false,
+        driverType,
+        warning: `Sesi "${sessionId}" belum terhubung ke WhatsApp Web; menampilkan daftar Opt-Out lokal yang tersimpan.`,
+      };
+    }
+
+    try {
+      const contacts = await this.getWaBlockedContacts(sessionId);
+      return {
+        contacts,
+        waConnected: true,
+        waSynced: true,
+        driverType,
+        warning: null,
+      };
+    } catch (err) {
+      return {
+        contacts: [],
+        waConnected: false,
+        waSynced: false,
+        driverType,
+        warning: err?.message || 'Gagal menyinkronkan daftar blokir dari WhatsApp',
+      };
+    }
   }
 
   async editMessage(sessionId, waMessageId, newContent) {

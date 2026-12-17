@@ -490,7 +490,23 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: '010',
+    name: 'backup_archive_metadata_and_sha256',
+    up(db) {
+      addColumnIfMissing(db, 'backup_history', 'format', "TEXT NOT NULL DEFAULT 'db.gz'");
+      addColumnIfMissing(db, 'backup_history', 'sha256', 'TEXT');
+      addColumnIfMissing(db, 'backup_history', 'schema_version', 'TEXT');
+      addColumnIfMissing(db, 'backup_history', 'app_version', 'TEXT');
+      addColumnIfMissing(db, 'backup_history', 'manifest_json', 'TEXT');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_backup_history_sha256 ON backup_history(sha256)');
+    },
+  },
 ];
+
+function getLatestMigrationVersion() {
+  return MIGRATIONS.length > 0 ? String(MIGRATIONS[MIGRATIONS.length - 1].version) : '000';
+}
 
 function computeMigrationChecksum(m) {
   return crypto.createHash('sha256').update(`${m.version}:${m.name}:${m.up.toString()}`).digest('hex').slice(0, 16);
@@ -546,6 +562,7 @@ function listAppliedMigrations(db) {
 
 module.exports = {
   MIGRATIONS,
+  getLatestMigrationVersion,
   runMigrations,
   listAppliedMigrations,
 };

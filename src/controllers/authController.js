@@ -1140,4 +1140,5 @@ module.exports = {
   loginIpLimiter,
   registerLimiter,
   enforceLoginIpLimit,
+  setAuthCookie,
 };

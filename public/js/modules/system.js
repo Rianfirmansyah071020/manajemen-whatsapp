@@ -10,7 +10,7 @@ import {
   showToast,
   syncPaginationBar,
 } from './ui.js';
-import { apiFetch, downloadAuthorizedFile } from './api.js';
+import { apiFetch, downloadAuthorizedFile, uploadAuthorizedFormData } from './api.js';
 import { loadSessions } from './sessions.js';
 import { renderRegistrationPolicyUi } from './home.js';
 import { loadInboxUnreadSummary } from './history.js';
@@ -479,18 +479,30 @@ async function loadBackupHistory() {
     container.innerHTML = rows
       .map((b) => {
         const kb = Math.max(1, Math.round(Number(b.size_bytes || 0) / 1024));
-        const encBadge = b.encrypted
-          ? '<span class="app-badge app-badge-emerald text-[11px]">AES-256</span>'
-          : '<span class="app-badge app-badge-neutral text-[11px]">GZIP</span>';
+        const fmt = b.format || (b.encrypted ? 'db.gz.enc' : 'db.gz');
+        const fmtBadge =
+          fmt === 'db.gz.enc' || b.encrypted
+            ? '<span class="app-badge app-badge-emerald text-[11px]">AES-256</span>'
+            : fmt === 'db'
+              ? '<span class="app-badge app-badge-indigo text-[11px]">SQLite</span>'
+              : '<span class="app-badge app-badge-neutral text-[11px]">GZIP</span>';
+        const triggerBadge =
+          b.trigger_type === 'pre_import'
+            ? '<span class="app-badge app-badge-amber text-[11px]">Safety Pre-Import</span>'
+            : b.trigger_type === 'pre_restore'
+              ? '<span class="app-badge app-badge-amber text-[11px]">Safety Pre-Restore</span>'
+              : '';
         const statusBadge =
           b.status === 'completed'
             ? ''
             : '<span class="app-badge app-badge-danger text-[11px]">Gagal</span>';
+        const shaShort = b.sha256 ? ` | SHA-256 ${escapeHtml(String(b.sha256).slice(0, 12))}` : '';
+        const schemaTag = b.schema_version ? ` | Skema v${escapeHtml(b.schema_version)}` : '';
         return `
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
             <div class="min-w-0 flex-1">
               <p class="font-mono text-[11px] font-semibold app-text-primary truncate">${escapeHtml(b.filename)}</p>
-              <p class="text-[11px] app-text-muted tabular-nums">${escapeHtml(formatTime(b.created_at))} | ${kb} KB | ${escapeHtml(b.trigger_type)} ${encBadge} ${statusBadge}</p>
+              <p class="text-[11px] app-text-muted tabular-nums" title="${b.sha256 ? `SHA-256: ${escapeHtml(b.sha256)}` : ''}">${escapeHtml(formatTime(b.created_at))} | ${kb} KB | ${escapeHtml(b.trigger_type)}${schemaTag}${shaShort} ${fmtBadge} ${triggerBadge} ${statusBadge}</p>
             </div>
             <div class="flex items-center gap-1 shrink-0">
               ${
@@ -509,6 +521,167 @@ async function loadBackupHistory() {
   } catch (err) {
     container.innerHTML = `<p class="text-[11px] text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
   }
+}
+
+const importWizardState = {
+  step: 1,
+  selectedFile: null,
+  prepareData: null,
+  commitData: null,
+};
+
+function setImportWizardError(stepNum, message = '') {
+  const errEl = byId(stepNum === 2 ? 'backupImportStep2Error' : 'backupImportStep1Error');
+  if (!errEl) return;
+  if (message) {
+    errEl.textContent = message;
+    errEl.classList.remove('hidden');
+  } else {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+}
+
+function setImportWizardStep(stepNum) {
+  importWizardState.step = stepNum;
+  byId('backupImportStep1')?.classList.toggle('hidden', stepNum !== 1);
+  byId('backupImportStep2')?.classList.toggle('hidden', stepNum !== 2);
+  byId('backupImportStep3')?.classList.toggle('hidden', stepNum !== 3);
+
+  const pills = [
+    byId('importWizardStepPill1'),
+    byId('importWizardStepPill2'),
+    byId('importWizardStepPill3'),
+  ];
+  pills.forEach((pill, idx) => {
+    if (!pill) return;
+    const n = idx + 1;
+    const active = n === stepNum;
+    const completed = n < stepNum;
+    pill.className = active
+      ? 'rounded-lg border border-[var(--brand-primary)] bg-[var(--brand-surface)] text-[var(--brand-surface-text)] px-3 py-2 font-semibold'
+      : completed
+        ? 'rounded-lg border border-[var(--emerald-text)] bg-[var(--emerald-surface)] text-[var(--emerald-text)] px-3 py-2 font-semibold'
+        : 'rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] app-text-muted px-3 py-2 font-medium';
+  });
+
+  const expBadge = byId('backupImportExpiresLabel');
+  if (expBadge) {
+    if (stepNum === 2 && importWizardState.prepareData?.expiresAt) {
+      expBadge.textContent = `Staging aktif s.d. ${formatTime(importWizardState.prepareData.expiresAt)}`;
+      expBadge.classList.remove('hidden');
+    } else {
+      expBadge.classList.add('hidden');
+    }
+  }
+  refreshIcons();
+}
+
+function updateSelectedImportFileMeta(file) {
+  importWizardState.selectedFile = file || null;
+  const metaEl = byId('backupImportFileMeta');
+  if (!metaEl) return;
+  if (!file) {
+    metaEl.textContent = 'Mendukung .db (SQLite), .db.gz (GZIP), dan .db.gz.enc (WABK1 AES-256-GCM)';
+    return;
+  }
+  const sizeKb = Math.max(1, Math.round(Number(file.size || 0) / 1024));
+  metaEl.textContent = `Terpilih: ${file.name} (${sizeKb} KB)`;
+}
+
+function renderImportPreview(preview) {
+  importWizardState.prepareData = preview;
+  const badgesEl = byId('backupImportPreviewBadges');
+  if (badgesEl) {
+    const schemaInfo = preview.schema || {};
+    const pendingCount = Array.isArray(schemaInfo.pendingMigrations) ? schemaInfo.pendingMigrations.length : 0;
+    const schemaLabel = pendingCount > 0
+      ? `Skema v${schemaInfo.candidateVersion || '-'} -> v${schemaInfo.appVersion || '-'} (+${pendingCount} migrasi)`
+      : `Skema v${schemaInfo.candidateVersion || '-'} (Cocok)`;
+    badgesEl.innerHTML = [
+      `<span class="app-badge app-badge-emerald text-[11px]">Integritas: ${escapeHtml(preview.integrity || 'ok')}</span>`,
+      `<span class="app-badge app-badge-indigo text-[11px]">Format: .${escapeHtml(preview.detectedFormat || 'db')}</span>`,
+      `<span class="app-badge app-badge-neutral text-[11px]">${escapeHtml(schemaLabel)}</span>`,
+      `<span class="app-badge app-badge-neutral text-[11px] font-mono" title="Archive SHA-256: ${escapeHtml(preview.archiveSha256 || '')}">SHA-256: ${escapeHtml(String(preview.archiveSha256 || '').slice(0, 16))}</span>`,
+    ].join('');
+  }
+
+  const tbody = byId('backupImportComparisonBody');
+  if (tbody) {
+    const rows = Array.isArray(preview.comparison) ? preview.comparison : [];
+    tbody.innerHTML = rows
+      .map((row) => {
+        const delta = Number(row.delta || 0);
+        const deltaText = delta > 0 ? `+${delta}` : String(delta);
+        const deltaClass =
+          delta > 0
+            ? 'text-[var(--emerald-text)] font-semibold'
+            : delta < 0
+              ? 'text-[var(--amber-text)] font-semibold'
+              : 'app-text-muted';
+        return `
+          <tr>
+            <td class="px-3 py-2 font-medium app-text-primary">${escapeHtml(row.label || row.table)} <span class="font-mono text-[11px] app-text-muted">(${escapeHtml(row.table)})</span></td>
+            <td class="px-3 py-2 text-right font-mono app-text-secondary">${Number(row.currentCount || 0)}</td>
+            <td class="px-3 py-2 text-right font-mono font-semibold app-text-primary">${Number(row.importCount || 0)}</td>
+            <td class="px-3 py-2 text-right font-mono ${deltaClass}">${escapeHtml(deltaText)}</td>
+          </tr>`;
+      })
+      .join('');
+  }
+
+  const confirmInput = byId('backupImportConfirmInput');
+  if (confirmInput) confirmInput.value = '';
+  setImportWizardError(2, '');
+  setImportWizardStep(2);
+}
+
+function renderImportCommitResult(result) {
+  importWizardState.commitData = result;
+  const summaryEl = byId('backupImportResultSummary');
+  if (summaryEl) {
+    const migratedCount = Array.isArray(result.pendingMigrationsApplied) ? result.pendingMigrationsApplied.length : 0;
+    summaryEl.innerHTML = `
+      <p class="font-bold">Impor database selesai dan aktif: ${escapeHtml(result.importedFrom || 'database.db')}</p>
+      <p class="text-[11px]">Format terverifikasi: <span class="font-mono">${escapeHtml(result.detectedFormat || '-')}</span> | Versi skema aktif: <span class="font-mono">v${escapeHtml(result.schemaVersionAfter || '-')}</span> | Migrasi tambahan diterapkan: ${migratedCount}</p>
+    `;
+  }
+  const safety = result.safetyBackup || {};
+  const safetyNameEl = byId('backupImportSafetyFilename');
+  const safetyShaEl = byId('backupImportSafetySha');
+  if (safetyNameEl) safetyNameEl.textContent = safety.filename || '-';
+  if (safetyShaEl) safetyShaEl.textContent = safety.sha256 || '-';
+
+  const dlBtn = byId('btnDownloadSafetyBackup');
+  const rbBtn = byId('btnRollbackSafetyBackup');
+  const hasSafetyId = Number.isInteger(Number(safety.id)) && Number(safety.id) > 0;
+  if (dlBtn) {
+    dlBtn.disabled = !hasSafetyId;
+    dlBtn.dataset.safetyId = hasSafetyId ? String(safety.id) : '';
+    dlBtn.dataset.safetyFilename = safety.filename || 'pre-import-safety.db.gz';
+  }
+  if (rbBtn) {
+    rbBtn.disabled = !safety.filename;
+    rbBtn.dataset.safetyId = hasSafetyId ? String(safety.id) : '';
+    rbBtn.dataset.safetyFilename = safety.filename || '';
+  }
+  setImportWizardStep(3);
+}
+
+function resetImportWizard() {
+  importWizardState.prepareData = null;
+  importWizardState.commitData = null;
+  updateSelectedImportFileMeta(null);
+  const fileInput = byId('backupImportFileInput');
+  if (fileInput) fileInput.value = '';
+  const keyInput = byId('backupImportDecryptKey');
+  if (keyInput) keyInput.value = '';
+  const confirmInput = byId('backupImportConfirmInput');
+  if (confirmInput) confirmInput.value = '';
+  byId('backupImportProgressWrap')?.classList.add('hidden');
+  setImportWizardError(1, '');
+  setImportWizardError(2, '');
+  setImportWizardStep(1);
 }
 
 export async function loadGlobalBlocklist(page = 1) {
@@ -942,14 +1115,16 @@ export function bindSystemEvents() {
   });
 
   byId('btnDownloadBackup')?.addEventListener('click', () => {
-    downloadAuthorizedFile('/api/system/backup', 'wa-gateway-backup.db');
+    const fmt = byId('backupFormatSelect')?.value || 'db';
+    downloadAuthorizedFile(`/api/system/backup?format=${encodeURIComponent(fmt)}`, `wa-gateway-backup.${fmt}`);
   });
 
   byId('btnRunBackupNow')?.addEventListener('click', async () => {
     const btn = byId('btnRunBackupNow');
+    const format = byId('backupFormatSelect')?.value || 'db.gz';
     if (btn) btn.disabled = true;
     try {
-      const res = await apiFetch('/api/system/backups/run', { method: 'POST', body: JSON.stringify({}) });
+      const res = await apiFetch('/api/system/backups/run', { method: 'POST', body: JSON.stringify({ format }) });
       showToast(`Backup tersimpan: ${res.data?.filename}`, 'success');
       await loadBackupHistory();
     } catch (err) {
@@ -957,6 +1132,174 @@ export function bindSystemEvents() {
     } finally {
       if (btn) btn.disabled = false;
     }
+  });
+
+  byId('backupImportFileInput')?.addEventListener('change', (e) => {
+    const file = e.target?.files?.[0] || null;
+    updateSelectedImportFileMeta(file);
+    setImportWizardError(1, '');
+  });
+
+  const dropzone = byId('backupImportDropzone');
+  if (dropzone) {
+    dropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        byId('backupImportFileInput')?.click();
+      }
+    });
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('border-[var(--brand-primary)]');
+    });
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('border-[var(--brand-primary)]');
+    });
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('border-[var(--brand-primary)]');
+      const file = e.dataTransfer?.files?.[0] || null;
+      if (file) {
+        updateSelectedImportFileMeta(file);
+        setImportWizardError(1, '');
+      }
+    });
+  }
+
+  byId('btnPrepareBackupImport')?.addEventListener('click', async () => {
+    const file = importWizardState.selectedFile || byId('backupImportFileInput')?.files?.[0] || null;
+    if (!file) {
+      setImportWizardError(1, 'Pilih file backup (.db, .db.gz, atau .db.gz.enc) terlebih dahulu.');
+      return;
+    }
+
+    const btn = byId('btnPrepareBackupImport');
+    const progWrap = byId('backupImportProgressWrap');
+    const progBar = byId('backupImportProgressBar');
+    const progText = byId('backupImportProgressText');
+    const decryptKey = byId('backupImportDecryptKey')?.value.trim() || '';
+
+    setImportWizardError(1, '');
+    if (btn) btn.disabled = true;
+    progWrap?.classList.remove('hidden');
+    if (progBar) progBar.style.width = '5%';
+    if (progText) progText.textContent = '5%';
+
+    try {
+      const formData = new FormData();
+      if (decryptKey) formData.append('decryption_key', decryptKey);
+      formData.append('file', file, file.name);
+
+      const res = await uploadAuthorizedFormData('/api/system/backups/import/prepare', formData, {
+        onProgress: (pct) => {
+          if (progBar) progBar.style.width = `${pct}%`;
+          if (progText) progText.textContent = `${pct}%`;
+        },
+      });
+      renderImportPreview(res.data || {});
+      showToast('Berkas lulus validasi staging. Tinjau preview sebelum commit.', 'info');
+    } catch (err) {
+      setImportWizardError(1, err.message || 'Tahap prepare gagal');
+    } finally {
+      if (btn) btn.disabled = false;
+      progWrap?.classList.add('hidden');
+    }
+  });
+
+  byId('btnCancelBackupImport')?.addEventListener('click', async () => {
+    const token = importWizardState.prepareData?.prepareToken;
+    const btn = byId('btnCancelBackupImport');
+    if (btn) btn.disabled = true;
+    try {
+      if (token) {
+        await apiFetch(`/api/system/backups/import/${encodeURIComponent(token)}`, { method: 'DELETE' });
+      }
+      resetImportWizard();
+      showToast('Sesi staging import dibatalkan dan file sementara dihapus.', 'info');
+    } catch (err) {
+      resetImportWizard();
+      showToast(err.message, 'warn');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  byId('btnCommitBackupImport')?.addEventListener('click', async () => {
+    const prepare = importWizardState.prepareData;
+    if (!prepare?.prepareToken) {
+      setImportWizardError(2, 'Token staging hilang. Ulangi dari tahap Prepare.');
+      return;
+    }
+    const confirmText = byId('backupImportConfirmInput')?.value.trim() || '';
+    if (confirmText.toUpperCase() !== 'IMPORT') {
+      setImportWizardError(2, 'Ketik kata kunci IMPORT secara eksplisit untuk melanjutkan.');
+      return;
+    }
+
+    const btn = byId('btnCommitBackupImport');
+    setImportWizardError(2, '');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch('/api/system/backups/import/commit', {
+        method: 'POST',
+        body: JSON.stringify({
+          prepare_token: prepare.prepareToken,
+          confirm_text: confirmText,
+          confirm_filename: prepare.originalFilename || '',
+        }),
+      });
+      renderImportCommitResult(res.data || {});
+      showToast(`Impor database berhasil dari ${res.data?.importedFrom || 'backup'}`, 'success');
+      if (res.data?.requiresRelogin) {
+        showToast('Sesi admin berbeda pada database baru. Silakan masuk ulang.', 'warn');
+      } else {
+        await Promise.allSettled([loadSystemAdminData(), loadSessions()]);
+      }
+    } catch (err) {
+      const extraNote = err?.data?.rollbackPerformed ? ' Database otomatis dikembalikan ke snapshot aman.' : '';
+      setImportWizardError(2, `${err.message || 'Gagal menjalankan commit impor'}${extraNote}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  byId('btnDownloadSafetyBackup')?.addEventListener('click', () => {
+    const btn = byId('btnDownloadSafetyBackup');
+    const id = btn?.dataset?.safetyId;
+    const fname = btn?.dataset?.safetyFilename || 'pre-import-safety.db.gz';
+    if (!id) {
+      showToast('Arsip safety backup belum tercatat di database', 'error');
+      return;
+    }
+    downloadAuthorizedFile(`/api/system/backups/${encodeURIComponent(id)}/download`, fname);
+  });
+
+  byId('btnRollbackSafetyBackup')?.addEventListener('click', () => {
+    const btn = byId('btnRollbackSafetyBackup');
+    const backupId = btn?.dataset?.safetyId ? Number(btn.dataset.safetyId) : null;
+    const filename = btn?.dataset?.safetyFilename || '';
+    if (!backupId && !filename) return;
+    openConfirmModal(
+      'Rollback ke Auto Pre-Import Safety Backup',
+      `Kembalikan database aktif ke snapshot aman "${filename}"?`,
+      async () => {
+        try {
+          const res = await apiFetch('/api/system/backups/restore', {
+            method: 'POST',
+            body: JSON.stringify(backupId ? { backup_id: backupId } : { filename }),
+          });
+          showToast(`Database dikembalikan ke ${res.data?.restoredFrom}`, 'success');
+          resetImportWizard();
+          await Promise.allSettled([loadSystemAdminData(), loadSessions()]);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      }
+    );
+  });
+
+  byId('btnResetImportWizard')?.addEventListener('click', () => {
+    resetImportWizard();
   });
 
   byId('backupHistoryContainer')?.addEventListener('click', (e) => {

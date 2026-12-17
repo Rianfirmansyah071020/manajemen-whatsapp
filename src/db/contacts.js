@@ -1065,6 +1065,20 @@ function mergeContacts(sessionId, { primaryId, duplicateIds = [] } = {}) {
 }
 
 
+function listOptedOutSessionContacts(sessionId) {
+  if (!sessionId || !isDbOpen()) return [];
+  const db = getDb();
+  return db
+    .prepare(
+      `SELECT id, session_id, phone_number, name, notes, source, updated_at
+       FROM session_contacts
+       WHERE session_id = ? AND is_opted_out = 1
+       ORDER BY updated_at DESC, id DESC`
+    )
+    .all(String(sessionId).trim());
+}
+
+
 module.exports = {
   getTagsMapForContactIds,
   createContactTag,
@@ -1083,6 +1097,7 @@ module.exports = {
   updateSessionContact,
   getSessionContactsMapByPhones,
   setContactOptOutByPhone,
+  listOptedOutSessionContacts,
   deleteSessionContact,
   deleteSessionContactsBulk,
   touchContactsLastMessaged,

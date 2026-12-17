@@ -112,6 +112,7 @@ export async function apiFetch(url, options = {}) {
     err.code = data.code || null;
     err.retryAfter = res.headers.get('Retry-After') || null;
     err.details = data.details || null;
+    err.data = data;
     throw err;
   }
   if (data && typeof data === 'object' && !Object.prototype.hasOwnProperty.call(data, '_httpStatus')) {
@@ -124,6 +125,66 @@ export async function apiFetch(url, options = {}) {
     }
   }
   return data;
+}
+
+export function uploadAuthorizedFormData(url, formData, { onProgress = null, timeoutMs = 120000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+    xhr.timeout = Math.max(5000, Number(timeoutMs) || 120000);
+
+    if (state.apiKey) {
+      xhr.setRequestHeader('X-API-Key', state.apiKey);
+    }
+    const csrfToken = readCookieValue('wa_gw_csrf');
+    if (csrfToken) {
+      xhr.setRequestHeader('X-CSRF-Token', csrfToken);
+    }
+
+    if (xhr.upload && typeof onProgress === 'function') {
+      xhr.upload.addEventListener('progress', (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(100, Math.max(0, Math.round((evt.loaded / evt.total) * 100)));
+          onProgress(pct, evt.loaded, evt.total);
+        }
+      });
+    }
+
+    xhr.addEventListener('load', () => {
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+        return;
+      }
+      if (xhr.status === 401) {
+        onUnauthorizedHandler?.(data.error || 'Sesi login telah berakhir. Silakan masuk kembali.');
+      }
+      const err = new Error(data.error || `HTTP ${xhr.status}`);
+      err.status = xhr.status;
+      err.data = data;
+      reject(err);
+    });
+
+    xhr.addEventListener('error', () => {
+      const err = new Error('Koneksi jaringan terputus saat mengunggah berkas');
+      err.status = 0;
+      reject(err);
+    });
+
+    xhr.addEventListener('timeout', () => {
+      const err = new Error('Unggahan berkas melebihi batas waktu server');
+      err.status = 408;
+      reject(err);
+    });
+
+    xhr.send(formData);
+  });
 }
 
 export async function downloadAuthorizedFile(url, defaultFilename) {

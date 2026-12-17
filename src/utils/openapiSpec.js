@@ -1257,16 +1257,47 @@ function buildSystemUserPaths({ jsonReq, okRes, createdRes, csvRes, binRes, page
       get: { summary: 'Unduh file log tertentu secara aman (admin)', parameters: [{ name: 'filename', in: 'path', required: true, schema: { type: 'string' } }], responses: binRes('Log file', 'text/plain') },
     },
     '/api/system/backup': {
-      get: { summary: 'Unduh snapshot cadangan database SQLite (admin)', responses: binRes('SQLite binary', 'application/x-sqlite3') },
+      get: {
+        summary: 'Unduh snapshot cadangan database SQLite (.db / .db.gz / .db.gz.enc) dengan SHA-256 (admin)',
+        parameters: [{ name: 'format', in: 'query', schema: { type: 'string', enum: ['db', 'db.gz', 'db.gz.enc'] } }],
+        responses: binRes('SQLite backup archive', 'application/octet-stream'),
+      },
     },
     '/api/system/backups': {
-      get: { summary: 'Daftar riwayat arsip backup database SQLite terkelola (admin)', responses: okRes('Backup history') },
+      get: { summary: 'Daftar riwayat arsip backup database SQLite beserta SHA-256 & manifest (admin)', responses: okRes('Backup history') },
+    },
+    '/api/system/backups/{id}/manifest': {
+      get: { summary: 'Rincian manifest metadata & checksum arsip backup (admin)', parameters: [idParam()], responses: okRes('Backup manifest') },
     },
     '/api/system/backups/{id}/download': {
       get: { summary: 'Unduh file arsip backup tertentu dari riwayat (admin)', parameters: [idParam()], responses: binRes('Backup archive', 'application/octet-stream') },
     },
     '/api/system/backups/run': {
-      post: { summary: 'Jalankan snapshot backup SQLite terkompresi & terenkripsi opsional (admin)', requestBody: jsonReq({ type: 'object', properties: { encrypt: { type: 'boolean' } } }, false), responses: createdRes('Backup created') },
+      post: {
+        summary: 'Jalankan snapshot backup SQLite (.db / .db.gz / .db.gz.enc) dengan SHA-256 & manifest (admin)',
+        requestBody: jsonReq({ type: 'object', properties: { format: { type: 'string', enum: ['db', 'db.gz', 'db.gz.enc'] }, encrypt: { type: 'boolean' } } }, false),
+        responses: createdRes('Backup created'),
+      },
+    },
+    '/api/system/backups/import/prepare': {
+      post: {
+        summary: 'Tahap 1 Import DB (Prepare): unggah streaming multipart ke staging, validasi magic bytes, integritas, skema & preview (admin)',
+        responses: okRes('Import preview staged'),
+      },
+    },
+    '/api/system/backups/import/commit': {
+      post: {
+        summary: 'Tahap 2 Import DB (Commit): eksekusi atomik dengan auto pre-import safety backup & rollback otomatis (admin)',
+        requestBody: jsonReq({ type: 'object', required: ['prepare_token', 'confirm_text'], properties: { prepare_token: { type: 'string' }, confirm_text: { type: 'string' }, confirm_filename: { type: 'string' } } }),
+        responses: okRes('Database import committed'),
+      },
+    },
+    '/api/system/backups/import/{prepareToken}': {
+      delete: {
+        summary: 'Batalkan sesi staging import & bersihkan file sementara (admin)',
+        parameters: [{ name: 'prepareToken', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: okRes('Staging cancelled'),
+      },
     },
     '/api/system/backups/restore': {
       post: { summary: 'Pulihkan database SQLite dari arsip backup dengan PRAGMA integrity_check & pre-restore snapshot (admin)', requestBody: jsonReq({ type: 'object', properties: { backup_id: { type: 'integer' }, filename: { type: 'string' } } }), responses: okRes('Backup restored') },

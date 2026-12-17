@@ -745,6 +745,11 @@ async function backupDatabase(destPath) {
   }
   activeBackupPromise = (async () => {
     const db = getDb();
+    try {
+      db.pragma('wal_checkpoint(PASSIVE)');
+    } catch {
+      // Ignore checkpoint failure on :memory: or read-only DB handles
+    }
     await db.backup(destPath);
     const stat = fs.statSync(destPath);
     return { destPath, sizeBytes: stat.size };
@@ -757,27 +762,65 @@ async function backupDatabase(destPath) {
 }
 
 
+function formatBackupHistoryRow(row) {
+  if (!row) return null;
+  const encrypted = Boolean(row.encrypted);
+  const format = row.format || (encrypted ? 'db.gz.enc' : 'db.gz');
+  const manifest = row.manifest_json ? parseJsonSafe(row.manifest_json, null) : null;
+  return {
+    ...row,
+    encrypted,
+    format,
+    sha256: row.sha256 || manifest?.archiveSha256 || null,
+    schema_version: row.schema_version || manifest?.schemaVersion || null,
+    app_version: row.app_version || manifest?.appVersion || null,
+    manifest,
+    size_bytes: Number(row.size_bytes || 0),
+  };
+}
+
+
 function createBackupHistory({
   filename,
   file_path,
   size_bytes = 0,
   encrypted = false,
+  format = null,
+  sha256 = null,
+  schema_version = null,
+  app_version = null,
+  manifest_json = null,
   trigger_type = 'manual',
   status = 'completed',
   error_message = null,
   created_by = 'system',
 } = {}) {
   const db = getDb();
+  const resolvedFormat = format ? String(format) : encrypted ? 'db.gz.enc' : 'db.gz';
+  const serializedManifest =
+    manifest_json === null || manifest_json === undefined
+      ? null
+      : typeof manifest_json === 'string'
+        ? manifest_json
+        : JSON.stringify(manifest_json);
   const info = db
     .prepare(
-      `INSERT INTO backup_history (filename, file_path, size_bytes, encrypted, trigger_type, status, error_message, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO backup_history (
+         filename, file_path, size_bytes, encrypted, format, sha256,
+         schema_version, app_version, manifest_json, trigger_type, status, error_message, created_by
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       String(filename || ''),
       String(file_path || ''),
       Math.max(0, Number(size_bytes || 0)),
       encrypted ? 1 : 0,
+      resolvedFormat,
+      sha256 ? String(sha256) : null,
+      schema_version ? String(schema_version) : null,
+      app_version ? String(app_version) : null,
+      serializedManifest,
       String(trigger_type || 'manual'),
       String(status || 'completed'),
       error_message ? String(error_message) : null,
@@ -790,8 +833,7 @@ function createBackupHistory({
 function getBackupHistoryById(id) {
   const db = getDb();
   const row = db.prepare('SELECT * FROM backup_history WHERE id = ?').get(Number(id));
-  if (!row) return null;
-  return { ...row, encrypted: Boolean(row.encrypted), size_bytes: Number(row.size_bytes || 0) };
+  return formatBackupHistoryRow(row);
 }
 
 
@@ -801,7 +843,7 @@ function listBackupHistory(limit = 50) {
   return db
     .prepare('SELECT * FROM backup_history ORDER BY id DESC LIMIT ?')
     .all(safeLimit)
-    .map((row) => ({ ...row, encrypted: Boolean(row.encrypted), size_bytes: Number(row.size_bytes || 0) }));
+    .map(formatBackupHistoryRow);
 }
 
 
@@ -817,14 +859,14 @@ function pruneBackupHistoryRecords(keepCount = 14) {
   const staleRegular = db
     .prepare(
       `SELECT id, filename, file_path FROM backup_history
-       WHERE status = 'completed' AND trigger_type != 'pre_restore'
+       WHERE status = 'completed' AND trigger_type NOT IN ('pre_restore', 'pre_import')
        ORDER BY id DESC LIMIT -1 OFFSET ?`
     )
     .all(safeKeep);
   const stalePreRestore = db
     .prepare(
       `SELECT id, filename, file_path FROM backup_history
-       WHERE status = 'completed' AND trigger_type = 'pre_restore'
+       WHERE status = 'completed' AND trigger_type IN ('pre_restore', 'pre_import')
        ORDER BY id DESC LIMIT -1 OFFSET 5`
     )
     .all();

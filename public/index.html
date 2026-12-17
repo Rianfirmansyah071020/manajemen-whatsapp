@@ -5586,23 +5586,126 @@ Reschedule</textarea>
                       </label>
                     </div>
                   </div>
-                  <div class="flex flex-wrap gap-2 pt-2">
-                    <button type="button" id="btnRunBackupNow" class="app-btn app-btn-primary text-xs">
+                  <div class="flex flex-wrap items-end gap-2 pt-2">
+                    <div class="min-w-[200px]">
+                      <label for="backupFormatSelect" class="app-label">Format Arsip Backup</label>
+                      <select id="backupFormatSelect" class="app-input text-xs min-h-[44px]">
+                        <option value="db.gz.enc">AES-256 Terenkripsi (.db.gz.enc)</option>
+                        <option value="db.gz" selected>GZIP Terkompresi (.db.gz)</option>
+                        <option value="db">SQLite Mentah (.db)</option>
+                      </select>
+                    </div>
+                    <button type="button" id="btnRunBackupNow" class="app-btn app-btn-primary text-xs min-h-[44px]">
                       <i data-lucide="hard-drive-download" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
                       <span>Backup Tersimpan Sekarang</span>
                     </button>
-                    <button type="button" id="btnDownloadBackup" class="app-btn app-btn-secondary text-xs">
+                    <button type="button" id="btnDownloadBackup" class="app-btn app-btn-secondary text-xs min-h-[44px]">
                       <i data-lucide="database" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-                      <span>Unduh Backup DB (.db)</span>
+                      <span>Unduh Backup Langsung</span>
                     </button>
-                    <button type="button" id="btnVacuumDatabase" class="app-btn app-btn-secondary text-xs">Vacuum SQLite</button>
-                    <button type="button" id="btnPruneSystemCaches" class="app-btn app-btn-secondary text-xs">Bersihkan Cache</button>
-                    <button type="button" id="btnResetWebhookCircuits" class="app-btn app-btn-amber text-xs">Reset Circuit Webhook</button>
-                    <button type="button" id="btnPruneLogsNow" class="app-btn app-btn-danger text-xs">
+                    <button type="button" id="btnVacuumDatabase" class="app-btn app-btn-secondary text-xs min-h-[44px]">Vacuum SQLite</button>
+                    <button type="button" id="btnPruneSystemCaches" class="app-btn app-btn-secondary text-xs min-h-[44px]">Bersihkan Cache</button>
+                    <button type="button" id="btnResetWebhookCircuits" class="app-btn app-btn-amber text-xs min-h-[44px]">Reset Circuit Webhook</button>
+                    <button type="button" id="btnPruneLogsNow" class="app-btn app-btn-danger text-xs min-h-[44px]">
                       Bersihkan Log Lama
                     </button>
                   </div>
                   <div id="backupHistoryContainer" class="pt-2 border-t border-[var(--border-subtle)] space-y-1.5 text-xs"></div>
+
+                  <div id="backupImportWizardPanel" class="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4 space-y-3">
+                    <div class="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h4 class="text-xs font-bold app-text-primary flex items-center gap-1.5">
+                          <i data-lucide="shield-plus" class="w-4 h-4 text-[var(--brand-surface-text)] shrink-0" aria-hidden="true"></i>
+                          <span>Import Database 2-Tahap (Prepare &#8594; Commit)</span>
+                        </h4>
+                        <p class="text-[11px] app-text-muted mt-0.5">Unggah arsip .db, .db.gz, atau .db.gz.enc ke staging aman untuk uji integritas &amp; perbandingan baris sebelum menimpa database aktif.</p>
+                      </div>
+                      <span id="backupImportExpiresLabel" class="app-badge app-badge-neutral text-[11px] hidden">TTL Staging</span>
+                    </div>
+
+                    <ol class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]" aria-label="Tahap import database">
+                      <li id="importWizardStepPill1" class="rounded-lg border border-[var(--brand-primary)] bg-[var(--brand-surface)] text-[var(--brand-surface-text)] px-3 py-2 font-semibold">1. Pilih &amp; Prepare File</li>
+                      <li id="importWizardStepPill2" class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] app-text-muted px-3 py-2 font-medium">2. Tinjau Preview</li>
+                      <li id="importWizardStepPill3" class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] app-text-muted px-3 py-2 font-medium">3. Commit &amp; Hasil</li>
+                    </ol>
+
+                    <div id="backupImportStep1" class="space-y-3">
+                      <input id="backupImportFileInput" type="file" accept=".db,.gz,.enc,.sqlite,.sqlite3" class="sr-only" />
+                      <label id="backupImportDropzone" for="backupImportFileInput" tabindex="0" class="flex flex-col items-center justify-center gap-1.5 min-h-[104px] rounded-xl border-2 border-dashed border-[var(--border-control)] bg-[var(--bg-surface)] px-4 py-4 text-center cursor-pointer transition-colors hover:border-[var(--brand-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-primary)]">
+                        <i data-lucide="upload-cloud" class="w-5 h-5 text-[var(--brand-surface-text)]" aria-hidden="true"></i>
+                        <span class="text-xs font-semibold app-text-primary">Seret &amp; lepas file backup di sini, atau klik untuk memilih berkas</span>
+                        <span id="backupImportFileMeta" class="text-[11px] app-text-muted">Mendukung .db (SQLite), .db.gz (GZIP), dan .db.gz.enc (WABK1 AES-256-GCM)</span>
+                      </label>
+                      <div>
+                        <label for="backupImportDecryptKey" class="app-label">Kunci Dekripsi Opsional (hanya untuk arsip terenkripsi WABK1 dari server/kunci berbeda)</label>
+                        <input id="backupImportDecryptKey" type="password" autocomplete="off" placeholder="Kosongkan jika memakai DATA_ENCRYPTION_KEY server saat ini" class="app-input font-mono text-xs min-h-[44px]" />
+                      </div>
+                      <div id="backupImportProgressWrap" class="hidden space-y-1">
+                        <div class="flex items-center justify-between text-[11px] app-text-secondary">
+                          <span>Mengunggah &amp; memvalidasi berkas di staging...</span>
+                          <span id="backupImportProgressText" class="font-mono font-semibold tabular-nums">0%</span>
+                        </div>
+                        <div class="h-2.5 w-full rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
+                          <div id="backupImportProgressBar" class="h-full bg-[var(--brand-primary)] transition-all duration-150" style="width:0%"></div>
+                        </div>
+                      </div>
+                      <p id="backupImportStep1Error" class="hidden rounded-lg border border-[var(--danger-text)] bg-[var(--danger-surface)] text-[var(--danger-text)] px-3 py-2 text-xs font-medium" role="alert"></p>
+                      <div class="flex flex-wrap gap-2">
+                        <button type="button" id="btnPrepareBackupImport" class="app-btn app-btn-primary text-xs min-h-[44px]">
+                          <i data-lucide="scan-search" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                          <span>Prepare &amp; Validasi Staging</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div id="backupImportStep2" class="hidden space-y-3">
+                      <div id="backupImportPreviewBadges" class="flex flex-wrap gap-1.5 text-[11px]"></div>
+                      <div class="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                        <table class="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr class="border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]">
+                              <th class="px-3 py-2 font-semibold app-text-secondary">Tabel Inti</th>
+                              <th class="px-3 py-2 font-semibold app-text-secondary text-right">Saat Ini</th>
+                              <th class="px-3 py-2 font-semibold app-text-secondary text-right">Sesudah Impor</th>
+                              <th class="px-3 py-2 font-semibold app-text-secondary text-right">Selisih</th>
+                            </tr>
+                          </thead>
+                          <tbody id="backupImportComparisonBody" class="divide-y divide-[var(--border-subtle)] tabular-nums"></tbody>
+                        </table>
+                      </div>
+                      <div class="rounded-xl border border-[var(--amber-text)] bg-[var(--amber-surface)] text-[var(--amber-text)] px-3 py-2.5 text-xs space-y-1">
+                        <p class="font-bold">Perhatian: Seluruh database aktif akan digantikan oleh berkas impor ini.</p>
+                        <p class="text-[11px]">Sebelum menimpa database, sistem akan otomatis membuat <strong>Auto Pre-Import Safety Backup</strong> dan membekukan sementara antrean pengiriman. Jika pembukaan atau migrasi gagal, database akan otomatis di-rollback ke titik aman.</p>
+                      </div>
+                      <div>
+                        <label for="backupImportConfirmInput" class="app-label">Ketik <code class="font-mono font-bold">IMPORT</code> untuk mengonfirmasi eksekusi commit</label>
+                        <input id="backupImportConfirmInput" type="text" autocomplete="off" placeholder="Ketik IMPORT" class="app-input font-mono text-xs min-h-[44px]" />
+                      </div>
+                      <p id="backupImportStep2Error" class="hidden rounded-lg border border-[var(--danger-text)] bg-[var(--danger-surface)] text-[var(--danger-text)] px-3 py-2 text-xs font-medium" role="alert"></p>
+                      <div class="flex flex-wrap gap-2">
+                        <button type="button" id="btnCancelBackupImport" class="app-btn app-btn-secondary text-xs min-h-[44px]">Batalkan &amp; Bersihkan Staging</button>
+                        <button type="button" id="btnCommitBackupImport" class="app-btn app-btn-primary text-xs min-h-[44px]">
+                          <i data-lucide="database-zap" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                          <span>Commit Import Database</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div id="backupImportStep3" class="hidden space-y-3">
+                      <div id="backupImportResultSummary" class="rounded-xl border border-[var(--emerald-text)] bg-[var(--emerald-surface)] text-[var(--emerald-text)] px-3 py-2.5 text-xs space-y-1"></div>
+                      <div id="backupImportSafetyCard" class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-2">
+                        <p class="text-xs font-bold app-text-primary">Auto Pre-Import Safety Backup (Titik Kembali 1-Klik)</p>
+                        <p class="text-[11px] app-text-secondary font-mono break-all">Berkas: <span id="backupImportSafetyFilename">-</span></p>
+                        <p class="text-[11px] app-text-muted font-mono break-all">SHA-256: <span id="backupImportSafetySha">-</span></p>
+                        <div class="flex flex-wrap gap-2 pt-1">
+                          <button type="button" id="btnDownloadSafetyBackup" class="app-btn app-btn-secondary text-xs min-h-[44px]">Unduh Safety Backup</button>
+                          <button type="button" id="btnRollbackSafetyBackup" class="app-btn app-btn-amber text-xs min-h-[44px]">1-Klik Kembalikan ke Titik Ini</button>
+                          <button type="button" id="btnResetImportWizard" class="app-btn app-btn-ghost text-xs min-h-[44px]">Impor Berkas Lain / Selesai</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </fieldset>
 
                 <fieldset class="app-subcard p-4 space-y-3 lg:col-span-2">

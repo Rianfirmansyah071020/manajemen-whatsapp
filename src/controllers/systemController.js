@@ -16,6 +16,8 @@ const { buildOpenApiSpec, buildPostmanCollection } = require('../utils/openapiSp
 const { sendServerError, sanitizeClientErrorMessage } = require('../utils/errorSanitizer');
 const MessageComposer = require('../services/MessageComposerService');
 const { resolveLoggerDir } = require('../utils/logger');
+const AuthService = require('../services/AuthService');
+const { setAuthCookie } = require('./authController');
 
 function parseCanonicalTlsHostList(rawValue) {
   const raw = String(rawValue || '').trim();
@@ -641,20 +643,35 @@ async function pruneLogs(req, res) {
 }
 
 async function downloadBackup(req, res) {
+  const requestedFormat = req.query?.format ? String(req.query.format).trim() : 'db';
+  let targetFormat = 'db';
+  try {
+    targetFormat = BackupService.normalizeBackupFormat({ format: requestedFormat });
+  } catch (fmtErr) {
+    return res.status(fmtErr.statusCode || 400).json({
+      success: false,
+      error: sanitizeClientErrorMessage(fmtErr, 'Format backup tidak valid'),
+    });
+  }
+
   const uniqueId = typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-  const tmpFile = path.join(os.tmpdir(), `wa-gateway-backup-${uniqueId}.db`);
+  const tmpFile = path.join(os.tmpdir(), `wa-gateway-backup-${uniqueId}.${targetFormat}`);
   try {
-    await db.backupDatabase(tmpFile);
+    const exported = await BackupService.exportSnapshotToFile({ format: targetFormat, destPath: tmpFile });
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'system.backup_download',
-      target: 'gateway.db',
+      target: `gateway.${targetFormat}`,
+      detail: `Format=${targetFormat}; sha256=${exported.sha256}; bytes=${exported.sizeBytes}`,
       ip_address: req.ip || null,
     });
     const stamp = new Date().toISOString().slice(0, 10);
-    return res.download(tmpFile, `wa-gateway-backup-${stamp}.db`, (err) => {
+    if (exported.sha256) {
+      res.setHeader('X-Backup-SHA256', exported.sha256);
+    }
+    return res.download(tmpFile, `wa-gateway-backup-${stamp}.${targetFormat}`, (err) => {
       try {
         fs.rmSync(tmpFile, { force: true });
       } catch {}
@@ -691,21 +708,186 @@ async function runBackupNow(req, res) {
   try {
     const encrypt =
       req.body?.encrypt !== undefined ? db.parseStrictBoolean(req.body.encrypt, false) : null;
+    const format = req.body?.format !== undefined ? String(req.body.format || '').trim() : null;
     const record = await BackupService.runBackup({
       triggerType: 'manual',
       createdBy: req.auth?.actor || 'admin',
       encrypt,
+      format,
     });
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'system.backup_run',
       target: record.filename,
-      detail: `Backup tersimpan (${record.size_bytes} bytes, encrypted=${record.encrypted})`,
+      detail: `Backup tersimpan (${record.size_bytes} bytes, format=${record.format}, encrypted=${record.encrypted}, sha256=${String(record.sha256 || '').slice(0, 12)})`,
       ip_address: req.ip || null,
     });
     return res.status(201).json({ success: true, data: record });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, error: sanitizeClientErrorMessage(err) });
+    }
     return sendServerError(res, err);
+  }
+}
+
+async function getBackupManifest(req, res) {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ success: false, error: 'ID backup tidak valid' });
+    }
+    const row = db.getBackupHistoryById(id);
+    if (!row) {
+      return res.status(404).json({ success: false, error: 'Riwayat backup tidak ditemukan' });
+    }
+    return res.json({
+      success: true,
+      data: {
+        id: row.id,
+        filename: row.filename,
+        format: row.format,
+        size_bytes: row.size_bytes,
+        encrypted: row.encrypted,
+        sha256: row.sha256,
+        schema_version: row.schema_version,
+        app_version: row.app_version,
+        trigger_type: row.trigger_type,
+        created_by: row.created_by,
+        created_at: row.created_at,
+        file_available: BackupService.isBackupFileAvailable(row),
+        manifest: row.manifest || null,
+      },
+    });
+  } catch (err) {
+    return sendServerError(res, err);
+  }
+}
+
+async function prepareBackupImport(req, res) {
+  const upload = req.backupUpload;
+  if (!upload || !upload.filePath) {
+    return res.status(400).json({ success: false, error: 'File backup tidak ditemukan dalam unggahan' });
+  }
+  try {
+    const decryptionKey = upload.fields?.decryption_key
+      ? String(upload.fields.decryption_key).trim()
+      : null;
+    const preview = await BackupService.prepareImport({
+      stagedDir: upload.stagedDir,
+      uploadedFilePath: upload.filePath,
+      originalFilename: upload.originalFilename,
+      uploadSha256: upload.sha256,
+      uploadSizeBytes: upload.sizeBytes,
+      decryptionKey,
+      auth: req.auth,
+    });
+    db.createAuditLog({
+      actor: req.auth?.actor || 'admin',
+      action: 'backup.prepare',
+      target: preview.originalFilename,
+      detail: `Format=${preview.detectedFormat}; sha256=${preview.archiveSha256}; schema=${preview.schema?.candidateVersion || '-'}; bytes=${preview.archiveSizeBytes}`,
+      ip_address: req.ip || null,
+    });
+    return res.json({ success: true, data: preview });
+  } catch (err) {
+    await upload.cleanup?.().catch(() => {});
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, error: sanitizeClientErrorMessage(err) });
+    }
+    return res.status(400).json({ success: false, error: sanitizeClientErrorMessage(err, 'Gagal mempersiapkan impor backup') });
+  }
+}
+
+function preserveAdminCookieSessionAfterDbSwap(req, res) {
+  let sessionContinued = true;
+  let requiresRelogin = false;
+  if (req.auth?.type === 'user' && req.auth?.authChannel === 'cookie_user') {
+    const targetAdmin = req.auth.username ? db.getUserByUsername(req.auth.username) : null;
+    if (targetAdmin && targetAdmin.is_active && targetAdmin.role === 'admin') {
+      const { token, jti, expiresInSeconds, expiresAt } = AuthService.signToken(targetAdmin);
+      db.createAuthSession({
+        jti,
+        user_id: targetAdmin.id,
+        ip_address: req.ip || null,
+        user_agent: req.get('User-Agent') || null,
+        expires_at: expiresAt,
+      });
+      setAuthCookie(req, res, token, expiresInSeconds);
+    } else {
+      sessionContinued = false;
+      requiresRelogin = true;
+    }
+  }
+  return { sessionContinued, requiresRelogin };
+}
+
+async function commitBackupImport(req, res) {
+  const prepareToken = String(req.body?.prepare_token || req.body?.prepareToken || '').trim();
+  const confirmText = String(req.body?.confirm_text || req.body?.confirmText || '').trim();
+  const confirmFilename = String(req.body?.confirm_filename || req.body?.confirmFilename || '').trim();
+  try {
+    const result = await BackupService.commitPreparedImport({
+      prepareToken,
+      confirmText,
+      confirmFilename,
+      actor: req.auth?.actor || 'admin',
+      auth: req.auth,
+    });
+    db.createAuditLog({
+      actor: req.auth?.actor || 'admin',
+      action: 'backup.import_commit',
+      target: result.importedFrom,
+      detail: `Format=${result.detectedFormat}; sha256=${result.candidateSha256}; schema=${result.schemaVersionAfter}; safety=${result.safetyBackup?.filename || '-'}`,
+      ip_address: req.ip || null,
+    });
+
+    const sessionState = preserveAdminCookieSessionAfterDbSwap(req, res);
+
+    return res.json({
+      success: true,
+      data: {
+        ...result,
+        ...sessionState,
+      },
+    });
+  } catch (err) {
+    if (err.rollbackPerformed && (typeof db.isDbOpen !== 'function' || db.isDbOpen())) {
+      try {
+        db.createAuditLog({
+          actor: req.auth?.actor || 'admin',
+          action: 'backup.import_rollback',
+          target: err.safetyBackupFilename || 'gateway.db',
+          detail: sanitizeClientErrorMessage(err, 'Rollback otomatis setelah kegagalan commit'),
+          ip_address: req.ip || null,
+        });
+      } catch {
+        // Ignore audit failure during degraded state
+      }
+    }
+    const statusCode = err.statusCode || 400;
+    return res.status(statusCode).json({
+      success: false,
+      error: sanitizeClientErrorMessage(err, 'Commit impor database gagal'),
+      ...(err.rollbackPerformed !== undefined
+        ? {
+            rollbackPerformed: Boolean(err.rollbackPerformed),
+            safetyBackupFilename: err.safetyBackupFilename || null,
+          }
+        : {}),
+    });
+  }
+}
+
+async function cancelBackupImport(req, res) {
+  try {
+    const result = await BackupService.cancelPreparedImport(req.params.prepareToken, req.auth);
+    return res.json({ success: true, data: result });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, error: sanitizeClientErrorMessage(err) });
+    }
+    return res.status(400).json({ success: false, error: sanitizeClientErrorMessage(err, 'Gagal membatalkan sesi staging import') });
   }
 }
 
@@ -725,7 +907,8 @@ async function restoreBackup(req, res) {
       detail: `Restore selesai; pre-restore snapshot: ${result.preRestoreFilename || '-'}`,
       ip_address: req.ip || null,
     });
-    return res.json({ success: true, data: result });
+    const sessionState = preserveAdminCookieSessionAfterDbSwap(req, res);
+    return res.json({ success: true, data: { ...result, ...sessionState } });
   } catch (err) {
     if (err.statusCode) {
       return res.status(err.statusCode).json({ success: false, error: sanitizeClientErrorMessage(err) });
@@ -748,6 +931,9 @@ async function downloadBackupById(req, res) {
       detail: `Backup #${id} (${row.size_bytes} bytes)`,
       ip_address: req.ip || null,
     });
+    if (row.sha256) {
+      res.setHeader('X-Backup-SHA256', row.sha256);
+    }
     return res.download(filePath, row.filename);
   } catch (err) {
     if (err.statusCode) {
@@ -1114,6 +1300,10 @@ module.exports = {
   downloadBackup,
   listBackups,
   runBackupNow,
+  getBackupManifest,
+  prepareBackupImport,
+  commitBackupImport,
+  cancelBackupImport,
   restoreBackup,
   downloadBackupById,
   deleteBackupRecord,

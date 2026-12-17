@@ -37,24 +37,57 @@ export function normalizeRoutePath(rawPath) {
 }
 
 export function renderPublicNavHighlights() {
+  const hideGuest = Boolean(state.authType);
   document.querySelectorAll('[data-public-nav]').forEach((link) => {
     const target = link.dataset.publicNav;
     const isCurrent = state.currentRoute === target;
     link.setAttribute('aria-current', isCurrent ? 'page' : 'false');
     if (target === '/register') {
       link.className = isCurrent
-        ? 'app-btn app-btn-primary text-sm ring-2 ring-[var(--brand-primary)]/40'
-        : 'app-btn app-btn-primary text-sm';
+        ? 'app-btn app-btn-primary text-sm px-2.5 xl:px-4 ring-2 ring-[var(--brand-primary)]/40'
+        : 'app-btn app-btn-primary text-sm px-2.5 xl:px-4';
     } else if (isCurrent) {
       link.className =
-        'app-btn app-btn-secondary text-sm border-[var(--brand-primary)] bg-[var(--brand-surface)] text-[var(--brand-surface-text)]';
+        'app-btn app-btn-secondary text-sm px-2.5 xl:px-3.5 border-[var(--brand-primary)] bg-[var(--brand-surface)] text-[var(--brand-surface-text)]';
     } else {
-      link.className = 'app-btn app-btn-ghost text-sm';
+      link.className = 'app-btn app-btn-ghost text-sm px-2.5 xl:px-3.5';
+    }
+    if (hideGuest && link.dataset.publicGuest === 'true') {
+      link.classList.add('hidden');
     }
   });
   document.querySelectorAll('[data-home-anchor]').forEach((link) => {
     link.classList.toggle('hidden', state.currentRoute !== '/');
   });
+}
+
+function buildHomeSectionNavHtml() {
+  if (state.currentRoute !== '/') return '';
+  const anchors = [
+    { id: 'kapabilitas', label: 'Kapabilitas', icon: 'layers' },
+    { id: 'alur-kerja', label: 'Alur Kerja', icon: 'git-branch' },
+    { id: 'studi-kasus', label: 'Demo & API', icon: 'terminal' },
+  ];
+  return `
+    <div class="space-y-1 pb-2 mb-2 border-b border-[var(--border-subtle)]">
+      <p class="px-3 pt-1 text-[11px] font-bold uppercase tracking-wide app-text-muted">Jelajahi Beranda</p>
+      ${anchors
+        .map(
+          (a) => `
+            <a
+              href="#${a.id}"
+              data-home-anchor="${a.id}"
+              data-mobile-nav="true"
+              class="app-nav-item"
+            >
+              <i data-lucide="${a.icon}" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+              <span class="truncate">${a.label}</span>
+            </a>
+          `
+        )
+        .join('')}
+    </div>
+  `;
 }
 
 function getInitials(label) {
@@ -272,22 +305,24 @@ export function renderNavMenus() {
     ];
     if (desktopNavList) desktopNavList.innerHTML = '';
     if (mobileNavList) {
-      mobileNavList.innerHTML = publicItems
-        .map((item) => {
-          const active = state.currentRoute === item.route;
-          return `
-            <a
-              href="${item.route}"
-              data-route="${item.route}"
-              data-mobile-nav="true"
-              class="app-nav-item ${active ? 'is-active' : ''}"
-            >
-              <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-              <span class="truncate">${escapeHtml(item.label)}</span>
-            </a>
-          `;
-        })
-        .join('');
+      mobileNavList.innerHTML =
+        buildHomeSectionNavHtml() +
+        publicItems
+          .map((item) => {
+            const active = state.currentRoute === item.route;
+            return `
+              <a
+                href="${item.route}"
+                data-route="${item.route}"
+                data-mobile-nav="true"
+                class="app-nav-item ${active ? 'is-active' : ''}"
+              >
+                <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                <span class="truncate">${escapeHtml(item.label)}</span>
+              </a>
+            `;
+          })
+          .join('');
     }
     renderAccountMenuSummary(topbarAccountSummary);
     renderSidebarAccountCard(mobileAccount);
@@ -391,7 +426,7 @@ export function renderNavMenus() {
     refreshIcons(desktopNavList);
   }
   if (mobileNavList) {
-    mobileNavList.innerHTML = buildNavHtml(true);
+    mobileNavList.innerHTML = buildHomeSectionNavHtml() + buildNavHtml(true);
     refreshIcons(mobileNavList);
   }
   renderAccountMenuSummary(topbarAccountSummary);
@@ -438,7 +473,7 @@ export function updateAuthChrome() {
     }
     if (headerInner) {
       headerInner.className =
-        'max-w-[1520px] mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3';
+        'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3';
     }
     if (headerPublicBrandLink) headerPublicBrandLink.classList.remove('hidden');
     if (headerDashboardHero) headerDashboardHero.classList.add('hidden');
@@ -484,6 +519,7 @@ export function updateAuthChrome() {
 
     if (publicNavLinks) {
       publicNavLinks.classList.add('hidden', 'md:flex');
+      publicNavLinks.querySelectorAll('[data-public-guest="true"]').forEach((el) => el.classList.remove('hidden'));
     }
     if (btnOpenDashboard) btnOpenDashboard.classList.add('hidden');
     if (userAccountDropdownWrap) userAccountDropdownWrap.classList.add('hidden');
@@ -572,8 +608,13 @@ export function updateAuthChrome() {
   if (homeAuthCtaGroup) homeAuthCtaGroup.classList.remove('hidden');
 
   if (publicNavLinks) {
-    publicNavLinks.classList.add('hidden');
-    publicNavLinks.classList.remove('md:flex');
+    if (onHomePage) {
+      publicNavLinks.classList.add('hidden', 'md:flex');
+      publicNavLinks.querySelectorAll('[data-public-guest="true"]').forEach((el) => el.classList.add('hidden'));
+    } else {
+      publicNavLinks.classList.add('hidden');
+      publicNavLinks.classList.remove('md:flex');
+    }
   }
   if (btnOpenDashboard) btnOpenDashboard.classList.toggle('hidden', !onHomePage);
   if (userAccountDropdownWrap) userAccountDropdownWrap.classList.remove('hidden');
@@ -585,13 +626,13 @@ export function updateAuthChrome() {
   if (btnProfileModal) btnProfileModal.classList.toggle('hidden', !isUserSession);
   if (btnAccountApiAccess) btnAccountApiAccess.classList.toggle('hidden', isUserSession);
   if (socketStatusBadge) {
-    socketStatusBadge.classList.remove('hidden');
-    socketStatusBadge.classList.add('hidden', 'sm:inline-flex');
+    socketStatusBadge.classList.remove('hidden', 'sm:inline-flex', 'lg:inline-flex');
+    socketStatusBadge.classList.add('hidden', onHomePage ? 'xl:inline-flex' : 'sm:inline-flex');
   }
 
   if (btnMobileMenu) {
-    btnMobileMenu.classList.remove('hidden', 'md:hidden');
-    btnMobileMenu.classList.add('lg:hidden');
+    btnMobileMenu.classList.remove('hidden', 'md:hidden', 'lg:hidden');
+    btnMobileMenu.classList.add(onHomePage ? 'md:hidden' : 'lg:hidden');
   }
 
   const admin = isAdminRole();
@@ -662,6 +703,7 @@ export function updateAuthChrome() {
     ? 'wa-multi-gateway | Gateway Multi-Akun WhatsApp & Antrean Terjadwal'
     : `${totalUnread > 0 ? `(${totalUnread > 99 ? '99+' : totalUnread}) ` : ''}wa-multi-gateway | Konsol Multi-Sesi WhatsApp`;
 
+  renderPublicNavHighlights();
   policyUiRenderer();
   renderNavMenus();
 }

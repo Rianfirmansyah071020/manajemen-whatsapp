@@ -149,6 +149,10 @@
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
     }
+
+    .app-glass-card:hover {
+      transform: none !important;
+    }
   }
 }
 
@@ -1852,38 +1856,38 @@
     position: relative;
     overflow: hidden;
     background:
-      radial-gradient(circle at 12% 16%, rgba(199, 210, 254, 0.45) 0%, transparent 45%),
-      radial-gradient(circle at 88% 12%, rgba(221, 214, 254, 0.48) 0%, transparent 46%),
-      radial-gradient(circle at 72% 84%, rgba(191, 219, 254, 0.36) 0%, transparent 48%),
-      linear-gradient(140deg, #eef2ff 0%, #f5f3ff 46%, #eef6ff 84%, #fafbff 100%);
+      radial-gradient(circle at 12% 16%, rgba(67, 24, 255, 0.11) 0%, transparent 46%),
+      radial-gradient(circle at 88% 12%, rgba(117, 81, 255, 0.14) 0%, transparent 46%),
+      radial-gradient(circle at 72% 84%, rgba(57, 184, 255, 0.15) 0%, transparent 48%),
+      linear-gradient(140deg, #f4f7fe 0%, #f0edff 48%, #f4f9ff 86%, #ffffff 100%);
   }
 
   html.dark .app-ref-hero-band {
     background:
-      radial-gradient(circle at 14% 18%, rgba(37, 99, 235, 0.22) 0%, transparent 46%),
-      radial-gradient(circle at 86% 14%, rgba(99, 102, 241, 0.2) 0%, transparent 48%),
-      radial-gradient(circle at 70% 82%, rgba(56, 189, 248, 0.14) 0%, transparent 46%),
-      linear-gradient(145deg, #080e24 0%, #0f1734 52%, #0a1228 100%);
+      radial-gradient(circle at 14% 18%, rgba(117, 81, 255, 0.22) 0%, transparent 48%),
+      radial-gradient(circle at 86% 14%, rgba(106, 210, 255, 0.14) 0%, transparent 48%),
+      radial-gradient(circle at 70% 82%, rgba(67, 24, 255, 0.18) 0%, transparent 46%),
+      linear-gradient(145deg, #0b1437 0%, #111c44 54%, #0b1437 100%);
   }
 
   .app-ref-band-white {
-    background-color: #ffffff;
+    background-color: var(--bg-surface);
   }
 
   html.dark .app-ref-band-white {
-    background-color: #090e1c;
+    background-color: var(--bg-canvas);
   }
 
   .app-ref-band-soft {
-    background: linear-gradient(180deg, #f5f7fd 0%, #f8f9fe 100%);
-    border-top: 1px solid rgba(226, 232, 240, 0.65);
-    border-bottom: 1px solid rgba(226, 232, 240, 0.65);
+    background: linear-gradient(180deg, #f4f7fe 0%, #eef2fc 100%);
+    border-top: 1px solid var(--border-subtle);
+    border-bottom: 1px solid var(--border-subtle);
   }
 
   html.dark .app-ref-band-soft {
-    background: linear-gradient(180deg, #0d1428 0%, #0b1122 100%);
-    border-top-color: rgba(36, 50, 77, 0.65);
-    border-bottom-color: rgba(36, 50, 77, 0.65);
+    background: linear-gradient(180deg, #111c44 0%, #0d1638 100%);
+    border-top-color: var(--border-subtle);
+    border-bottom-color: var(--border-subtle);
   }
 
   .app-ambient-orb {
@@ -1891,44 +1895,41 @@
     border-radius: 9999px;
     pointer-events: none;
     filter: blur(56px);
-    opacity: 0.72;
+    opacity: 0.7;
     z-index: 0;
   }
 
   .app-ambient-orb-mint {
-    background: radial-gradient(circle, rgba(196, 181, 253, 0.42), rgba(221, 214, 254, 0.08));
+    background: radial-gradient(circle, rgba(117, 81, 255, 0.22), rgba(240, 237, 255, 0.08));
   }
 
   .app-ambient-orb-sky {
-    background: radial-gradient(circle, rgba(147, 197, 253, 0.4), rgba(191, 219, 254, 0.08));
+    background: radial-gradient(circle, rgba(57, 184, 255, 0.22), rgba(240, 237, 255, 0.06));
   }
 
   .app-ambient-orb-teal {
-    background: radial-gradient(circle, rgba(165, 180, 252, 0.34), rgba(199, 210, 254, 0.06));
+    background: radial-gradient(circle, rgba(67, 24, 255, 0.18), rgba(240, 237, 255, 0.06));
   }
 
   html.dark .app-ambient-orb-mint {
-    background: radial-gradient(circle, rgba(99, 102, 241, 0.24), transparent 70%);
+    background: radial-gradient(circle, rgba(117, 81, 255, 0.24), transparent 70%);
   }
 
   html.dark .app-ambient-orb-sky {
-    background: radial-gradient(circle, rgba(59, 130, 246, 0.2), transparent 70%);
+    background: radial-gradient(circle, rgba(106, 210, 255, 0.16), transparent 70%);
   }
 
   html.dark .app-ambient-orb-teal {
-    background: radial-gradient(circle, rgba(129, 140, 248, 0.18), transparent 70%);
+    background: radial-gradient(circle, rgba(67, 24, 255, 0.2), transparent 70%);
   }
 
   .app-glass-card {
-    background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(250, 251, 255, 0.74) 100%);
-    border: 1px solid rgba(226, 232, 240, 0.86);
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.94) 0%, rgba(244, 247, 254, 0.86) 100%);
+    border: 1px solid var(--border-subtle);
     border-radius: 1.125rem;
     backdrop-filter: blur(18px) saturate(160%);
     -webkit-backdrop-filter: blur(18px) saturate(160%);
-    box-shadow:
-      0 12px 32px -14px rgba(15, 23, 42, 0.08),
-      0 2px 8px -3px rgba(37, 99, 235, 0.04),
-      inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    box-shadow: var(--shadow-card);
     color: var(--text-primary);
     transition:
       border-color var(--dur-fast) ease,
@@ -1937,53 +1938,46 @@
   }
 
   .app-glass-card:hover {
-    border-color: rgba(37, 99, 235, 0.3);
-    box-shadow:
-      0 20px 38px -16px rgba(37, 99, 235, 0.14),
-      0 4px 12px -4px rgba(15, 23, 42, 0.06),
-      inset 0 1px 0 rgba(255, 255, 255, 1);
+    border-color: var(--brand-border-soft);
+    box-shadow: var(--shadow-card-hover);
     transform: translateY(-2px);
   }
 
   html.dark .app-glass-card {
-    background: linear-gradient(155deg, rgba(22, 32, 54, 0.82) 0%, rgba(15, 23, 42, 0.68) 100%);
-    border-color: rgba(148, 163, 184, 0.18);
-    box-shadow:
-      0 14px 36px -16px rgba(0, 0, 0, 0.56),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    background: linear-gradient(155deg, rgba(17, 28, 68, 0.9) 0%, rgba(11, 20, 55, 0.8) 100%);
+    border-color: var(--border-subtle);
+    box-shadow: var(--shadow-card);
   }
 
   html.dark .app-glass-card:hover {
-    border-color: rgba(96, 165, 250, 0.36);
-    box-shadow:
-      0 18px 40px -16px rgba(0, 0, 0, 0.72),
-      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    border-color: var(--brand-border-soft);
+    box-shadow: var(--shadow-card-hover);
   }
 
   .app-glass-hero {
-    background: linear-gradient(145deg, rgba(255, 255, 255, 0.86) 0%, rgba(244, 246, 255, 0.76) 55%, rgba(255, 255, 255, 0.84) 100%);
-    border: 1px solid rgba(255, 255, 255, 0.96);
+    background: linear-gradient(145deg, rgba(255, 255, 255, 0.92) 0%, rgba(240, 237, 255, 0.72) 55%, rgba(255, 255, 255, 0.92) 100%);
+    border: 1px solid var(--brand-border-soft);
     border-radius: 1.375rem;
     backdrop-filter: blur(22px) saturate(165%);
     -webkit-backdrop-filter: blur(22px) saturate(165%);
     box-shadow:
-      0 24px 52px -20px rgba(37, 99, 235, 0.16),
-      0 4px 14px -4px rgba(15, 23, 42, 0.06),
+      0 24px 52px -20px rgba(67, 24, 255, 0.16),
+      0 4px 14px -4px rgba(27, 37, 89, 0.06),
       inset 0 1px 0 rgba(255, 255, 255, 0.98);
     color: var(--text-primary);
   }
 
   html.dark .app-glass-hero {
-    background: linear-gradient(145deg, rgba(18, 28, 52, 0.84) 0%, rgba(13, 22, 42, 0.74) 55%, rgba(15, 23, 42, 0.82) 100%);
-    border-color: rgba(96, 165, 250, 0.24);
+    background: linear-gradient(145deg, rgba(17, 28, 68, 0.9) 0%, rgba(27, 37, 75, 0.82) 55%, rgba(11, 20, 55, 0.88) 100%);
+    border-color: var(--brand-border-soft);
     box-shadow:
       0 24px 52px -18px rgba(0, 0, 0, 0.68),
       inset 0 1px 0 rgba(255, 255, 255, 0.08);
   }
 
   .app-glass-subcard {
-    background: rgba(255, 255, 255, 0.72);
-    border: 1px solid rgba(203, 213, 225, 0.62);
+    background: rgba(255, 255, 255, 0.84);
+    border: 1px solid var(--border-subtle);
     border-radius: 0.875rem;
     backdrop-filter: blur(12px) saturate(145%);
     -webkit-backdrop-filter: blur(12px) saturate(145%);
@@ -1992,130 +1986,180 @@
   }
 
   html.dark .app-glass-subcard {
-    background: rgba(15, 23, 42, 0.62);
-    border-color: rgba(148, 163, 184, 0.18);
+    background: rgba(11, 20, 55, 0.68);
+    border-color: var(--border-subtle);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   }
 
   .app-floating-pill {
     background: rgba(255, 255, 255, 0.92);
-    border: 1px solid rgba(226, 232, 240, 0.95);
+    border: 1px solid var(--border-subtle);
     border-radius: 0.875rem;
-    backdrop-filter: blur(16px) saturate(160%);
-    -webkit-backdrop-filter: blur(16px) saturate(160%);
-    box-shadow:
-      0 14px 30px -10px rgba(15, 23, 42, 0.14),
-      0 4px 10px -4px rgba(37, 99, 235, 0.08);
+    backdrop-filter: blur(14px) saturate(150%);
+    -webkit-backdrop-filter: blur(14px) saturate(150%);
+    box-shadow: var(--shadow-control);
     color: var(--text-primary);
   }
 
   html.dark .app-floating-pill {
-    background: rgba(15, 23, 42, 0.9);
-    border-color: rgba(96, 165, 250, 0.26);
-    box-shadow: 0 16px 34px -10px rgba(0, 0, 0, 0.68);
+    background: rgba(17, 28, 68, 0.92);
+    border-color: var(--brand-border-soft);
+    box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.55);
   }
 
-  /* Deep Midnight Navy CTA Card matching reference ("Ready to build something great?") */
+  .app-session-banner {
+    background: linear-gradient(135deg, var(--brand-surface) 0%, var(--bg-surface) 100%);
+    border: 1px solid var(--brand-border-soft);
+    border-radius: 1rem;
+    box-shadow: var(--shadow-control);
+    color: var(--text-primary);
+  }
+
+  .app-process-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 0.75rem;
+    background-color: var(--brand-surface);
+    border: 1px solid var(--brand-border-soft);
+    color: var(--brand-surface-text);
+    font-family: "Cascadia Code", "Consolas", ui-monospace, SFMono-Regular, monospace;
+    font-weight: 800;
+    font-size: 0.875rem;
+  }
+
+  .app-heatmap-bar {
+    background: linear-gradient(180deg, var(--brand-cyan) 0%, var(--brand-primary) 100%);
+    transition: height 220ms var(--ease-clinical), opacity var(--dur-fast) ease;
+  }
+
+  /* Vibrant Horizon Brand CTA Banner cleanly separated from Midnight Footer */
   .app-glass-cta {
     position: relative;
     overflow: hidden;
     background:
-      radial-gradient(circle at 85% 20%, rgba(59, 130, 246, 0.24) 0%, transparent 48%),
-      radial-gradient(circle at 18% 90%, rgba(79, 70, 229, 0.22) 0%, transparent 46%),
-      linear-gradient(135deg, #050b24 0%, #0b163e 54%, #112257 100%);
-    border: 1px solid rgba(96, 165, 250, 0.24);
+      radial-gradient(circle at 86% 18%, rgba(57, 184, 255, 0.28) 0%, transparent 48%),
+      radial-gradient(circle at 14% 88%, rgba(139, 109, 255, 0.34) 0%, transparent 46%),
+      linear-gradient(135deg, #3112b8 0%, #4318ff 56%, #5b3df5 100%);
+    border: 1px solid rgba(255, 255, 255, 0.22);
     border-radius: 1.375rem;
     box-shadow:
-      0 22px 50px -20px rgba(5, 11, 36, 0.55),
-      inset 0 1px 0 rgba(255, 255, 255, 0.12);
-    color: #f8fafc;
+      0 24px 52px -18px rgba(67, 24, 255, 0.42),
+      inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+  }
+
+  html.dark .app-glass-cta {
+    background:
+      radial-gradient(circle at 86% 18%, rgba(106, 210, 255, 0.24) 0%, transparent 48%),
+      radial-gradient(circle at 14% 88%, rgba(117, 81, 255, 0.34) 0%, transparent 46%),
+      linear-gradient(135deg, #2b139e 0%, #4c26e8 54%, #6a44ff 100%);
+    border-color: rgba(167, 139, 250, 0.36);
+    box-shadow:
+      0 24px 54px -18px rgba(6, 10, 32, 0.72),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  }
+
+  .app-cta-btn-white {
+    background-color: #ffffff;
+    border-color: transparent;
+    color: #3112b8;
+    box-shadow: 0 10px 24px -10px rgba(11, 20, 55, 0.42);
+  }
+
+  .app-cta-btn-white:hover:not(:disabled) {
+    background-color: #f0edff;
+    color: #240b91;
   }
 
   .app-ref-footer {
     background:
-      radial-gradient(circle at 82% 0%, rgba(37, 99, 235, 0.14) 0%, transparent 45%),
-      #050a1e;
+      radial-gradient(circle at 84% 0%, rgba(117, 81, 255, 0.16) 0%, transparent 45%),
+      #08102d;
+    border-top: 1px solid rgba(117, 81, 255, 0.26);
     color: #cbd5e1;
   }
 
   .app-icon-soft {
-    background: linear-gradient(135deg, #dbeafe 0%, #e0e7ff 100%);
-    border: 1px solid rgba(37, 99, 235, 0.18);
-    color: #1d4ed8;
+    background-color: var(--brand-surface);
+    border: 1px solid var(--brand-border-soft);
+    color: var(--brand-surface-text);
   }
 
   html.dark .app-icon-soft {
-    background: linear-gradient(135deg, rgba(37, 99, 235, 0.25) 0%, rgba(99, 102, 241, 0.18) 100%);
-    border-color: rgba(96, 165, 250, 0.28);
-    color: #93c5fd;
+    background-color: var(--brand-surface);
+    border-color: var(--brand-border-soft);
+    color: var(--brand-surface-text);
   }
 
   .app-icon-soft-violet {
-    background: linear-gradient(135deg, #f3e8ff 0%, #ede9fe 100%);
-    border: 1px solid rgba(126, 34, 206, 0.16);
-    color: #7e22ce;
+    background: linear-gradient(135deg, var(--brand-surface) 0%, #e9e4ff 100%);
+    border: 1px solid var(--brand-border-soft);
+    color: var(--brand-primary);
   }
 
   html.dark .app-icon-soft-violet {
-    background: linear-gradient(135deg, rgba(168, 85, 247, 0.22) 0%, rgba(139, 92, 246, 0.16) 100%);
-    border-color: rgba(192, 132, 252, 0.28);
-    color: #d8b4fe;
+    background: linear-gradient(135deg, rgba(117, 81, 255, 0.24) 0%, rgba(106, 210, 255, 0.12) 100%);
+    border-color: var(--brand-border-soft);
+    color: var(--brand-surface-text);
   }
 
   .app-icon-soft-emerald {
-    background: linear-gradient(135deg, #d1fae5 0%, #ccfbf1 100%);
-    border: 1px solid rgba(4, 120, 87, 0.18);
-    color: #047857;
+    background-color: var(--emerald-surface);
+    border: 1px solid var(--emerald-border-soft);
+    color: var(--emerald-text);
   }
 
   html.dark .app-icon-soft-emerald {
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.22) 0%, rgba(20, 184, 166, 0.16) 100%);
-    border-color: rgba(52, 211, 153, 0.28);
-    color: #6ee7b7;
+    background-color: var(--emerald-surface);
+    border-color: var(--emerald-border-soft);
+    color: var(--emerald-text);
   }
 
   .app-icon-soft-sky {
-    background: linear-gradient(135deg, #e0f2fe 0%, #e0e7ff 100%);
-    border: 1px solid rgba(2, 132, 199, 0.18);
-    color: #0369a1;
+    background-color: var(--sky-surface);
+    border: 1px solid var(--sky-border-soft);
+    color: var(--sky-text);
   }
 
   html.dark .app-icon-soft-sky {
-    background: linear-gradient(135deg, rgba(14, 165, 233, 0.22) 0%, rgba(99, 102, 241, 0.16) 100%);
-    border-color: rgba(56, 189, 248, 0.28);
-    color: #7dd3fc;
+    background-color: var(--sky-surface);
+    border-color: var(--sky-border-soft);
+    color: var(--sky-text);
   }
 
   .app-icon-soft-amber {
-    background: linear-gradient(135deg, #fef3c7 0%, #ffedd5 100%);
-    border: 1px solid rgba(180, 83, 9, 0.2);
-    color: #92400e;
+    background-color: var(--amber-surface);
+    border: 1px solid var(--amber-border-soft);
+    color: var(--amber-text);
   }
 
   html.dark .app-icon-soft-amber {
-    background: linear-gradient(135deg, rgba(245, 158, 11, 0.22) 0%, rgba(234, 88, 12, 0.16) 100%);
-    border-color: rgba(251, 191, 36, 0.28);
-    color: #fde68a;
+    background-color: var(--amber-surface);
+    border-color: var(--amber-border-soft);
+    color: var(--amber-text);
   }
 
   .app-gradient-text {
-    background: linear-gradient(120deg, #2563eb 0%, #4f46e5 55%, #3b82f6 100%);
+    background: linear-gradient(120deg, var(--brand-primary) 0%, #5b21b6 56%, #0369a1 100%);
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
   }
 
   html.dark .app-gradient-text {
-    background: linear-gradient(120deg, #60a5fa 0%, #818cf8 55%, #93c5fd 100%);
+    background: linear-gradient(120deg, #c4b5fd 0%, var(--brand-primary) 48%, var(--brand-cyan) 100%);
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
   }
 
   .app-code-glass {
-    background: linear-gradient(160deg, rgba(10, 17, 40, 0.96) 0%, rgba(15, 25, 58, 0.94) 100%);
-    color: #f1f5f9;
-    border: 1px solid rgba(96, 165, 250, 0.24);
+    background: linear-gradient(160deg, #0b1437 0%, #111c44 100%);
+    color: #f8fafc;
+    border: 1px solid var(--brand-border-soft);
     border-radius: 0.875rem;
     font-family: "Cascadia Code", "Consolas", ui-monospace, SFMono-Regular, monospace;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);

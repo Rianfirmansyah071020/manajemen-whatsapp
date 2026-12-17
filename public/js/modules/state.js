@@ -71,24 +71,24 @@ export const MENU_ITEMS = [
 
 export const HOME_WORKFLOW_STEPS = {
   akun: {
-    title: 'Isolasi LocalAuth Per Nomor WhatsApp',
-    desc: 'Pengguna yang mendaftar dapat membuat sesi WhatsApp sendiri sesuai kuota atau mengelola sesi yang ditugaskan Admin, lengkap dengan API key unik per akun.',
-    detail: 'Endpoint sesi: POST /api/sessions -> pindai QR langsung via Socket.IO',
+    title: 'Dual Driver: wwebjs LocalAuth & Meta Cloud API v21.0',
+    desc: 'Buat sesi WhatsApp mandiri sesuai kuota atau kelola sesi penugasan Admin. Pilih browser LocalAuth tertaut via QR/Pairing Code 8-digit atau Cloud API resmi hemat RAM dengan API key unik per akun.',
+    detail: 'Endpoint sesi: POST /api/sessions → Pindai QR via Socket.IO atau tautkan Cloud API',
   },
   antrean: {
-    title: 'Antrean Per Sesi dengan Jeda Anti-Ban',
-    desc: 'Setiap akun memiliki jalur antrean terpisah dengan concurrency 1, jeda acak antar pengiriman, Jam Kirim Aman WIB, serta jeda batch berkala.',
-    detail: 'Kontrol antrean: POST /api/messages/queues/:sessionId/pause|resume|drain',
+    title: 'Antrean 1:1 Per Sesi dengan Jeda Anti-Ban & Jam WIB',
+    desc: 'Setiap akun memiliki antrean serial independen (concurrency 1) dengan jeda acak antar pesan, batas kuota per jam/harian, cooldown batch, serta Jam Kirim Aman WIB dan retry terkendali.',
+    detail: 'Kontrol antrean: POST /api/messages/queues/:sessionId/pause | resume | drain',
   },
   kontak: {
-    title: 'Buku Kontak, Grup WA, & Broadcast Terjadwal',
-    desc: 'Sinkronkan kontak dan grup WA, pilih penerima tanpa wajib CSV atau unggah CSV fleksibel, lalu jadwalkan pengiriman sekali atau berulang.',
-    detail: 'Endpoint campaign: POST /api/campaigns dan POST /api/messages/send-bulk',
+    title: 'Buku Kontak FTS5, Rich Editor & Broadcast Terjadwal',
+    desc: 'Kelola kontak bersegmen tag, impor CSV/Excel (dry-run & Column Mapper), susun pesan 7 tipe konten memakai Rich Text Editor Visual/Teks WA & Peta Lokasi, lalu jadwalkan via Cron WIB.',
+    detail: 'Endpoint campaign: POST /api/campaigns → kirim terjadwal & POST /api/messages/send-bulk',
   },
   webhook: {
-    title: 'Kotak Masuk Dua Arah & Webhook HMAC-SHA256',
-    desc: 'Baca pesan dan gambar masuk langsung di Live Inbox, aktifkan Auto-Reply per kata kunci, serta teruskan event bertanda tangan ke sistem eksternal.',
-    detail: 'Header tanda tangan webhook: X-Webhook-Signature (HMAC-SHA256)',
+    title: 'Privasi Outbound-Only, Team Inbox & Webhook HMAC',
+    desc: 'Riwayat & Audit Pesan Keluar mencatat pengiriman aplikasi/API secara terpisah dengan opsi hapus aman tanpa menarik chat pribadi, dilengkapi Team Inbox kolaboratif, Auto-Reply NLP, serta webhook HMAC-SHA256.',
+    detail: 'Header keamanan webhook: X-Webhook-Signature-V2 → t=<ts>,v1=<HMAC-SHA256>',
   },
 };
 

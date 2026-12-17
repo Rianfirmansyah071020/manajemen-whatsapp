@@ -25,7 +25,7 @@
 
   <!-- Adaptive Top Command Bar -->
   <header id="mainHeader" class="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--header-glass)] backdrop-blur-xl">
-    <div id="headerInnerContainer" class="max-w-[1520px] mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
+    <div id="headerInnerContainer" class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
       <div class="flex items-center gap-2.5 min-w-0 flex-1">
         <button
           type="button"
@@ -43,7 +43,8 @@
           href="/"
           data-route="/"
           id="headerPublicBrandLink"
-          class="flex items-center gap-2.5 min-w-0 min-h-[44px] rounded-xl pr-1.5 group"
+          aria-label="wa-multi-gateway Beranda"
+          class="flex items-center gap-2.5 min-w-[44px] min-h-[44px] rounded-xl pr-1.5 group shrink sm:shrink-0"
         >
           <img
             src="/images/project-icon.png"
@@ -75,33 +76,33 @@
       </div>
 
       <div id="headerRightControls" class="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        <nav id="publicNavLinks" aria-label="Navigasi publik" class="hidden md:flex items-center gap-1">
+        <nav id="publicNavLinks" aria-label="Navigasi publik" class="hidden md:flex items-center gap-0.5 xl:gap-1">
           <a
             href="/"
             data-route="/"
             data-public-nav="/"
-            class="app-btn app-btn-ghost text-sm"
+            class="app-btn app-btn-ghost text-sm px-2.5 xl:px-3.5"
           >
             Beranda
           </a>
           <a
             href="#kapabilitas"
             data-home-anchor="kapabilitas"
-            class="app-btn app-btn-ghost text-sm"
+            class="app-btn app-btn-ghost text-sm px-2.5 xl:px-3.5"
           >
             Kapabilitas
           </a>
           <a
             href="#alur-kerja"
             data-home-anchor="alur-kerja"
-            class="app-btn app-btn-ghost text-sm"
+            class="app-btn app-btn-ghost text-sm px-2.5 xl:px-3.5"
           >
             Alur Kerja
           </a>
           <a
             href="#studi-kasus"
             data-home-anchor="studi-kasus"
-            class="app-btn app-btn-ghost text-sm"
+            class="app-btn app-btn-ghost text-sm px-2.5 xl:px-3.5"
           >
             Demo &amp; API
           </a>
@@ -109,7 +110,8 @@
             href="/login"
             data-route="/login"
             data-public-nav="/login"
-            class="app-btn app-btn-secondary text-sm"
+            data-public-guest="true"
+            class="app-btn app-btn-secondary text-sm px-2.5 xl:px-4"
           >
             Masuk
           </a>
@@ -117,8 +119,9 @@
             href="/register"
             data-route="/register"
             data-public-nav="/register"
+            data-public-guest="true"
             id="headerBtnRegister"
-            class="app-btn app-btn-primary text-sm"
+            class="app-btn app-btn-primary text-sm px-2.5 xl:px-4"
           >
             Daftar Akun
           </a>
@@ -149,10 +152,11 @@
             href="/dashboard"
             data-route="/dashboard"
             id="btnOpenDashboard"
-            class="hidden app-btn app-btn-primary text-xs sm:text-sm rounded-full"
+            class="hidden app-btn app-btn-primary text-xs sm:text-sm rounded-full px-3 sm:px-4"
           >
             <i data-lucide="layout-grid" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-            <span>Buka Konsol</span>
+            <span class="sm:hidden">Konsol</span>
+            <span class="hidden sm:inline">Buka Konsol</span>
           </a>
 
           <button
@@ -190,7 +194,7 @@
               class="app-btn app-btn-secondary app-topbar-account-trigger rounded-full text-xs sm:text-sm pl-1.5 pr-2 sm:pr-3"
             >
               <span id="authAvatarInitial" class="w-8 h-8 rounded-full bg-[var(--brand-primary)] text-[var(--brand-ink)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">AK</span>
-              <span id="authRoleLabel" class="hidden sm:inline max-w-[160px] xl:max-w-[200px] truncate font-semibold">Akun</span>
+              <span id="authRoleLabel" class="hidden sm:inline max-w-[116px] xl:max-w-[200px] truncate font-semibold">Akun</span>
               <i data-lucide="chevron-down" id="userAccountChevron" class="w-3.5 h-3.5 app-text-muted shrink-0 transition-transform duration-150" aria-hidden="true"></i>
             </button>
 
@@ -281,7 +285,7 @@
   <main id="main-content" class="max-w-[1520px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
     <!-- PUBLIC VIEW: HOME (/) -->
     <div id="homeView" class="hidden app-home-stage">
-      <!-- Section 1: Soft Pastel Lavender-Blue Hero Band -->
+      <!-- Section 1: Hero Band with Horizon Brand Tokens -->
       <section class="app-ref-hero-band py-10 sm:py-16 lg:py-20" aria-labelledby="homeHeroHeading">
         <div class="app-ambient-orb app-ambient-orb-mint w-80 h-80 -top-24 -right-12" aria-hidden="true"></div>
         <div class="app-ambient-orb app-ambient-orb-sky w-72 h-72 top-16 -left-16" aria-hidden="true"></div>
@@ -302,7 +306,7 @@
                 Kelola &amp; skalakan <span class="app-gradient-text">gateway WhatsApp</span> lebih cepat.
               </h1>
               <p class="text-base sm:text-lg leading-relaxed app-text-secondary max-w-xl">
-                Hubungkan nomor WhatsApp unit layanan melalui pemindaian QR atau Pairing Code, jalankan antrean pengiriman anti-ban yang terisolasi per akun, dan kelola percakapan dua arah bersama REST API terpadu.
+                Hubungkan perangkat melalui Dual Driver (<code class="font-mono text-sm">wwebjs</code> QR/Pairing Code maupun Meta Cloud API v21.0), jalankan antrean anti-ban 1:1 per akun, jaga privasi lewat riwayat outbound-only, serta integrasikan Team Inbox dan webhook HMAC-SHA256.
               </p>
             </div>
 
@@ -329,59 +333,82 @@
 
             <div
               id="homeAuthCtaGroup"
-              class="hidden app-alert-emerald p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              class="hidden app-session-banner p-4 sm:p-5 space-y-3"
             >
-              <div class="flex items-center gap-2.5 min-w-0">
-                <i data-lucide="check-circle-2" class="w-5 h-5 shrink-0" aria-hidden="true"></i>
-                <p id="homeSignedInBanner" class="text-sm font-semibold truncate">
-                  Sesi login Anda aktif di browser ini.
-                </p>
+              <div class="flex items-start gap-3 min-w-0">
+                <span class="w-9 h-9 rounded-xl app-icon-soft-emerald flex items-center justify-center shrink-0" aria-hidden="true">
+                  <i data-lucide="shield-check" class="w-4 h-4"></i>
+                </span>
+                <div class="min-w-0 flex-1 space-y-0.5">
+                  <p class="text-[11px] font-bold uppercase tracking-wider text-[var(--brand-surface-text)]">Sesi Aktif Terverifikasi</p>
+                  <p id="homeSignedInBanner" class="text-sm font-bold app-text-primary truncate">
+                    Sesi login Anda aktif di browser ini.
+                  </p>
+                </div>
               </div>
-              <a
-                href="/dashboard"
-                data-route="/dashboard"
-                class="app-btn app-btn-primary text-sm shrink-0"
-              >
-                Buka Konsol Gateway
-              </a>
+              <div class="flex flex-wrap items-center gap-2.5 pt-1">
+                <a
+                  href="/dashboard"
+                  data-route="/dashboard"
+                  class="app-btn app-btn-primary text-sm flex-1 sm:flex-initial"
+                >
+                  <i data-lucide="layout-grid" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                  <span>Buka Konsol Gateway</span>
+                </a>
+                <a
+                  href="#studi-kasus"
+                  data-home-anchor="studi-kasus"
+                  class="app-btn app-btn-secondary text-sm flex-1 sm:flex-initial"
+                >
+                  <i data-lucide="file-code-2" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                  <span>Lihat Dokumentasi API</span>
+                </a>
+              </div>
             </div>
 
-            <!-- Compact Avatar & Policy Trust Row matching reference -->
-            <div class="pt-3 flex flex-col gap-3">
-              <div class="flex flex-wrap items-center gap-3">
-                <div class="flex -space-x-2 shrink-0" aria-hidden="true">
-                  <span class="w-8 h-8 rounded-full bg-[var(--brand-primary)] text-[var(--brand-ink)] border-2 border-white dark:border-slate-900 flex items-center justify-center font-mono text-[11px] font-bold">AD</span>
-                  <span class="w-8 h-8 rounded-full bg-indigo-500 text-white border-2 border-white dark:border-slate-900 flex items-center justify-center font-mono text-[11px] font-bold">OP</span>
-                  <span class="w-8 h-8 rounded-full bg-emerald-600 text-white border-2 border-white dark:border-slate-900 flex items-center justify-center font-mono text-[11px] font-bold">WA</span>
-                </div>
-                <div class="min-w-0">
-                  <p class="text-xs font-semibold app-text-primary">Siap untuk tim layanan unit, Admin &amp; integrasi SIMRS</p>
-                  <p id="homeHeroRegNote" class="text-xs app-text-muted">Memeriksa status pendaftaran pengguna...</p>
+            <!-- Meaningful Operational Trust Indicators & Policy Row -->
+            <div class="pt-3 border-t border-[var(--brand-border-soft)] flex flex-col gap-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="app-floating-pill px-3 py-1.5 inline-flex items-center gap-1.5 text-xs font-semibold">
+                  <i data-lucide="cpu" class="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
+                  <span class="app-text-primary">Dual Driver Ready</span>
+                </span>
+                <span class="app-floating-pill px-3 py-1.5 inline-flex items-center gap-1.5 text-xs font-semibold">
+                  <i data-lucide="lock" class="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
+                  <span class="app-text-primary">Privasi Outbound-Only</span>
+                </span>
+                <span class="app-floating-pill px-3 py-1.5 inline-flex items-center gap-1.5 text-xs font-semibold">
+                  <i data-lucide="users" class="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" aria-hidden="true"></i>
+                  <span class="app-text-primary">RBAC Pola A &amp; B</span>
+                </span>
+              </div>
+              <div class="flex items-start gap-2.5 min-w-0">
+                <span id="homeHeroRegDot" class="w-2.5 h-2.5 rounded-full bg-[var(--emerald-text)] shrink-0 mt-1" aria-hidden="true"></span>
+                <div class="min-w-0 space-y-0.5">
+                  <p class="text-xs font-semibold app-text-primary">Siap untuk tim layanan unit, operator &amp; integrasi sistem eksternal</p>
+                  <p id="homeHeroRegNote" class="text-xs leading-relaxed app-text-secondary">Memeriksa status pendaftaran pengguna...</p>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Right Frosted Glass Floating Card Preview matching reference -->
-          <div class="lg:col-span-6 relative pt-4 pb-5 px-1 sm:px-4">
-            <!-- Top-left floating glass badge -->
-            <div class="app-floating-pill px-3.5 py-2 inline-flex items-center gap-2 text-xs font-semibold sm:absolute sm:-top-1 sm:left-0 z-20 mb-3 sm:mb-0">
-              <span class="w-6 h-6 rounded-full app-icon-soft-emerald flex items-center justify-center shrink-0" aria-hidden="true">
-                <i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i>
-              </span>
-              <span class="app-text-primary">Isolasi LocalAuth: <strong class="font-bold">Aktif</strong></span>
-            </div>
-
-            <!-- Main Frosted Hero UI Preview Frame -->
-            <div class="app-glass-hero p-5 sm:p-6 space-y-4 relative z-10">
-              <div class="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)]">
+          <!-- Right Frosted Glass Hero Preview Frame (Integrated Status Pills without Overlap) -->
+          <div class="lg:col-span-6 relative">
+            <div class="app-glass-hero p-5 sm:p-6 space-y-4">
+              <!-- Preview Top Header + Active Status Pill -->
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)]">
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="w-2.5 h-2.5 rounded-full bg-rose-400 shrink-0" aria-hidden="true"></span>
-                  <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0" aria-hidden="true"></span>
-                  <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true"></span>
-                  <span class="ml-1 text-xs font-semibold app-text-primary truncate">Alur Kerja Gateway</span>
+                  <span class="w-7 h-7 rounded-lg app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
+                    <i data-lucide="workflow" class="w-4 h-4"></i>
+                  </span>
+                  <span class="text-xs sm:text-sm font-bold app-text-primary truncate">Alur Kerja Gateway</span>
                 </div>
-                <span class="app-badge app-badge-indigo font-mono text-[11px] shrink-0">Live Preview</span>
+                <div class="app-floating-pill px-3 py-1.5 inline-flex items-center gap-2 text-xs font-semibold shrink-0">
+                  <span class="w-5 h-5 rounded-full app-icon-soft-emerald flex items-center justify-center shrink-0" aria-hidden="true">
+                    <i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i>
+                  </span>
+                  <span class="app-text-primary">Isolasi LocalAuth: <strong class="font-bold text-[var(--emerald-text)]">Aktif</strong></span>
+                </div>
               </div>
 
               <div class="grid grid-cols-2 gap-2.5" role="tablist" aria-label="Tahapan alur kerja gateway">
@@ -395,7 +422,7 @@
                   class="app-chip is-active justify-start text-left"
                 >
                   <span class="font-mono text-[11px] opacity-75">01</span>
-                  <span>Tautkan QR</span>
+                  <span>Dual Driver &amp; QR</span>
                 </button>
                 <button
                   type="button"
@@ -431,52 +458,103 @@
                   class="app-chip justify-start text-left"
                 >
                   <span class="font-mono text-[11px] opacity-75">04</span>
-                  <span>Inbox &amp; Webhook</span>
+                  <span>Outbound &amp; Webhook</span>
                 </button>
               </div>
 
               <div id="homeStepPreviewPanel" role="tabpanel" aria-labelledby="tabHomeStepAkun" data-shared-tabpanel="true" class="app-glass-subcard p-4 space-y-2.5">
                 <h2 id="homeStepTitle" class="text-sm font-bold app-text-primary">
-                  Isolasi LocalAuth Per Nomor WhatsApp
+                  Dual Driver: wwebjs LocalAuth &amp; Meta Cloud API v21.0
                 </h2>
                 <p id="homeStepDesc" class="text-xs sm:text-[13px] leading-relaxed app-text-secondary">
-                  Pengguna yang mendaftar dapat membuat sesi WhatsApp sendiri sesuai kuota atau mengelola sesi yang ditugaskan Admin, lengkap dengan API key unik per akun.
+                  Buat sesi WhatsApp mandiri sesuai kuota atau kelola sesi penugasan Admin. Pilih browser LocalAuth tertaut via QR/Pairing Code 8-digit atau Cloud API resmi hemat RAM dengan API key unik per akun.
                 </p>
                 <p id="homeStepDetail" class="app-code-glass px-3.5 py-2.5 text-xs break-words">
-                  Endpoint sesi: POST /api/sessions -> pindai QR langsung via Socket.IO
+                  Endpoint sesi: POST /api/sessions → Pindai QR via Socket.IO atau tautkan Cloud API
                 </p>
               </div>
-            </div>
 
-            <!-- Bottom-right floating glass badge -->
-            <div class="app-floating-pill px-3.5 py-2 inline-flex items-center gap-2 text-xs font-semibold sm:absolute sm:-bottom-1 sm:right-0 z-20 mt-3 sm:mt-0">
-              <span class="w-6 h-6 rounded-full app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
-                <i data-lucide="clock" class="w-3.5 h-3.5"></i>
-              </span>
-              <span class="app-text-primary">Anti-Ban Delay &amp; Jam WIB</span>
+              <!-- Preview Footer Metadata Strip -->
+              <div class="pt-1 flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[11px] font-medium app-text-muted">Gunakan tombol panah kiri/kanan pada tab di atas</span>
+                <div class="app-floating-pill px-3 py-1.5 inline-flex items-center gap-2 text-xs font-semibold">
+                  <span class="w-5 h-5 rounded-full app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
+                    <i data-lucide="clock" class="w-3.5 h-3.5"></i>
+                  </span>
+                  <span class="app-text-primary">Anti-Ban Delay &amp; Jam WIB</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Section 2: Infrastructure Stack Strip on Clean White -->
-      <section class="app-ref-band-white py-8 border-b border-[var(--border-subtle)]" aria-label="Teknologi dan modul inti gateway">
+      <!-- Section 2: Structured Architecture Proof Strip on Clean White -->
+      <section class="app-ref-band-white py-9 border-b border-[var(--border-subtle)]" aria-label="Teknologi dan modul inti gateway">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-5">
           <p class="text-center text-[11px] font-bold uppercase tracking-widest app-text-muted">
             DIDUKUNG ARSITEKTUR TERUJI UNTUK OPERASIONAL BERKELANJUTAN
           </p>
-          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 items-center justify-items-center text-xs sm:text-sm font-semibold app-text-muted">
-            <span class="inline-flex items-center gap-2"><i data-lucide="smartphone" class="w-4 h-4 shrink-0" aria-hidden="true"></i><span>LocalAuth WA</span></span>
-            <span class="inline-flex items-center gap-2"><i data-lucide="database" class="w-4 h-4 shrink-0" aria-hidden="true"></i><span>SQLite WAL</span></span>
-            <span class="inline-flex items-center gap-2"><i data-lucide="wifi" class="w-4 h-4 shrink-0" aria-hidden="true"></i><span>Socket.IO Live</span></span>
-            <span class="inline-flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 shrink-0" aria-hidden="true"></i><span>Smart NLP</span></span>
-            <span class="inline-flex items-center gap-2"><i data-lucide="shield-check" class="w-4 h-4 shrink-0" aria-hidden="true"></i><span>HMAC + 2FA</span></span>
-            <span class="inline-flex items-center gap-2"><i data-lucide="file-json" class="w-4 h-4 shrink-0" aria-hidden="true"></i><span>OpenAPI 3.0</span></span>
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div class="app-subcard px-3 py-3 flex items-center gap-2.5 min-w-0">
+              <span class="w-8 h-8 rounded-lg app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
+                <i data-lucide="smartphone" class="w-4 h-4"></i>
+              </span>
+              <div class="min-w-0">
+                <p class="text-xs font-bold app-text-primary leading-snug">wwebjs &amp; Cloud API</p>
+                <p class="text-[11px] app-text-muted leading-snug">Dual Driver v21.0</p>
+              </div>
+            </div>
+            <div class="app-subcard px-3 py-3 flex items-center gap-2.5 min-w-0">
+              <span class="w-8 h-8 rounded-lg app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
+                <i data-lucide="database" class="w-4 h-4"></i>
+              </span>
+              <div class="min-w-0">
+                <p class="text-xs font-bold app-text-primary leading-snug">SQLite WAL + AES-256</p>
+                <p class="text-[11px] app-text-muted leading-snug">Indeks FTS5 &amp; GCM</p>
+              </div>
+            </div>
+            <div class="app-subcard px-3 py-3 flex items-center gap-2.5 min-w-0">
+              <span class="w-8 h-8 rounded-lg app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
+                <i data-lucide="wifi" class="w-4 h-4"></i>
+              </span>
+              <div class="min-w-0">
+                <p class="text-xs font-bold app-text-primary leading-snug">Socket.IO Live</p>
+                <p class="text-[11px] app-text-muted leading-snug">Sync QR &amp; Status</p>
+              </div>
+            </div>
+            <div class="app-subcard px-3 py-3 flex items-center gap-2.5 min-w-0">
+              <span class="w-8 h-8 rounded-lg app-icon-soft-violet flex items-center justify-center shrink-0" aria-hidden="true">
+                <i data-lucide="sparkles" class="w-4 h-4"></i>
+              </span>
+              <div class="min-w-0">
+                <p class="text-xs font-bold app-text-primary leading-snug">Smart NLP &amp; Flow</p>
+                <p class="text-[11px] app-text-muted leading-snug">Auto-Reply &amp; Handoff</p>
+              </div>
+            </div>
+            <div class="app-subcard px-3 py-3 flex items-center gap-2.5 min-w-0">
+              <span class="w-8 h-8 rounded-lg app-icon-soft-violet flex items-center justify-center shrink-0" aria-hidden="true">
+                <i data-lucide="shield-check" class="w-4 h-4"></i>
+              </span>
+              <div class="min-w-0">
+                <p class="text-xs font-bold app-text-primary leading-snug">HMAC-SHA256 + 2FA</p>
+                <p class="text-[11px] app-text-muted leading-snug">TOTP &amp; Anti-Replay</p>
+              </div>
+            </div>
+            <div class="app-subcard px-3 py-3 flex items-center gap-2.5 min-w-0">
+              <span class="w-8 h-8 rounded-lg app-icon-soft-sky flex items-center justify-center shrink-0" aria-hidden="true">
+                <i data-lucide="file-json" class="w-4 h-4"></i>
+              </span>
+              <div class="min-w-0">
+                <p class="text-xs font-bold app-text-primary leading-snug">OpenAPI 3.0.3 (166 Path)</p>
+                <p class="text-[11px] app-text-muted leading-snug">Spec JSON &amp; Postman</p>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Section 3: 4 Core Capabilities Grid on Soft Lavender Band -->
+      <!-- Section 3: 4 Core Capabilities Grid on Soft Band (lg:grid-cols-4) -->
       <section id="kapabilitas" class="app-ref-band-soft py-14 sm:py-20" aria-labelledby="homeFeaturesHeading">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
           <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
@@ -486,29 +564,29 @@
                 Kapabilitas yang dibangun untuk tim modern
               </h2>
               <p class="text-sm sm:text-base app-text-secondary">
-                Dari pengiriman antrean aman anti-ban hingga Team Inbox dua arah dan integrasi webhook bertanda tangan.
+                Dari pengiriman antrean aman anti-ban hingga Team Inbox kolaboratif, riwayat pesan keluar outbound-only, serta webhook HMAC terverifikasi.
               </p>
             </div>
-            <a href="#alur-kerja" data-home-anchor="alur-kerja" class="text-xs sm:text-sm font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1.5 shrink-0">
+            <a href="#alur-kerja" data-home-anchor="alur-kerja" class="min-h-[44px] text-xs sm:text-sm font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1.5 shrink-0">
               <span>Lihat alur kerja 4 langkah</span>
-              <span aria-hidden="true">-&gt;</span>
+              <i data-lucide="arrow-right" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
             </a>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             <article class="app-glass-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
               <div class="space-y-3">
                 <span class="w-10 h-10 rounded-xl app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
                   <i data-lucide="layers" class="w-5 h-5"></i>
                 </span>
-                <h3 class="text-base font-bold app-text-primary">Isolasi Antrean &amp; Anti-Ban</h3>
+                <h3 class="text-base font-bold app-text-primary">Isolasi Antrean &amp; Dual Driver</h3>
                 <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                  Concurrency 1 per nomor WhatsApp dengan jeda acak, batas kuota per jam dan harian, cooldown batch, serta Jam Kirim Aman WIB.
+                  Antrean serial 1:1 per akun pada driver <code class="font-mono text-xs">wwebjs</code> maupun Meta Cloud API dengan jeda acak, kuota jam/harian, Session Pool Routing, dan Jam Kirim Aman WIB.
                 </p>
               </div>
-              <a href="#alur-kerja" data-home-anchor="alur-kerja" class="text-xs font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1">
+              <a href="#alur-kerja" data-home-anchor="alur-kerja" class="min-h-[44px] text-xs font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1.5">
                 <span>Pelajari alur</span>
-                <span aria-hidden="true">-&gt;</span>
+                <i data-lucide="arrow-right" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
               </a>
             </article>
 
@@ -517,30 +595,30 @@
                 <span class="w-10 h-10 rounded-xl app-icon-soft-violet flex items-center justify-center shrink-0" aria-hidden="true">
                   <i data-lucide="sparkles" class="w-5 h-5"></i>
                 </span>
-                <h3 class="text-base font-bold app-text-primary">Smart Auto-Reply NLP</h3>
+                <h3 class="text-base font-bold app-text-primary">Smart Auto-Reply &amp; Flow</h3>
                 <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                  Mencocokkan huruf berulang, typo ringan, kata berimbuhan Indonesia, multi-pemicu, dan konteks pesan sebelumnya dengan simulator uji.
+                  Pencocokan Smart NLP Bahasa Indonesia, kamus sinonim, Chatbot Flow 5 langkah (termasuk Lookup API &amp; Human Handoff), serta simulator uji konteks.
                 </p>
               </div>
-              <a href="#studi-kasus" data-home-anchor="studi-kasus" class="text-xs font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1">
+              <a href="#studi-kasus" data-home-anchor="studi-kasus" class="min-h-[44px] text-xs font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1.5">
                 <span>Uji variasi</span>
-                <span aria-hidden="true">-&gt;</span>
+                <i data-lucide="arrow-right" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
               </a>
             </article>
 
             <article class="app-glass-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
               <div class="space-y-3">
-                <span class="w-10 h-10 rounded-xl app-icon-soft-emerald flex items-center justify-center shrink-0" aria-hidden="true">
+                <span class="w-10 h-10 rounded-xl app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
                   <i data-lucide="users" class="w-5 h-5"></i>
                 </span>
-                <h3 class="text-base font-bold app-text-primary">CRM Kontak, Grup &amp; Media</h3>
+                <h3 class="text-base font-bold app-text-primary">CRM Kontak, Grup &amp; Rich Editor</h3>
                 <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                  Kelola kontak terisolasi, tag segmen, gabung duplikat, grup WA lengkap, multi-media, Lokasi GPS, Polling interaktif, dan Acara.
+                  Buku kontak FTS5 terisolasi, tag segmen, impor Excel/CSV, Rich Text Editor Visual/Teks WA, peta lokasi Leaflet, dan manajemen grup penuh.
                 </p>
               </div>
-              <a href="#studi-kasus" data-home-anchor="studi-kasus" class="text-xs font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1">
+              <a href="#studi-kasus" data-home-anchor="studi-kasus" class="min-h-[44px] text-xs font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1.5">
                 <span>Lihat demo</span>
-                <span aria-hidden="true">-&gt;</span>
+                <i data-lucide="arrow-right" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
               </a>
             </article>
 
@@ -549,14 +627,14 @@
                 <span class="w-10 h-10 rounded-xl app-icon-soft-sky flex items-center justify-center shrink-0" aria-hidden="true">
                   <i data-lucide="shield-check" class="w-5 h-5"></i>
                 </span>
-                <h3 class="text-base font-bold app-text-primary">Keamanan RBAC, 2FA &amp; API</h3>
+                <h3 class="text-base font-bold app-text-primary">Privasi, RBAC, 2FA &amp; API</h3>
                 <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                  Proteksi TOTP 2FA, enkripsi kredensial AES-256-GCM, SSRF pinned DNS, webhook HMAC-SHA256, dan dokumentasi OpenAPI 3.0.
+                  Riwayat outbound-only dengan kontrol hapus aman, TOTP 2FA, enkripsi AES-256-GCM, SSRF pinned DNS, HMAC-SHA256, dan OpenAPI 3.0.3 (166 path).
                 </p>
               </div>
-              <a href="/api/docs/openapi.json" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1">
+              <a href="/api/docs/openapi.json" target="_blank" rel="noopener noreferrer" class="min-h-[44px] text-xs font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1.5">
                 <span>OpenAPI Spec</span>
-                <span aria-hidden="true">-&gt;</span>
+                <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
               </a>
             </article>
           </div>
@@ -565,79 +643,77 @@
 
       <!-- Section 4: Team Spotlight + 4 Bold Metrics Bar on Clean White -->
       <section class="app-ref-band-white py-14 sm:py-20" aria-labelledby="homeSpotlightHeading">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12 sm:space-y-16">
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center">
-            <!-- Left Team Image with Floating Glass Badge -->
-            <div class="lg:col-span-6 relative pb-5 sm:pb-0">
-              <div class="rounded-2xl overflow-hidden border border-[var(--border-subtle)] shadow-lg">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12 sm:space-y-14">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+            <!-- Left Clean Framed Team Photo (No corner-blocking overlay) -->
+            <div class="lg:col-span-6">
+              <div class="rounded-2xl overflow-hidden border border-[var(--border-subtle)] shadow-lg bg-[var(--bg-subtle)]">
                 <img
                   src="/images/home-team-ops.jpg"
                   alt="Tim operasional meninjau alur pengiriman WhatsApp di konsol"
                   class="w-full aspect-[4/3] object-cover block"
                 />
               </div>
-              <div class="app-floating-pill p-3.5 inline-flex items-center gap-3 sm:absolute sm:-bottom-5 sm:left-5 z-20 mt-3 sm:mt-0">
-                <span class="w-9 h-9 rounded-xl app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
-                  <i data-lucide="message-circle" class="w-4 h-4"></i>
-                </span>
-                <div class="min-w-0">
-                  <p class="text-xs font-bold app-text-primary">Team Inbox Multi-Operator</p>
-                  <p class="text-[11px] app-text-muted">Penugasan tiket, catatan internal &amp; status chat</p>
-                </div>
-              </div>
             </div>
 
-            <!-- Right Copy & Checkmarks -->
+            <!-- Right Copy & Operational Highlights -->
             <div class="lg:col-span-6 space-y-5 min-w-0">
-              <div class="space-y-2">
-                <span class="app-badge app-badge-indigo text-[11px]">KONSOL OPERASIONAL</span>
+              <div class="space-y-2.5">
+                <span class="app-badge app-badge-indigo text-[11px]">KONSOL OPERASIONAL &amp; PRIVASI</span>
                 <h2 id="homeSpotlightHeading" class="text-2xl sm:text-3xl font-bold tracking-tight app-text-primary">
-                  Satu alur terpadu untuk tim layanan &amp; sistem internal
+                  Satu alur terpadu untuk tim layanan &amp; sistem eksternal
                 </h2>
                 <p class="text-sm sm:text-base leading-relaxed app-text-secondary">
-                  Hindari konflik pengiriman antar nomor dan kelola balasan pasien atau pelanggan secara terkoordinasi dengan riwayat lengkap yang mudah diaudit.
+                  Kelola pengiriman lintas akun dan tindak lanjuti percakapan penerima atau pelanggan secara terkoordinasi, dengan jejak log khusus pesan keluar aplikasi &amp; API yang mudah diaudit maupun dihapus.
                 </p>
               </div>
 
               <ul class="space-y-3 text-xs sm:text-sm app-text-secondary">
                 <li class="flex items-start gap-2.5">
-                  <i data-lucide="check-circle-2" class="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" aria-hidden="true"></i>
-                  <span><strong class="app-text-primary">Isolasi Akses Pola A &amp; Pola B</strong> untuk membatasi hak kelola operator per sesi WhatsApp.</span>
+                  <i data-lucide="message-circle" class="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" aria-hidden="true"></i>
+                  <span><strong class="app-text-primary">Team Inbox Kolaboratif:</strong> Klaim tiket, penugasan antar operator, Mode Petugas (Jeda Bot), catatan internal tim, dan kontrol SLA.</span>
                 </li>
                 <li class="flex items-start gap-2.5">
-                  <i data-lucide="check-circle-2" class="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" aria-hidden="true"></i>
-                  <span><strong class="app-text-primary">Warm-Up Kuota &amp; Opt-Out Otomatis</strong> melindungi reputasi nomor baru dari pemblokiran.</span>
+                  <i data-lucide="lock" class="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" aria-hidden="true"></i>
+                  <span><strong class="app-text-primary">Riwayat Outbound-Only &amp; Isolasi Pola A/B:</strong> Menjaga privasi chat pribadi sekaligus membatasi hak kelola operator per nomor WhatsApp.</span>
                 </li>
                 <li class="flex items-start gap-2.5">
-                  <i data-lucide="check-circle-2" class="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" aria-hidden="true"></i>
-                  <span><strong class="app-text-primary">Analitik WIB &amp; Audit Log Terpusat</strong> memantau performa pengiriman hingga tingkat jam WIB.</span>
+                  <i data-lucide="shield-check" class="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" aria-hidden="true"></i>
+                  <span><strong class="app-text-primary">Warm-Up Kuota &amp; Opt-Out Otomatis:</strong> Melindungi reputasi nomor baru dari pemblokiran sekaligus menghormati perintah <code class="font-mono text-xs">STOP</code>.</span>
+                </li>
+                <li class="flex items-start gap-2.5">
+                  <i data-lucide="bar-chart-3" class="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" aria-hidden="true"></i>
+                  <span><strong class="app-text-primary">Analitik WIB &amp; Penghapusan Terproteksi:</strong> Memantau performa jam sibuk hingga SLA respon, dilengkapi hapus riwayat tanpa mereset kuota harian.</span>
                 </li>
               </ul>
 
-              <div class="pt-1">
-                <a href="/login" data-route="/login" class="app-btn app-btn-primary text-xs sm:text-sm px-5 py-2.5">
-                  <span>Buka Ruang Kerja Konsol</span>
-                  <span aria-hidden="true">-&gt;</span>
+              <div class="pt-1 flex flex-wrap items-center gap-3">
+                <a href="/login" data-route="/login" id="homeSpotlightCta" class="app-btn app-btn-primary text-xs sm:text-sm px-5 py-2.5">
+                  <span data-cta-label>Masuk ke Workspace Konsol</span>
+                  <i data-lucide="arrow-right" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                </a>
+                <a href="#kapabilitas" data-home-anchor="kapabilitas" class="app-btn app-btn-secondary text-xs sm:text-sm px-4 py-2.5">
+                  <span>Lihat Fitur Lengkap</span>
                 </a>
               </div>
             </div>
           </div>
 
-          <!-- 4-Column Bold Architecture Metrics Strip -->
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-6 pt-10 border-t border-[var(--border-subtle)] text-center">
-            <div class="space-y-1">
+          <!-- 4-Column Architecture Metrics Strip with Desktop Dividers -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-6 lg:gap-0 pt-10 border-t border-[var(--border-subtle)] text-center lg:divide-x lg:divide-[var(--border-subtle)]">
+            <div class="space-y-1 lg:px-6">
               <p class="text-2xl sm:text-3xl font-bold tracking-tight app-text-primary tabular-nums">1 : 1</p>
               <p class="text-xs app-text-muted">Antrean serial terisolasi per sesi</p>
             </div>
-            <div class="space-y-1">
+            <div class="space-y-1 lg:px-6">
               <p class="text-2xl sm:text-3xl font-bold tracking-tight app-text-primary tabular-nums">4 Mode</p>
-              <p class="text-xs app-text-muted">Smart, Contains, Exact &amp; Regex</p>
+              <p class="text-xs app-text-muted">Smart NLP, Contains, Exact &amp; Regex</p>
             </div>
-            <div class="space-y-1">
-              <p class="text-2xl sm:text-3xl font-bold tracking-tight app-text-primary tabular-nums">6 Jenis</p>
-              <p class="text-xs app-text-muted">Teks, Media, Lokasi, Poll, Kontak &amp; Acara</p>
+            <div class="space-y-1 lg:px-6">
+              <p class="text-2xl sm:text-3xl font-bold tracking-tight app-text-primary tabular-nums">7 Tipe Konten</p>
+              <p class="text-xs app-text-muted">Teks, URL/Upload Media, GPS, Poll, vCard &amp; Acara</p>
             </div>
-            <div class="space-y-1">
+            <div class="space-y-1 lg:px-6">
               <p class="text-2xl sm:text-3xl font-bold tracking-tight app-text-primary">HMAC + 2FA</p>
               <p class="text-xs app-text-muted">Enkripsi AES-256-GCM &amp; proteksi SSRF</p>
             </div>
@@ -645,53 +721,93 @@
         </div>
       </section>
 
-      <!-- Section 5: 4-Step Delivery Process on Soft Lavender Band -->
+      <!-- Section 5: 4-Step Delivery Process on Soft Band with Desktop Connector Track -->
       <section id="alur-kerja" class="app-ref-band-soft py-14 sm:py-20" aria-labelledby="homeProcessHeading">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10 sm:space-y-12">
           <div class="text-center max-w-2xl mx-auto space-y-2">
             <span class="app-badge app-badge-indigo text-[11px]">CARA KERJA GATEWAY</span>
             <h2 id="homeProcessHeading" class="text-2xl sm:text-3xl font-bold tracking-tight app-text-primary">
-              Empat langkah operasional yang terukur
+              Empat tahap implementasi hingga operasional harian
             </h2>
             <p class="text-sm sm:text-base app-text-secondary">
-              Alur kerja sistematis dari penautan akun hingga pelacakan pengiriman dan webhook real-time.
+              Alur kerja sistematis dari penautan akun Dual Driver hingga pemantauan log outbound dan integrasi webhook real-time.
             </p>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 lg:gap-8">
-            <div class="space-y-2.5">
-              <p class="font-mono text-2xl sm:text-3xl font-bold text-indigo-400/80 dark:text-indigo-400 tabular-nums">01</p>
-              <h3 class="text-base font-bold app-text-primary">Tautkan Perangkat</h3>
-              <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                Buat sesi baru sesuai kuota dan pindai QR Code atau Pairing Code langsung lewat Socket.IO.
-              </p>
-            </div>
-            <div class="space-y-2.5">
-              <p class="font-mono text-2xl sm:text-3xl font-bold text-indigo-400/80 dark:text-indigo-400 tabular-nums">02</p>
-              <h3 class="text-base font-bold app-text-primary">Atur Kontak &amp; Spintax</h3>
-              <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                Sinkronkan kontak serta grup WA, kelompokkan ke tag segmen, dan siapkan template bervariasi alami.
-              </p>
-            </div>
-            <div class="space-y-2.5">
-              <p class="font-mono text-2xl sm:text-3xl font-bold text-indigo-400/80 dark:text-indigo-400 tabular-nums">03</p>
-              <h3 class="text-base font-bold app-text-primary">Kirim &amp; Jadwalkan</h3>
-              <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                Antrean berjalan terisolasi dengan jeda anti-ban, pengawasan Jam Kirim Aman WIB, dan pemulihan aman.
-              </p>
-            </div>
-            <div class="space-y-2.5">
-              <p class="font-mono text-2xl sm:text-3xl font-bold text-indigo-400/80 dark:text-indigo-400 tabular-nums">04</p>
-              <h3 class="text-base font-bold app-text-primary">Pantau Inbox &amp; Webhook</h3>
-              <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                Kelola balasan masuk di Team Inbox, aktifkan Smart Auto-Reply, dan kirim event ke sistem SIMRS.
-              </p>
+          <div class="relative">
+            <!-- Horizontal Connector Line (Desktop) -->
+            <div class="hidden lg:block absolute top-11 left-[12%] right-[12%] h-0.5 bg-[var(--brand-border-soft)] pointer-events-none" aria-hidden="true"></div>
+
+            <div class="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              <article class="app-glass-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
+                <div class="space-y-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="app-process-badge">01</span>
+                    <span class="app-badge app-badge-indigo text-[11px]">Persiapan Akun</span>
+                  </div>
+                  <h3 class="text-base font-bold app-text-primary">Tautkan Perangkat</h3>
+                  <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
+                    Tambahkan sesi <code class="font-mono text-xs">wwebjs</code> via QR / Pairing Code atau kredensial Meta Cloud API resmi sesuai kuota akses.
+                  </p>
+                </div>
+                <p class="pt-3 border-t border-[var(--border-subtle)] font-mono text-[11px] app-text-muted truncate">
+                  Output: API key sesi (wa_sk_) &amp; status siap
+                </p>
+              </article>
+
+              <article class="app-glass-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
+                <div class="space-y-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="app-process-badge">02</span>
+                    <span class="app-badge app-badge-indigo text-[11px]">Data &amp; Variasi</span>
+                  </div>
+                  <h3 class="text-base font-bold app-text-primary">Atur Kontak &amp; Template</h3>
+                  <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
+                    Impor CSV/Excel atau sinkron kontak, buat segmen tag, lalu susun variasi Spintax dengan token variabel kustom dan Rich Editor.
+                  </p>
+                </div>
+                <p class="pt-3 border-t border-[var(--border-subtle)] font-mono text-[11px] app-text-muted truncate">
+                  Output: Segmen kontak FTS5 &amp; preset Spintax
+                </p>
+              </article>
+
+              <article class="app-glass-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
+                <div class="space-y-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="app-process-badge">03</span>
+                    <span class="app-badge app-badge-indigo text-[11px]">Distribusi Aman</span>
+                  </div>
+                  <h3 class="text-base font-bold app-text-primary">Kirim &amp; Jadwalkan</h3>
+                  <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
+                    Jalankan kirim tunggal, broadcast pool multi-akun, atau campaign Cron WIB dengan antrean 1:1 dan penjaga kuota harian.
+                  </p>
+                </div>
+                <p class="pt-3 border-t border-[var(--border-subtle)] font-mono text-[11px] app-text-muted truncate">
+                  Output: Antrean anti-ban &amp; Cron WIB aktif
+                </p>
+              </article>
+
+              <article class="app-glass-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
+                <div class="space-y-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="app-process-badge">04</span>
+                    <span class="app-badge app-badge-indigo text-[11px]">Audit &amp; Integrasi</span>
+                  </div>
+                  <h3 class="text-base font-bold app-text-primary">Pantau Outbound &amp; Webhook</h3>
+                  <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
+                    Audit log pesan keluar aplikasi/API, balas di Team Inbox, jalankan Chatbot Flow, dan teruskan event bertanda tangan ke sistem eksternal.
+                  </p>
+                </div>
+                <p class="pt-3 border-t border-[var(--border-subtle)] font-mono text-[11px] app-text-muted truncate">
+                  Output: Log terkendali &amp; HMAC fan-out 2xx
+                </p>
+              </article>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Section 6: 3 Showcase Cards (Analytics Preview + Interactive Spintax + REST API) on Clean White -->
+      <!-- Section 6: 3 Symmetrical Showcase Cards (Interactive WIB Heatmap + Editable Spintax + Multi-line REST API) -->
       <section id="studi-kasus" class="app-ref-band-white py-14 sm:py-20" aria-labelledby="homeCapabilitiesHeading">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
           <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
@@ -701,106 +817,168 @@
                 Kemampuan ruang kerja yang siap diuji langsung
               </h2>
               <p class="text-sm sm:text-base app-text-secondary">
-                Eksplorasi variasi Spintax anti-bot, cuplikan integrasi REST API, serta pratinjau metrik operasional harian.
+                Simulasikan heatmap trafik jam WIB, uji langsung parser Spintax anti-bot, serta salin payload REST API terstruktur.
               </p>
             </div>
-            <a href="/api/docs/openapi.json" target="_blank" rel="noopener noreferrer" class="text-xs sm:text-sm font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1.5 shrink-0">
+            <a href="/api/docs/openapi.json" target="_blank" rel="noopener noreferrer" class="min-h-[44px] text-xs sm:text-sm font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1.5 shrink-0">
               <span>Lihat dokumentasi OpenAPI</span>
-              <span aria-hidden="true">-&gt;</span>
+              <i data-lucide="external-link" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
             </a>
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
             <!-- Showcase Card 1: Interactive WIB Analytics & Warm-Up Mockup -->
-            <article class="app-glass-card overflow-hidden flex flex-col justify-between min-w-0">
-              <div class="app-code-glass m-4 mb-0 p-4 space-y-3">
-                <div class="flex items-center justify-between text-[11px]">
-                  <span class="text-sky-300 font-semibold">Heatmap Jam Kirim (WIB)</span>
-                  <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">Warm-Up Aktif</span>
+            <article class="app-glass-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
+              <div class="space-y-4">
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 class="text-base font-bold app-text-primary">Analitik Jam WIB &amp; Warm-Up</h3>
+                    <p class="text-xs app-text-muted">Distribusi trafik outbound &amp; kuota harian sesi</p>
+                  </div>
+                  <span class="w-9 h-9 rounded-xl app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
+                    <i data-lucide="bar-chart-3" class="w-4 h-4"></i>
+                  </span>
                 </div>
-                <div class="grid grid-cols-7 gap-1.5 items-end h-20 pt-2" aria-hidden="true">
-                  <div class="bg-sky-500/35 rounded-t h-6"></div>
-                  <div class="bg-sky-500/60 rounded-t h-11"></div>
-                  <div class="bg-blue-500 rounded-t h-16"></div>
-                  <div class="bg-indigo-400 rounded-t h-14"></div>
-                  <div class="bg-blue-500 rounded-t h-12"></div>
-                  <div class="bg-emerald-400/80 rounded-t h-9"></div>
-                  <div class="bg-sky-500/40 rounded-t h-5"></div>
-                </div>
-                <div class="flex items-center justify-between text-[11px] text-slate-300 border-t border-white/10 pt-2">
-                  <span>08:00 - 16:00 WIB</span>
-                  <span class="text-emerald-300 font-semibold">Terjadwal Rapi</span>
+
+                <div class="app-code-glass p-4 space-y-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-xs font-semibold text-white">Heatmap Jam Kirim (WIB)</span>
+                    <span id="homeHeatmapStatusBadge" class="app-badge app-badge-emerald font-mono text-[11px]">Warm-Up Aktif</span>
+                  </div>
+
+                  <div id="homeHeatmapBars" class="grid grid-cols-7 gap-2 items-end h-32 pt-2">
+                    <div class="flex flex-col items-center justify-end gap-1.5 h-full group min-w-0">
+                      <span class="font-mono text-[11px] font-semibold text-slate-300 tabular-nums">34</span>
+                      <div class="w-full h-20 flex items-end rounded-md bg-white/5 overflow-hidden">
+                        <div class="app-heatmap-bar w-full rounded-t" style="height: 28%" title="Jam 08:00 WIB - 34 pesan"></div>
+                      </div>
+                      <span class="font-mono text-[11px] text-slate-300 tabular-nums">08</span>
+                    </div>
+                  </div>
+
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300 border-t border-white/10 pt-2.5">
+                    <span id="homeHeatmapPeakLabel">Puncak 12:00 WIB (148 pesan)</span>
+                    <span id="homeHeatmapSummaryLabel" class="font-mono text-white font-semibold">392 pesan keluar terkirim hari ini</span>
+                  </div>
                 </div>
               </div>
-              <div class="p-5 space-y-2">
-                <h3 class="text-base font-bold app-text-primary">Analitik Funnel &amp; Warm-Up Kuota</h3>
-                <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                  Pantau rasio terkirim, terbaca, pemakaian kuota progresif per sesi, dan aktivitas Smart Auto-Reply secara transparan.
-                </p>
+
+              <div class="flex items-center justify-between gap-2 pt-1">
+                <div class="inline-flex items-center gap-1.5" role="group" aria-label="Pilih rentang waktu heatmap">
+                  <button
+                    type="button"
+                    data-home-heatmap-range="today"
+                    aria-pressed="true"
+                    class="app-chip is-active min-h-[44px] px-3.5 text-xs"
+                  >
+                    Hari Ini
+                  </button>
+                  <button
+                    type="button"
+                    data-home-heatmap-range="7d"
+                    aria-pressed="false"
+                    class="app-chip min-h-[44px] px-3.5 text-xs"
+                  >
+                    7 Hari
+                  </button>
+                </div>
+                <span class="text-[11px] font-medium app-text-muted text-right">Zona WIB (UTC+7)</span>
               </div>
             </article>
 
-            <!-- Showcase Card 2: Interactive Spintax Playground -->
+            <!-- Showcase Card 2: Interactive Real-Time Spintax Playground -->
             <article class="app-glass-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
               <div class="space-y-3">
                 <div class="flex items-start justify-between gap-2">
                   <div>
                     <h3 class="text-base font-bold app-text-primary">Uji Variasi Pesan Anti-Bot</h3>
-                    <p class="text-xs app-text-muted">Spintax acak &amp; variabel dinamis per penerima</p>
+                    <p class="text-xs app-text-muted">Sunting Spintax &amp; variabel dinamis secara langsung</p>
                   </div>
-                  <span class="w-8 h-8 rounded-lg app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
+                  <span class="w-9 h-9 rounded-xl app-icon-soft-violet flex items-center justify-center shrink-0" aria-hidden="true">
                     <i data-lucide="shuffle" class="w-4 h-4"></i>
                   </span>
                 </div>
-                <div class="app-glass-subcard p-3 font-mono text-[11px] app-text-primary break-words leading-relaxed">
-                  {Selamat pagi|Halo|Salam sehat} {{nama|Bapak/Ibu}}, jadwal kontrol {{poli|Poliklinik}} Anda tercatat hari ini pukul 09.00 WIB. Balas STOP jika tidak ingin menerima pengingat.
+
+                <div class="space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <label for="homeSpintaxInput" class="text-[11px] font-semibold app-text-secondary">
+                      Pola Spintax &amp; Token (dapat disunting)
+                    </label>
+                    <button
+                      type="button"
+                      id="btnHomeResetSpintax"
+                      aria-label="Reset pola Spintax ke contoh bawaan"
+                      class="app-btn app-btn-ghost min-h-[44px] min-w-[44px] px-2.5 py-1 text-[11px] text-[var(--brand-primary)]"
+                    >
+                      <i data-lucide="rotate-ccw" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                      <span>Reset</span>
+                    </button>
+                  </div>
+                  <textarea
+                    id="homeSpintaxInput"
+                    rows="4"
+                    class="app-textarea font-mono text-xs leading-relaxed resize-y min-h-[96px]"
+                  >{Selamat pagi|Halo|Salam hangat} {{nama|Bapak/Ibu}}, pengingat layanan dari {{unit|Unit Layanan}} hari ini pukul 09.00 WIB. Balas STOP untuk berhenti.</textarea>
                 </div>
-                <div class="app-alert-emerald p-3 space-y-1">
-                  <p class="text-[11px] font-semibold">Contoh hasil keluaran:</p>
+
+                <div class="app-session-banner p-3.5 space-y-1">
+                  <p class="text-[11px] font-bold text-[var(--brand-surface-text)] uppercase tracking-wide">Hasil Resolusi Langsung</p>
                   <p id="homeSpintaxOutput" class="text-xs sm:text-[13px] leading-relaxed app-text-primary">
-                    Halo Bapak/Ibu, jadwal kontrol Poliklinik Anda tercatat hari ini pukul 09.00 WIB. Balas STOP jika tidak ingin menerima pengingat.
+                    Halo Bapak/Ibu, pengingat layanan dari Unit Layanan hari ini pukul 09.00 WIB. Balas STOP untuk berhenti.
                   </p>
                 </div>
               </div>
+
               <button
                 type="button"
                 id="btnHomeRandomSpintax"
-                class="app-btn app-btn-secondary w-full text-xs"
+                class="app-btn app-btn-primary w-full text-xs sm:text-sm"
               >
                 <i data-lucide="shuffle" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-                <span>Acak Contoh Variasi</span>
+                <span>Acak Variasi Sekarang</span>
               </button>
             </article>
 
-            <!-- Showcase Card 3: REST API & OpenAPI Integration -->
+            <!-- Showcase Card 3: Formatted Multi-Line REST API Integration -->
             <article class="app-glass-card p-5 sm:p-6 flex flex-col justify-between gap-4 min-w-0">
               <div class="space-y-3">
                 <div class="flex items-start justify-between gap-2">
                   <div>
                     <h3 class="text-base font-bold app-text-primary">Integrasi Cepat REST API</h3>
-                    <p class="text-xs app-text-muted">Siap hubungkan ke SIMRS, antrean, atau backend</p>
+                    <p class="text-xs app-text-muted">Hubungkan sistem internal atau aplikasi eksternal</p>
                   </div>
-                  <span class="w-8 h-8 rounded-lg app-icon-soft-sky flex items-center justify-center shrink-0" aria-hidden="true">
+                  <span class="w-9 h-9 rounded-xl app-icon-soft-sky flex items-center justify-center shrink-0" aria-hidden="true">
                     <i data-lucide="file-json" class="w-4 h-4"></i>
                   </span>
                 </div>
-                <pre id="homeApiSampleCode" class="app-code-glass p-3.5 text-[11px] leading-relaxed overflow-x-auto">curl -X POST /api/messages/send \
+                <pre id="homeApiSampleCode" class="app-code-glass p-4 text-[11px] leading-relaxed overflow-x-auto whitespace-pre">curl -X POST "http://localhost:3000/api/messages/send" \
   -H "X-API-Key: wa_sk_sesi_anda" \
   -H "Content-Type: application/json" \
-  -d '{"session_id":"poli-utama","to":"6281234567890","message":"Halo {{nama}}","idempotency_key":"kunjungan-1024"}'</pre>
+  -d '{
+    "session_id": "layanan-utama",
+    "to": "6281234567890",
+    "message": "Halo {{nama}}, layanan pukul 09.00.",
+    "idempotency_key": "notif-1024"
+  }'</pre>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   id="btnHomeCopyApiSample"
-                  class="app-btn app-btn-sm app-btn-secondary"
+                  class="app-btn app-btn-secondary min-h-[44px] min-w-[44px] px-3.5 text-xs"
                 >
                   <i data-lucide="copy" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                  <span>Salin Contoh API</span>
+                  <span>Salin cURL</span>
                 </button>
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <a href="/api/docs/openapi.json" target="_blank" rel="noopener noreferrer" class="app-btn app-btn-xs app-btn-secondary">OpenAPI</a>
-                  <a href="/api/docs/postman.json" target="_blank" rel="noopener noreferrer" class="app-btn app-btn-xs app-btn-secondary">Postman</a>
+                  <a href="/api/docs/openapi.json" target="_blank" rel="noopener noreferrer" class="app-btn app-btn-secondary min-h-[44px] min-w-[44px] px-3 text-xs">
+                    <span>OpenAPI</span>
+                    <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                  </a>
+                  <a href="/api/docs/postman.json" target="_blank" rel="noopener noreferrer" class="app-btn app-btn-secondary min-h-[44px] min-w-[44px] px-3 text-xs">
+                    <span>Postman</span>
+                    <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                  </a>
                 </div>
               </div>
             </article>
@@ -808,79 +986,93 @@
         </div>
       </section>
 
-      <!-- Section 7: 3-Column Governance & Role Summary Cards on Soft Lavender Band -->
+      <!-- Section 7: 3-Column Governance & Role Summary Cards (Zero Fake Testimonials) -->
       <section class="app-ref-band-soft py-14 sm:py-20" aria-labelledby="homeRolesHeading">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
           <div class="text-center max-w-2xl mx-auto space-y-2">
+            <span class="app-badge app-badge-indigo text-[11px]">TATA KELOLA &amp; RBAC</span>
             <h2 id="homeRolesHeading" class="text-2xl sm:text-3xl font-bold tracking-tight app-text-primary">
-              Dirancang untuk setiap peran tim Anda
+              Dirancang jelas untuk setiap peran tim Anda
             </h2>
             <p class="text-sm sm:text-base app-text-secondary">
-              Kontrol akses terpisah menjaga keamanan kredensial sesi dan ketertiban koordinasi harian.
+              Pembagian wewenang granular memisahkan pengelolaan infrastruktur, layanan operasional harian, dan integrasi API.
             </p>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
             <article class="app-glass-card p-6 flex flex-col justify-between gap-5 min-w-0">
               <div class="space-y-3">
-                <span class="app-badge app-badge-indigo text-[11px]">Kontrol Penuh</span>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="app-badge app-badge-indigo text-[11px]">RBAC: Pola A &amp; B</span>
+                  <span class="w-8 h-8 rounded-lg app-icon-soft flex items-center justify-center shrink-0" aria-hidden="true">
+                    <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+                  </span>
+                </div>
+                <h3 class="text-base font-bold app-text-primary">Administrator Gateway</h3>
                 <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                  "Mengatur kebijakan pendaftaran, kuota sesi per pengguna, jam aman WIB global, pemantauan Prometheus/kesehatan disk, hingga pencadangan database SQLite."
+                  Mengatur kebijakan registrasi mandiri, kuota pembuatan sesi per akun, jam aman WIB global, daftar TLS intranet LAN, pemantauan Prometheus, hingga cadangan SQLite terenkripsi AES-256-GCM.
                 </p>
               </div>
-              <div class="flex items-center gap-3 pt-2 border-t border-[var(--border-subtle)]">
-                <span class="w-9 h-9 rounded-full app-icon-soft flex items-center justify-center font-mono text-xs font-bold shrink-0" aria-hidden="true">AD</span>
-                <div class="min-w-0">
-                  <p class="text-xs font-bold app-text-primary">Administrator Gateway</p>
-                  <p class="text-[11px] app-text-muted">Tata kelola &amp; penugasan Pola A</p>
-                </div>
+              <div class="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs">
+                <span class="font-semibold app-text-primary">Cakupan Akses</span>
+                <span class="font-mono text-[11px] app-text-muted">Sistem, User, Audit &amp; Backup</span>
               </div>
             </article>
 
             <article class="app-glass-card p-6 flex flex-col justify-between gap-5 min-w-0">
               <div class="space-y-3">
-                <span class="app-badge app-badge-emerald text-[11px]">Unit Layanan</span>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="app-badge app-badge-indigo text-[11px]">Team Inbox &amp; Outbound Log</span>
+                  <span class="w-8 h-8 rounded-lg app-icon-soft-violet flex items-center justify-center shrink-0" aria-hidden="true">
+                    <i data-lucide="headphones" class="w-4 h-4"></i>
+                  </span>
+                </div>
+                <h3 class="text-base font-bold app-text-primary">Operator Sesi &amp; Layanan</h3>
                 <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                  "Fokus membalas pesan di Team Inbox dua arah, mengklaim percakapan masuk, menandai tiket Open/Resolved, dan menjadwalkan pengingat pasien atau kontak unit."
+                  Mengelola kontak terisolasi per unit, menyusun template Spintax dan campaign Cron WIB, menangani tiket pada Team Inbox, serta mengaudit atau menghapus riwayat pesan keluar aplikasi sesuai wewenang.
                 </p>
               </div>
-              <div class="flex items-center gap-3 pt-2 border-t border-[var(--border-subtle)]">
-                <span class="w-9 h-9 rounded-full app-icon-soft-emerald flex items-center justify-center font-mono text-xs font-bold shrink-0" aria-hidden="true">OP</span>
-                <div class="min-w-0">
-                  <p class="text-xs font-bold app-text-primary">Operator Sesi &amp; Inbox</p>
-                  <p class="text-[11px] app-text-muted">Operasional harian &amp; kuota Pola B</p>
-                </div>
+              <div class="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs">
+                <span class="font-semibold app-text-primary">Cakupan Akses</span>
+                <span class="font-mono text-[11px] app-text-muted">Viewer / Agent / Operator / Owner</span>
               </div>
             </article>
 
             <article class="app-glass-card p-6 flex flex-col justify-between gap-5 min-w-0">
               <div class="space-y-3">
-                <span class="app-badge app-badge-indigo text-[11px]">Developer &amp; SIMRS</span>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="app-badge app-badge-indigo text-[11px]">Scoped API Keys &amp; HMAC</span>
+                  <span class="w-8 h-8 rounded-lg app-icon-soft-sky flex items-center justify-center shrink-0" aria-hidden="true">
+                    <i data-lucide="webhook" class="w-4 h-4"></i>
+                  </span>
+                </div>
+                <h3 class="text-base font-bold app-text-primary">Tim Integrasi Sistem</h3>
                 <p class="text-xs sm:text-sm leading-relaxed app-text-secondary">
-                  "Integrasikan notifikasi aplikasi internal memakai API Key khusus sesi, kunci idempotency agar bebas duplikat, dan webhook terverifikasi HMAC-SHA256."
+                  Mengirim notifikasi dari sistem eksternal via kunci <code class="font-mono text-xs">wa_sk_</code> atau <code class="font-mono text-xs">wa_ak_</code> dengan whitelist IP CIDR, kunci idempotency anti-duplikat, dan fan-out webhook terverifikasi HMAC-SHA256.
                 </p>
               </div>
-              <div class="flex items-center gap-3 pt-2 border-t border-[var(--border-subtle)]">
-                <span class="w-9 h-9 rounded-full app-icon-soft-violet flex items-center justify-center font-mono text-xs font-bold shrink-0" aria-hidden="true">API</span>
-                <div class="min-w-0">
-                  <p class="text-xs font-bold app-text-primary">Tim Integrasi Sistem</p>
-                  <p class="text-[11px] app-text-muted">REST API &amp; spesifikasi OpenAPI 3.0</p>
-                </div>
+              <div class="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs">
+                <span class="font-semibold app-text-primary">Cakupan Akses</span>
+                <span class="font-mono text-[11px] app-text-muted">REST API &amp; OpenAPI 3.0.3</span>
               </div>
             </article>
           </div>
         </div>
       </section>
 
-      <!-- Section 8: Deep Midnight Navy Banner on Clean White -->
-      <section class="app-ref-band-white py-12 sm:py-16" aria-label="Ajakan mulai menggunakan gateway">
+      <!-- Section 8: Vibrant Brand Gradient CTA Banner Separated Cleanly Above Footer -->
+      <section class="app-ref-band-white py-14 sm:py-20" aria-label="Ajakan mulai menggunakan gateway">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div class="app-glass-cta p-7 sm:p-10 lg:p-12 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-            <div class="space-y-2 max-w-2xl">
+            <div class="space-y-2.5 max-w-2xl">
+              <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 border border-white/25 text-[11px] font-bold uppercase tracking-wider text-white">
+                <i data-lucide="zap" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                <span>SIAP OPERASIONAL</span>
+              </span>
               <h2 class="text-2xl sm:text-3xl font-bold tracking-tight text-white">
                 Siap mengoperasikan gateway Anda?
               </h2>
-              <p id="homePolicySummary" class="text-xs sm:text-sm leading-relaxed text-slate-300">
+              <p id="homePolicySummary" class="text-xs sm:text-sm leading-relaxed text-indigo-100">
                 Buat akun pengguna biasa untuk mengelola akun WhatsApp sesuai kuota yang tersedia, atau masuk dengan akun yang diberikan Admin.
               </p>
             </div>
@@ -888,15 +1080,16 @@
               <button
                 type="button"
                 id="btnOpenTermsModal"
-                class="app-btn px-4 py-2.5 text-xs sm:text-sm rounded-xl border border-white/25 bg-white/10 text-white hover:bg-white/20 w-full sm:w-auto"
+                class="app-btn min-h-[44px] px-4 py-2.5 text-xs sm:text-sm rounded-xl border border-white/30 bg-white/15 text-white hover:bg-white/25 w-full sm:w-auto"
               >
-                Ketentuan Layanan
+                <i data-lucide="shield" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                <span>Ketentuan Layanan</span>
               </button>
               <a
                 href="/register"
                 data-route="/register"
                 id="footerBandBtnRegister"
-                class="app-btn px-5 py-2.5 text-xs sm:text-sm rounded-xl bg-blue-600 hover:bg-blue-500 text-white shadow-lg w-full sm:w-auto"
+                class="app-btn app-cta-btn-white min-h-[44px] px-5 py-2.5 text-xs sm:text-sm rounded-xl font-bold w-full sm:w-auto"
               >
                 Daftar Akun Baru
               </a>
@@ -905,8 +1098,8 @@
         </div>
       </section>
 
-      <!-- Section 9: Multi-Column Deep Midnight Navy Footer -->
-      <footer class="app-ref-footer border-t border-white/10">
+      <!-- Section 9: Deep Horizon Midnight Footer -->
+      <footer class="app-ref-footer">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-14 space-y-10">
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8">
             <div class="lg:col-span-4 space-y-3">
@@ -922,58 +1115,80 @@
                 <span class="text-base font-bold text-white tracking-tight">wa-multi-gateway</span>
               </div>
               <p class="text-xs leading-relaxed text-slate-300 max-w-xs">
-                Konsol multi-sesi WhatsApp lokal dengan isolasi antrean per akun, Smart Auto-Reply, Team Inbox, dan integrasi REST API.
+                Konsol multi-sesi WhatsApp dengan Dual Driver, isolasi antrean per akun, riwayat outbound-only, Team Inbox, dan integrasi REST API HMAC.
               </p>
               <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 border border-white/15 font-mono text-[11px] text-slate-200">
-                LocalAuth | SQLite WAL | Socket.IO
+                Dual Driver | SQLite WAL | Socket.IO
               </span>
             </div>
 
             <div class="lg:col-span-2 space-y-2.5 text-xs">
               <p class="font-bold uppercase tracking-wider text-white">Platform</p>
-              <ul class="space-y-1.5 text-slate-300">
-                <li><a href="#kapabilitas" data-home-anchor="kapabilitas" class="hover:text-white hover:underline">Kapabilitas</a></li>
-                <li><a href="#alur-kerja" data-home-anchor="alur-kerja" class="hover:text-white hover:underline">Alur Kerja 4 Langkah</a></li>
-                <li><a href="#studi-kasus" data-home-anchor="studi-kasus" class="hover:text-white hover:underline">Demo &amp; Integrasi</a></li>
+              <ul class="space-y-1 text-slate-300">
+                <li><a href="#kapabilitas" data-home-anchor="kapabilitas" class="min-h-[44px] inline-flex items-center hover:text-white hover:underline">Kapabilitas</a></li>
+                <li><a href="#alur-kerja" data-home-anchor="alur-kerja" class="min-h-[44px] inline-flex items-center hover:text-white hover:underline">Alur Kerja 4 Tahap</a></li>
+                <li><a href="#studi-kasus" data-home-anchor="studi-kasus" class="min-h-[44px] inline-flex items-center hover:text-white hover:underline">Demo &amp; Integrasi</a></li>
               </ul>
             </div>
 
-            <div class="lg:col-span-3 space-y-2.5 text-xs">
+            <div class="lg:col-span-2 space-y-2.5 text-xs">
               <p class="font-bold uppercase tracking-wider text-white">Akses &amp; Dokumentasi</p>
-              <ul class="space-y-1.5 text-slate-300">
-                <li><a href="/login" data-route="/login" class="hover:text-white hover:underline">Masuk ke Konsol</a></li>
-                <li><a href="/register" data-route="/register" class="hover:text-white hover:underline">Daftar Akun Baru</a></li>
-                <li><a href="/api/docs/openapi.json" target="_blank" rel="noopener noreferrer" class="hover:text-white hover:underline">Spesifikasi OpenAPI 3.0</a></li>
-                <li><a href="/api/docs/postman.json" target="_blank" rel="noopener noreferrer" class="hover:text-white hover:underline">Koleksi Postman v2.1</a></li>
+              <ul class="space-y-1 text-slate-300">
+                <li><a id="footerLinkLogin" href="/login" data-route="/login" class="min-h-[44px] inline-flex items-center hover:text-white hover:underline">Masuk ke Konsol</a></li>
+                <li><a id="footerLinkRegister" href="/register" data-route="/register" class="min-h-[44px] inline-flex items-center hover:text-white hover:underline">Daftar Akun Baru</a></li>
+                <li class="hidden"><a id="footerLinkConsole" href="/dashboard" data-route="/dashboard" class="min-h-[44px] inline-flex items-center font-semibold text-white hover:underline">Buka Konsol Gateway</a></li>
+                <li><a href="/api/docs/openapi.json" target="_blank" rel="noopener noreferrer" class="min-h-[44px] inline-flex items-center gap-1.5 hover:text-white hover:underline"><span>OpenAPI 3.0.3</span><i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></a></li>
+                <li><a href="/api/docs/postman.json" target="_blank" rel="noopener noreferrer" class="min-h-[44px] inline-flex items-center gap-1.5 hover:text-white hover:underline"><span>Postman v2.1</span><i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></a></li>
               </ul>
             </div>
 
-            <div class="lg:col-span-3 space-y-3">
-              <p class="text-xs font-bold uppercase tracking-wider text-white">Endpoint &amp; Akses Cepat</p>
-              <p class="text-xs leading-relaxed text-slate-300">
-                Periksa status gateway atau langsung masuk untuk mengelola perangkat tertaut Anda.
-              </p>
-              <div class="flex items-center gap-2">
-                <code class="flex-1 px-3 py-2 rounded-lg bg-white/10 border border-white/15 font-mono text-[11px] text-slate-200 truncate">
-                  GET /api/health
-                </code>
-                <a
-                  href="/login"
-                  data-route="/login"
-                  aria-label="Masuk ke konsol"
-                  class="app-btn app-btn-xs rounded-lg bg-blue-600 hover:bg-blue-500 text-white shrink-0"
-                >
-                  <span>Masuk</span>
-                </a>
+            <div class="lg:col-span-4 space-y-3">
+              <p class="text-xs font-bold uppercase tracking-wider text-white">Status &amp; Endpoint Kesehatan</p>
+              <div class="rounded-2xl bg-white/5 border border-white/15 p-4 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <code class="font-mono text-xs text-slate-200 truncate">GET /api/health</code>
+                  <span id="footerHealthStatusBadge" class="app-badge app-badge-emerald font-mono text-[11px] shrink-0">Siap Uji</span>
+                </div>
+                <p class="text-xs leading-relaxed text-slate-300">
+                  Verifikasi kesiapan SQLite, antrean gateway, serta akses cepat menuju ruang kerja konsol.
+                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    id="btnFooterHealthCheck"
+                    class="app-btn min-h-[44px] min-w-[44px] px-3 text-xs rounded-xl bg-white/10 border border-white/20 text-white hover:bg-white/20"
+                  >
+                    <i data-lucide="activity" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Uji</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btnFooterCopyHealth"
+                    class="app-btn min-h-[44px] min-w-[44px] px-3 text-xs rounded-xl bg-white/10 border border-white/20 text-white hover:bg-white/20"
+                  >
+                    <i data-lucide="copy" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Salin</span>
+                  </button>
+                  <a
+                    id="footerHealthAuthBtn"
+                    href="/login"
+                    data-route="/login"
+                    aria-label="Masuk"
+                    class="app-btn app-btn-primary min-h-[44px] min-w-[44px] px-4 text-xs rounded-xl flex-1 sm:flex-initial"
+                  >
+                    <span data-cta-label>Masuk</span>
+                    <i data-lucide="arrow-right" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                  </a>
+                </div>
               </div>
             </div>
           </div>
 
-          <div class="pt-6 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-400">
+          <div class="pt-6 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-300">
             <p>wa-multi-gateway - Konsol Operasional WhatsApp Multi-Sesi.</p>
             <div class="flex flex-wrap items-center gap-4">
-              <a href="/" data-route="/" class="hover:text-white hover:underline">Beranda</a>
-              <button type="button" id="btnFooterTerms" class="min-h-[44px] inline-flex items-center hover:text-white hover:underline">Ketentuan &amp; Privasi</button>
+              <a href="/" data-route="/" class="min-h-[44px] min-w-[44px] inline-flex items-center justify-center hover:text-white hover:underline">Beranda</a>
+              <button type="button" id="btnFooterTerms" class="min-h-[44px] min-w-[44px] inline-flex items-center justify-center hover:text-white hover:underline">Ketentuan &amp; Privasi</button>
             </div>
           </div>
         </div>

@@ -105,8 +105,7 @@ function syncInboxBulkBarUi() {
   const on = Boolean(state.inboxBulkMode);
   if (toggleBtn) {
     toggleBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    toggleBtn.classList.toggle('app-btn-primary', on);
-    toggleBtn.classList.toggle('app-btn-secondary', !on);
+    toggleBtn.classList.toggle('is-active', on);
   }
   if (delBtn) delBtn.classList.toggle('hidden', !canDeleteSessionHistory(sid));
   if (bar) {
@@ -492,10 +491,10 @@ function renderMediaListMarkup(row, items, { compact = false } = {}) {
             <div class="flex flex-wrap items-center gap-1.5" data-media-actions="${cacheKey}">
               ${
                 isPdf
-                  ? `<button type="button" data-preview-pdf="${row.id}" data-media-index="${idx}" class="min-h-[44px] px-3 py-1 rounded-lg border border-current/40 text-xs font-semibold inline-flex items-center gap-1.5">Pratinjau PDF</button>`
+                  ? `<button type="button" data-preview-pdf="${row.id}" data-media-index="${idx}" class="min-h-[36px] px-2.5 py-1 rounded-lg border border-current/35 bg-current/5 hover:bg-current/10 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"><i data-lucide="eye" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Pratinjau PDF</span></button>`
                   : ''
               }
-              <button type="button" data-download-media="${row.id}" data-media-index="${idx}" data-media-filename="${safeName}" class="min-h-[44px] px-3 py-1 rounded-lg border border-current/40 text-xs font-semibold inline-flex items-center gap-1.5">Unduh ${safeName}</button>
+              <button type="button" data-download-media="${row.id}" data-media-index="${idx}" data-media-filename="${safeName}" class="min-h-[36px] px-2.5 py-1 rounded-lg border border-current/35 bg-current/5 hover:bg-current/10 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"><i data-lucide="download" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Unduh ${safeName}</span></button>
             </div>
           </div>
         `;
@@ -1653,6 +1652,8 @@ export async function loadHistoryTable(page = 1) {
         limit,
         totalPages: 1,
       };
+      state.dirty.history = false;
+      state.loadedFlags.history = true;
       if (
         !filters.q &&
         !filters.session_id &&
@@ -1682,6 +1683,8 @@ export async function loadHistoryTable(page = 1) {
         limit,
         totalPages: 1,
       };
+      state.dirty.history = false;
+      state.loadedFlags.history = true;
       if (
         !filters.q &&
         !filters.session_id &&
@@ -1937,6 +1940,8 @@ export async function loadApiSendLogs(page = 1) {
     });
     if (!apiLogsTracker.isLatest(token)) return;
     state.apiLogs = Array.isArray(res.data) ? res.data : [];
+    state.dirty.apiLogs = false;
+    state.loadedFlags.apiLogs = true;
     state.apiLogsSummary = res.summary || null;
     state.apiLogsPagination = res.pagination || {
       total: state.apiLogs.length,
@@ -2048,9 +2053,86 @@ const scheduleApiLogsRefresh = debounce(() => {
 
 export function handleLiveApiSendLogged(entry) {
   if (!entry) return;
-  if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'api-logs') {
-    scheduleApiLogsRefresh();
+  if (!(state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'api-logs')) {
+    state.dirty.apiLogs = true;
+    return;
   }
+
+  const qVal = (byId('apiLogQueryInput')?.value || '').trim().toLowerCase();
+  const sessVal = byId('apiLogSessionSelect')?.value || '';
+  const keyTypeVal = byId('apiLogKeyTypeSelect')?.value || '';
+  const outcomeVal = byId('apiLogOutcomeSelect')?.value || '';
+  const waStatusVal = byId('apiLogWaStatusSelect')?.value || '';
+  const dfVal = byId('apiLogDateFrom')?.value || '';
+  const dtVal = byId('apiLogDateTo')?.value || '';
+
+  const matchesSess = !sessVal || entry.session_id === sessVal;
+  const matchesKeyType = !keyTypeVal || entry.key_type === keyTypeVal;
+  const matchesOutcome = !outcomeVal || entry.outcome === outcomeVal;
+  const matchesWa = !waStatusVal || (entry.wa_status || '') === waStatusVal;
+  const matchesQuery =
+    !qVal ||
+    [
+      entry.session_id,
+      entry.target_number,
+      entry.endpoint,
+      entry.content_preview,
+      entry.message_preview,
+      entry.error_message,
+      entry.ip_address,
+      entry.request_ip,
+      entry.key_prefix,
+      entry.api_key_prefix,
+    ]
+      .filter(Boolean)
+      .some((v) => String(v).toLowerCase().includes(qVal));
+  const matchesPageAndDate = Number(state.apiLogsPagination?.page || 1) === 1 && !dfVal && !dtVal;
+
+  if (matchesSess && matchesKeyType && matchesOutcome && matchesWa && matchesQuery && matchesPageAndDate) {
+    const limit = Number(state.apiLogsPagination?.limit) || 25;
+    const curList = Array.isArray(state.apiLogs) ? state.apiLogs : [];
+    const entryId = entry.id != null ? Number(entry.id) : null;
+    const entryLogId = entry.log_id ?? entry.message_log_id ?? null;
+    const existingIdx =
+      entryId != null
+        ? curList.findIndex((r) => Number(r.id) === entryId)
+        : entryLogId != null
+          ? curList.findIndex((r) => Number(r.log_id ?? r.message_log_id) === Number(entryLogId))
+          : -1;
+    state.apiLogs =
+      existingIdx >= 0
+        ? curList.map((r, i) => (i === existingIdx ? { ...r, ...entry } : r))
+        : [entry, ...curList].slice(0, limit);
+    if (existingIdx < 0) {
+      const nextTotal = Number(state.apiLogsPagination?.total || 0) + 1;
+      state.apiLogsPagination = {
+        ...(state.apiLogsPagination || { page: 1, limit }),
+        total: nextTotal,
+        totalPages: Math.max(1, Math.ceil(nextTotal / limit)),
+      };
+      if (state.apiLogsSummary && typeof state.apiLogsSummary === 'object') {
+        state.apiLogsSummary = {
+          ...state.apiLogsSummary,
+          totalRequests: Number(state.apiLogsSummary.totalRequests || 0) + 1,
+          acceptedCount: Number(state.apiLogsSummary.acceptedCount || 0) + (entry.outcome === 'accepted' ? 1 : 0),
+          deduplicatedCount:
+            Number(state.apiLogsSummary.deduplicatedCount || 0) + (entry.outcome === 'deduplicated' ? 1 : 0),
+          rejectedCount: Number(state.apiLogsSummary.rejectedCount || 0) + (entry.outcome === 'rejected' ? 1 : 0),
+          errorCount: Number(state.apiLogsSummary.errorCount || 0) + (entry.outcome === 'error' ? 1 : 0),
+          waDeliveredCount:
+            Number(state.apiLogsSummary.waDeliveredCount || 0) + (entry.wa_status === 'sent' ? 1 : 0),
+          waFailedCount: Number(state.apiLogsSummary.waFailedCount || 0) + (entry.wa_status === 'failed' ? 1 : 0),
+        };
+      }
+    }
+    state.dirty.apiLogs = false;
+    state.loadedFlags.apiLogs = true;
+    renderApiSendLogs();
+    return;
+  }
+
+  state.dirty.apiLogs = true;
+  scheduleApiLogsRefresh();
 }
 
 export function handleLiveMessageStatusForApiLogs(logRow) {
@@ -2312,47 +2394,56 @@ function renderInboxConversations() {
         ? '<span class="app-badge app-badge-sky text-[11px]" title="Bot dijeda untuk petugas">Mode Petugas</span>'
         : '';
       const displayTime = c.lastAt || c.lastTime;
+      const cleanName = String(c.name || '').trim();
+      const cleanPeer = String(c.peer || '').trim();
+      const hasDistinctName = Boolean(cleanName && cleanName !== cleanPeer);
+      const displayTitle = cleanName || cleanPeer;
       const dirPrefix = c.lastDirection === 'inbound' ? 'Masuk: ' : 'Keluar: ';
       const isChecked = state.inboxSelectedPeers instanceof Set && state.inboxSelectedPeers.has(c.peer);
       const bulkCheckboxHtml = state.inboxBulkMode
         ? `<label class="min-h-[36px] min-w-[28px] inline-flex items-center justify-center shrink-0 cursor-pointer" data-inbox-check-wrap="1">
-             <input type="checkbox" data-inbox-bulk-check="${escapeHtml(c.peer)}" aria-label="Pilih percakapan ${escapeHtml(c.name || c.peer)}" class="app-checkbox" ${isChecked ? 'checked' : ''} />
+             <input type="checkbox" data-inbox-bulk-check="${escapeHtml(c.peer)}" aria-label="Pilih percakapan ${escapeHtml(displayTitle)}" class="app-checkbox" ${isChecked ? 'checked' : ''} />
            </label>`
         : '';
       const deleteInboxCardBtn = canDeleteSessionHistory(sid)
-        ? `<div class="flex items-center pr-1.5 pl-1 shrink-0 border-l border-[var(--border-subtle)]/70">
+        ? `<div class="flex items-center pr-1.5 pl-0.5 shrink-0">
              <button
                type="button"
                data-delete-inbox-peer="${escapeHtml(c.peer)}"
-               data-delete-inbox-name="${escapeHtml(c.name || c.peer)}"
-               title="Hapus riwayat chat ${escapeHtml(c.name || c.peer)}"
-               aria-label="Hapus riwayat chat ${escapeHtml(c.name || c.peer)}"
+               data-delete-inbox-name="${escapeHtml(displayTitle)}"
+               title="Hapus riwayat chat ${escapeHtml(displayTitle)}"
+               aria-label="Hapus riwayat chat ${escapeHtml(displayTitle)}"
                class="w-9 h-9 min-h-[36px] rounded-xl flex items-center justify-center app-text-muted hover:text-[var(--danger-text)] hover:bg-[var(--danger-surface)] transition-colors"
              >
                <i data-lucide="trash-2" class="w-4 h-4" aria-hidden="true"></i>
              </button>
            </div>`
         : '';
+      const metaBadges = [slaBadge, handoffBadge, ticketBadge, assigneePill].filter(Boolean).join('');
+      const secondaryInfoParts = [];
+      if (hasDistinctName) secondaryInfoParts.push(escapeHtml(cleanPeer));
+      secondaryInfoParts.push(`${Number(c.messageCount || 0)} pesan`);
+      if (c.isOptedOut) secondaryInfoParts.push('Opt-Out');
+      if (c.isMuted) secondaryInfoParts.push('Bisu');
+      if (c.isArchived) secondaryInfoParts.push('Arsip');
       return `
         <div class="flex items-stretch gap-1.5">
           ${bulkCheckboxHtml}
-          <div class="flex-1 min-w-0 rounded-2xl border flex items-stretch overflow-hidden transition-colors ${activeCls}">
-            <button type="button" data-inbox-peer="${escapeHtml(c.peer)}" class="flex-1 min-w-0 min-h-[44px] text-left p-2.5 text-xs flex items-start gap-2.5">
-              <span class="w-9 h-9 rounded-full border flex items-center justify-center font-mono font-bold text-xs shrink-0 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
-              <div class="min-w-0 flex-1 space-y-0.5">
+          <div class="flex-1 min-w-0 rounded-xl border flex items-stretch overflow-hidden transition-colors ${activeCls}">
+            <button type="button" data-inbox-peer="${escapeHtml(c.peer)}" class="flex-1 min-w-0 min-h-[44px] text-left px-3 py-2.5 text-xs flex items-start gap-2.5">
+              <span class="w-9 h-9 rounded-full border flex items-center justify-center font-mono font-bold text-xs shrink-0 mt-0.5 ${avatarTone}" aria-hidden="true">${avatarInner}</span>
+              <div class="min-w-0 flex-1 space-y-1">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-bold app-text-primary truncate">${escapeHtml(c.name || c.peer)}</span>
+                  <span class="font-bold text-[13px] app-text-primary truncate">${escapeHtml(displayTitle)}</span>
                   <span class="inline-flex items-center gap-1 shrink-0">
-                    ${slaBadge}
-                    ${handoffBadge}
-                    ${ticketBadge}
-                    ${assigneePill}
                     ${unreadPill}
-                    <span class="font-mono text-[11px] app-text-muted tabular-nums">${escapeHtml(c.messageCount || 0)}</span>
                   </span>
                 </div>
-                <p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(c.peer)}${displayTime ? ` | ${escapeHtml(formatTime(displayTime))}` : ''}${c.isOptedOut ? ' | Opt-Out' : ''}${mutedTag}${archivedTag}</p>
-                <p class="truncate app-text-secondary">${escapeHtml(dirPrefix)}${escapeHtml(c.lastMessage || '-')}</p>
+                <div class="flex flex-wrap items-center gap-1 text-[11px]">
+                  <span class="font-mono app-text-muted truncate">${hasDistinctName ? `${escapeHtml(cleanPeer)} | ` : ''}${displayTime ? `${escapeHtml(formatTime(displayTime))} | ` : ''}${Number(c.messageCount || 0)} pesan${c.isOptedOut ? ' | Opt-Out' : ''}${mutedTag}${archivedTag}</span>
+                  ${metaBadges}
+                </div>
+                <p class="truncate app-text-secondary text-[11px]">${escapeHtml(dirPrefix)}${escapeHtml(c.lastMessage || '-')}</p>
               </div>
             </button>
             ${deleteInboxCardBtn}
@@ -2427,6 +2518,8 @@ export async function loadInboxConversations(page = 1, { append = false } = {}) 
       total: state.inboxConversations.length,
       totalPages: 1,
     };
+    state.dirty.inbox = false;
+    state.loadedFlags.inbox = true;
     updateInboxUnreadBadge();
     renderInboxConversations();
   } catch (err) {
@@ -2521,56 +2614,73 @@ function renderInboxPeerHeader(conv) {
   const notesCount = Array.isArray(state.inboxNotes) ? state.inboxNotes.length : 0;
   const handoffUntilMs = conv.humanHandledUntil ? Date.parse(`${String(conv.humanHandledUntil).replace(' ', 'T')}Z`) : NaN;
   const handoffActive = Number.isFinite(handoffUntilMs) && handoffUntilMs > Date.now();
+  const cleanName = String(conv.name || '').trim();
+  const cleanPeer = String(conv.peer || '').trim();
+  const hasDistinctName = Boolean(cleanName && cleanName !== cleanPeer);
+  const displayTitle = cleanName || cleanPeer;
+  const avatarInitial = isGroup
+    ? '<i data-lucide="users" class="w-4 h-4" aria-hidden="true"></i>'
+    : escapeHtml(displayTitle.charAt(0).toUpperCase() || '?');
   const optBtn = !isGroup
     ? `<button type="button" id="btnInboxToggleOptOut" class="app-btn app-btn-xs ${
         conv.isOptedOut ? 'app-btn-primary' : 'app-btn-amber'
-      } shrink-0">${conv.isOptedOut ? 'Aktifkan (Opt-In)' : 'Tandai Opt-Out'}</button>`
+      } shrink-0"><i data-lucide="${conv.isOptedOut ? 'check-circle' : 'ban'}" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>${conv.isOptedOut ? 'Aktifkan (Opt-In)' : 'Opt-Out'}</span></button>`
     : '';
   const handoffBtn = !isGroup
     ? `<button type="button" data-inbox-toggle-handoff="${handoffActive ? '0' : '1'}" class="app-btn app-btn-xs ${
         handoffActive ? 'app-btn-amber' : 'app-btn-secondary'
-      } shrink-0">${handoffActive ? 'Aktifkan Bot Kembali' : 'Mode Petugas (Jeda Bot)'}</button>`
+      } shrink-0"><i data-lucide="${handoffActive ? 'bot' : 'user-check'}" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>${handoffActive ? 'Aktifkan Bot' : 'Jeda Bot'}</span></button>`
     : '';
   const deletePeerBtn = canDeleteSessionHistory(conv.session_id || null)
-    ? `<button type="button" id="btnInboxDeletePeer" class="app-btn app-btn-xs app-btn-danger shrink-0" title="Hapus seluruh riwayat chat percakapan ini"><i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Hapus Riwayat</span></button>`
+    ? `<button type="button" id="btnInboxDeletePeer" class="app-btn app-btn-xs app-btn-danger shrink-0" title="Hapus seluruh riwayat chat percakapan ini"><i data-lucide="trash-2" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span class="hidden xl:inline">Hapus</span></button>`
     : '';
   headerEl.innerHTML = `
     <div class="space-y-2">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="min-w-0 flex flex-wrap items-center gap-2">
-          <span class="font-bold text-sm app-text-primary">${escapeHtml(conv.name || conv.peer)}</span>
-          <span class="font-mono app-text-muted truncate">${escapeHtml(conv.peer)} (${escapeHtml(conv.session_id)})</span>
-          ${conv.isOptedOut ? '<span class="app-badge app-badge-danger text-[11px]">Opt-Out</span>' : ''}
-          ${handoffActive ? '<span class="app-badge app-badge-sky text-[11px]">Mode Petugas Aktif</span>' : ''}
-          ${conv.isMuted ? '<span class="app-badge app-badge-neutral text-[11px]">Dibisukan</span>' : ''}
-          ${conv.isArchived ? '<span class="app-badge app-badge-amber text-[11px]">Arsip</span>' : ''}
+        <div class="min-w-0 flex items-center gap-2.5">
+          <span class="w-8 h-8 rounded-full bg-[var(--brand-surface)] text-[var(--brand-surface-text)] border border-[var(--brand-border-soft)] flex items-center justify-center font-mono font-bold text-xs shrink-0" aria-hidden="true">${avatarInitial}</span>
+          <div class="min-w-0 space-y-0.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-bold text-sm app-text-primary truncate">${escapeHtml(displayTitle)}</span>
+              <span class="app-badge app-badge-neutral font-mono text-[11px]">${escapeHtml(conv.session_id)}</span>
+              ${conv.isOptedOut ? '<span class="app-badge app-badge-danger text-[11px]">Opt-Out</span>' : ''}
+              ${handoffActive ? '<span class="app-badge app-badge-sky text-[11px]">Mode Petugas Aktif</span>' : ''}
+              ${conv.isMuted ? '<span class="app-badge app-badge-neutral text-[11px]">Dibisukan</span>' : ''}
+              ${conv.isArchived ? '<span class="app-badge app-badge-amber text-[11px]">Arsip</span>' : ''}
+            </div>
+            ${hasDistinctName ? `<p class="font-mono text-[11px] app-text-muted truncate">${escapeHtml(cleanPeer)}</p>` : ''}
+          </div>
         </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <button type="button" data-inbox-toggle-notes="1" class="app-btn app-btn-xs app-btn-secondary shrink-0">
-            Catatan${notesCount > 0 ? ` (${notesCount})` : ''}
+        <div class="flex flex-wrap items-center gap-1">
+          <button type="button" data-inbox-toggle-notes="1" class="app-btn app-btn-xs app-btn-secondary shrink-0" title="Catatan internal tim">
+            <i data-lucide="sticky-note" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+            <span>Catatan${notesCount > 0 ? ` (${notesCount})` : ''}</span>
           </button>
-          <button type="button" data-inbox-open-profile="1" class="app-btn app-btn-xs app-btn-secondary shrink-0">
-            Profil &amp; Blokir
+          <button type="button" data-inbox-open-profile="1" class="app-btn app-btn-xs app-btn-secondary shrink-0" title="Profil & blokir kontak">
+            <i data-lucide="user" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+            <span>Profil</span>
           </button>
           ${handoffBtn}
-          <button type="button" data-inbox-toggle-mute="1" class="app-btn app-btn-xs app-btn-secondary shrink-0">
-            ${conv.isMuted ? 'Bunyikan' : 'Bisukan'}
+          <button type="button" data-inbox-toggle-mute="1" class="app-btn app-btn-xs app-btn-secondary shrink-0" title="${conv.isMuted ? 'Bunyikan notifikasi obrolan ini' : 'Bisukan obrolan ini'}" aria-label="${conv.isMuted ? 'Bunyikan' : 'Bisukan'}">
+            <i data-lucide="${conv.isMuted ? 'volume-2' : 'volume-x'}" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+            <span class="hidden 2xl:inline">${conv.isMuted ? 'Bunyikan' : 'Bisukan'}</span>
           </button>
-          <button type="button" data-inbox-toggle-archive="1" class="app-btn app-btn-xs app-btn-secondary shrink-0">
-            ${conv.isArchived ? 'Keluarkan Arsip' : 'Arsipkan'}
+          <button type="button" data-inbox-toggle-archive="1" class="app-btn app-btn-xs app-btn-secondary shrink-0" title="${conv.isArchived ? 'Keluarkan dari arsip' : 'Arsipkan obrolan'}" aria-label="${conv.isArchived ? 'Buka Arsip' : 'Arsipkan'}">
+            <i data-lucide="archive" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+            <span class="hidden 2xl:inline">${conv.isArchived ? 'Buka Arsip' : 'Arsipkan'}</span>
           </button>
           ${optBtn}
           ${deletePeerBtn}
         </div>
       </div>
-      <div class="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[var(--border-subtle)] text-[11px]">
+      <div class="flex flex-wrap items-center gap-3 pt-2 border-t border-[var(--border-subtle)] text-[11px]">
         <label class="inline-flex items-center gap-1.5">
-          <span class="app-text-muted">Operator:</span>
-          <select data-inbox-assign="1" aria-label="Tugaskan operator percakapan" class="app-input py-1 text-[11px] min-w-[140px]">${assignOptions}</select>
+          <span class="font-medium app-text-muted">Operator:</span>
+          <select data-inbox-assign="1" aria-label="Tugaskan operator percakapan" class="app-input py-1 text-[11px] min-w-[155px]">${assignOptions}</select>
         </label>
         ${showClaim ? '<button type="button" data-inbox-claim="1" class="app-btn app-btn-xs app-btn-primary shrink-0">Klaim Tugas</button>' : ''}
         <label class="inline-flex items-center gap-1.5">
-          <span class="app-text-muted">Status Tiket:</span>
+          <span class="font-medium app-text-muted">Status Tiket:</span>
           <select data-inbox-ticket-status="1" aria-label="Status tiket percakapan" class="app-input py-1 text-[11px]">
             <option value="open" ${ticketVal === 'open' ? 'selected' : ''}>Open</option>
             <option value="pending" ${ticketVal === 'pending' ? 'selected' : ''}>Pending</option>
@@ -2780,7 +2890,12 @@ function renderMessageBubbleHtml(m, { threadRows = [], mode = 'inbox', showSessi
     : '';
   const mediaBlock = m.is_revoked ? '' : renderMediaListMarkup(m, getRowMediaList(m));
   const bubbleEnterCls = !isHistory && m.id != null && m.id === pendingBubbleAnimateId ? ' app-bubble-enter' : '';
-  const bodyText = formatStructuredInboxContent(m);
+  const trimmedContent = String(m.content || '').trim();
+  const isPureMediaPlaceholder =
+    Boolean(mediaBlock) &&
+    (/^\[(?:\d+\s+)?Media:\s*[^\]]+\]$/i.test(trimmedContent) ||
+      /^\[(?:document|image|audio|video|sticker|ptt|dokumen|gambar|audio|video|stiker|pesan)\]$/i.test(trimmedContent));
+  const bodyText = isPureMediaPlaceholder ? '' : formatStructuredInboxContent(m);
   const reactionsBlock = parseMessageReactionsMarkup(m.reactions_json);
   const sessionTag =
     showSessionBadge && m.session_id
@@ -2803,53 +2918,54 @@ function renderMessageBubbleHtml(m, { threadRows = [], mode = 'inbox', showSessi
   let actionControls = '';
   const isQueuedOrProc = ['queued', 'processing'].includes(String(m.status || '').toLowerCase());
   const canDeleteBubble = Boolean(m.id && !isQueuedOrProc && canDeleteSessionHistory(m.session_id));
+  const microActionCls = 'inline-flex items-center gap-1 opacity-85 hover:opacity-100 rounded px-1.5 py-0.5 hover:bg-black/10 transition-colors';
   if (isHistory) {
     const cancelBtn =
       isOut && m.status === 'queued' && m.id
-        ? `<button type="button" data-cancel-log="${m.id}" class="inline-flex items-center gap-1 underline font-semibold opacity-90 hover:opacity-100">Batalkan</button>`
+        ? `<button type="button" data-cancel-log="${m.id}" class="${microActionCls} font-semibold">Batalkan</button>`
         : '';
     const detailBtn = m.id
-      ? `<button type="button" data-detail-log="${m.id}" class="inline-flex items-center gap-1 underline opacity-90 hover:opacity-100">Detail</button>`
+      ? `<button type="button" data-detail-log="${m.id}" class="${microActionCls}">Detail</button>`
       : '';
     const deleteBubbleBtn = canDeleteBubble
-      ? `<button type="button" data-delete-log="${m.id}" class="inline-flex items-center gap-1 underline opacity-90 hover:opacity-100">Hapus</button>`
+      ? `<button type="button" data-delete-log="${m.id}" class="${microActionCls}">Hapus</button>`
       : '';
     if (cancelBtn || detailBtn || deleteBubbleBtn) {
-      actionControls = `<span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 ml-2">${cancelBtn}${detailBtn}${deleteBubbleBtn}</span>`;
+      actionControls = `<span class="inline-flex flex-wrap items-center gap-1">${cancelBtn}${detailBtn}${deleteBubbleBtn}</span>`;
     }
   } else {
     const canInteractWa = Boolean(m.wa_message_id) && !m.is_revoked;
     const canEdit = canInteractWa && isOut && (!m.message_type || m.message_type === 'text');
     const starBtn = m.id
-      ? `<button type="button" data-star-msg="${escapeHtml(m.id)}" data-star-wa="${escapeHtml(m.wa_message_id || '')}" data-star-next="${m.is_starred ? '0' : '1'}" title="${m.is_starred ? 'Hapus bintang pesan' : 'Tandai bintang pesan'}" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline ${m.is_starred ? 'text-amber-500 font-bold' : ''}"><i data-lucide="star" class="w-3 h-3" aria-hidden="true"></i><span>${m.is_starred ? 'Berbintang' : 'Bintang'}</span></button>`
+      ? `<button type="button" data-star-msg="${escapeHtml(m.id)}" data-star-wa="${escapeHtml(m.wa_message_id || '')}" data-star-next="${m.is_starred ? '0' : '1'}" title="${m.is_starred ? 'Hapus bintang pesan' : 'Tandai bintang pesan'}" class="${microActionCls} ${m.is_starred ? 'text-amber-300 font-bold opacity-100' : ''}"><i data-lucide="star" class="w-3 h-3" aria-hidden="true"></i><span>${m.is_starred ? 'Berbintang' : 'Bintang'}</span></button>`
       : '';
     const waControls = canInteractWa
-      ? `<button type="button" data-quote-msg="${escapeHtml(m.wa_message_id)}" data-quote-text="${escapeHtml((m.content || `[${m.message_type}]`).slice(0, 80))}" title="Balas pesan ini" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="reply" class="w-3 h-3" aria-hidden="true"></i><span>Balas</span></button>
-         <button type="button" data-react-msg="${escapeHtml(m.wa_message_id)}" title="Kirim reaksi emoji" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="smile-plus" class="w-3 h-3" aria-hidden="true"></i><span>Reaksi</span></button>
-         ${canEdit ? `<button type="button" data-edit-msg="${escapeHtml(m.wa_message_id)}" data-edit-text="${escapeHtml(m.content || '')}" title="Edit teks pesan terkirim" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="pencil" class="w-3 h-3" aria-hidden="true"></i><span>Ubah</span></button>` : ''}
-         <button type="button" data-forward-msg="${escapeHtml(m.wa_message_id)}" title="Teruskan pesan ke kontak lain" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="forward" class="w-3 h-3" aria-hidden="true"></i><span>Teruskan</span></button>
-         ${isOut ? `<button type="button" data-revoke-msg="${escapeHtml(m.wa_message_id)}" title="Tarik atau hapus pesan" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="undo-2" class="w-3 h-3" aria-hidden="true"></i><span>Tarik</span></button>` : ''}`
+      ? `<button type="button" data-quote-msg="${escapeHtml(m.wa_message_id)}" data-quote-text="${escapeHtml((m.content || `[${m.message_type}]`).slice(0, 80))}" title="Balas pesan ini" class="${microActionCls}"><i data-lucide="reply" class="w-3 h-3" aria-hidden="true"></i><span>Balas</span></button>
+         <button type="button" data-react-msg="${escapeHtml(m.wa_message_id)}" title="Kirim reaksi emoji" class="${microActionCls}"><i data-lucide="smile-plus" class="w-3 h-3" aria-hidden="true"></i><span>Reaksi</span></button>
+         ${canEdit ? `<button type="button" data-edit-msg="${escapeHtml(m.wa_message_id)}" data-edit-text="${escapeHtml(m.content || '')}" title="Edit teks pesan terkirim" class="${microActionCls}"><i data-lucide="pencil" class="w-3 h-3" aria-hidden="true"></i><span>Ubah</span></button>` : ''}
+         <button type="button" data-forward-msg="${escapeHtml(m.wa_message_id)}" title="Teruskan pesan ke kontak lain" class="${microActionCls}"><i data-lucide="forward" class="w-3 h-3" aria-hidden="true"></i><span>Teruskan</span></button>
+         ${isOut ? `<button type="button" data-revoke-msg="${escapeHtml(m.wa_message_id)}" title="Tarik atau hapus pesan" class="${microActionCls}"><i data-lucide="undo-2" class="w-3 h-3" aria-hidden="true"></i><span>Tarik</span></button>` : ''}`
       : '';
     const deleteInboxBubbleBtn = canDeleteBubble
-      ? `<button type="button" data-delete-log="${m.id}" title="Hapus catatan pesan ini dari riwayat" class="inline-flex items-center gap-1 opacity-85 hover:opacity-100 underline"><i data-lucide="trash-2" class="w-3 h-3" aria-hidden="true"></i><span>Hapus</span></button>`
+      ? `<button type="button" data-delete-log="${m.id}" title="Hapus catatan pesan ini dari riwayat" class="${microActionCls}"><i data-lucide="trash-2" class="w-3 h-3" aria-hidden="true"></i><span>Hapus</span></button>`
       : '';
     if (starBtn || waControls || deleteInboxBubbleBtn) {
-      actionControls = `<span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1 ml-2">${starBtn}${waControls}${deleteInboxBubbleBtn}</span>`;
+      actionControls = `<span class="inline-flex flex-wrap items-center gap-1">${starBtn}${waControls}${deleteInboxBubbleBtn}</span>`;
     }
   }
 
   return `
     <div data-msg-row-id="${escapeHtml(m.id ?? '')}" class="flex flex-col ${wrapCls}${bubbleEnterCls}">
-      <div class="max-w-[85%] px-3.5 py-2.5 text-xs space-y-1 ${bubbleCls}">
+      <div class="max-w-[85%] sm:max-w-[78%] px-3.5 py-2.5 text-xs space-y-1.5 ${bubbleCls}">
         ${senderLabel}
         ${quotedHeader}
         ${mediaBlock}
         ${bodyText}
         ${errorLine}
         ${reactionsBlock}
-        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-90 font-mono tabular-nums pt-0.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-90 font-mono tabular-nums pt-1.5 border-t border-current/15">
           <span class="inline-flex flex-wrap items-center gap-1.5">${sessionTag}${triggerTag}<span>${escapeHtml(formatTime(m.created_at))} | ${escapeHtml(formatStatusLabel(m.status))}${m.edited_at ? ' (diedit)' : ''}</span></span>
-          <span>${retryInline}${actionControls}</span>
+          <span class="inline-flex flex-wrap items-center gap-1">${retryInline}${actionControls}</span>
         </div>
       </div>
     </div>
@@ -3002,8 +3118,7 @@ export async function openInboxThread(peer) {
   const starFilterBtn = byId('btnToggleInboxStarred');
   if (starFilterBtn) {
     starFilterBtn.setAttribute('aria-pressed', 'false');
-    starFilterBtn.classList.remove('app-btn-primary');
-    starFilterBtn.classList.add('app-btn-secondary');
+    starFilterBtn.classList.remove('is-active');
   }
   if (byId('inboxThreadSearchInput')) byId('inboxThreadSearchInput').value = '';
   syncInboxMobilePane();
@@ -3988,8 +4103,16 @@ export function bindHistoryEvents() {
   });
 
   byId('tabRiwayatMain')?.addEventListener('click', () => switchRiwayatSubtab('main'));
-  byId('tabRiwayatInbox')?.addEventListener('click', () => switchRiwayatSubtab('inbox'));
-  byId('tabRiwayatApiLogs')?.addEventListener('click', () => switchRiwayatSubtab('api-logs'));
+  byId('tabRiwayatInbox')?.addEventListener('click', () =>
+    switchRiwayatSubtab('inbox', {
+      skipInboxLoad: Boolean(state.socket?.connected && state.loadedFlags?.inbox && !state.dirty?.inbox),
+    })
+  );
+  byId('tabRiwayatApiLogs')?.addEventListener('click', () =>
+    switchRiwayatSubtab('api-logs', {
+      skipApiLogsLoad: Boolean(state.socket?.connected && state.loadedFlags?.apiLogs && !state.dirty?.apiLogs),
+    })
+  );
 
   initPaginationBar(byId('apiSendLogsPaginationBar'), {
     idPrefix: 'apiLogs',
@@ -4088,14 +4211,13 @@ export function bindHistoryEvents() {
       const svgOrI = notifyBtn.querySelector('i[data-lucide], svg[data-lucide]');
       if (svgOrI) {
         svgOrI.outerHTML = `<i data-lucide="${iconName}" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>`;
-        refreshIcons(true);
+        refreshIcons(notifyBtn);
       }
     } else {
       notifyBtn.innerHTML = `<i data-lucide="${iconName}" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span id="inboxNotifyLabel">${labelText}</span>`;
-      refreshIcons(true);
+      refreshIcons(notifyBtn);
     }
-    notifyBtn.classList.toggle('app-btn-primary', on);
-    notifyBtn.classList.toggle('app-btn-secondary', !on);
+    notifyBtn.classList.toggle('is-active', on);
   };
   syncNotifyBtnLabel();
 
@@ -4103,8 +4225,7 @@ export function bindHistoryEvents() {
     state.inboxFilter.unreadOnly = !Boolean(state.inboxFilter.unreadOnly);
     const btn = e.currentTarget;
     btn.setAttribute('aria-pressed', state.inboxFilter.unreadOnly ? 'true' : 'false');
-    btn.classList.toggle('app-btn-primary', state.inboxFilter.unreadOnly);
-    btn.classList.toggle('app-btn-secondary', !state.inboxFilter.unreadOnly);
+    btn.classList.toggle('is-active', state.inboxFilter.unreadOnly);
     loadInboxConversations(1);
   });
 
@@ -4159,8 +4280,7 @@ export function bindHistoryEvents() {
         refreshIcons(chimeBtn);
       }
     }
-    chimeBtn.classList.toggle('app-btn-primary', on);
-    chimeBtn.classList.toggle('app-btn-secondary', !on);
+    chimeBtn.classList.toggle('is-active', on);
   };
   syncChimeBtnLabel();
 
@@ -4301,8 +4421,7 @@ export function bindHistoryEvents() {
     state.inboxStarredOnly = !Boolean(state.inboxStarredOnly);
     const btn = e.currentTarget;
     btn.setAttribute('aria-pressed', state.inboxStarredOnly ? 'true' : 'false');
-    btn.classList.toggle('app-btn-primary', state.inboxStarredOnly);
-    btn.classList.toggle('app-btn-secondary', !state.inboxStarredOnly);
+    btn.classList.toggle('is-active', state.inboxStarredOnly);
     reloadInboxThreadFromServer({ scrollMode: 'bottom' });
   });
   byId('btnCancelInboxQuote')?.addEventListener('click', clearInboxQuoteTarget);
@@ -5589,4 +5708,266 @@ export function bindHistoryEvents() {
       if (submitBtn) submitBtn.disabled = false;
     }
   });
+}
+
+const scheduleHistoryLocalRefresh = debounce(() => {
+  if (!state.authType || state.activeView !== 'riwayat' || state.activeRiwayatSubtab !== 'main') return;
+  const page =
+    state.historyViewMode === 'grouped'
+      ? state.historyGroupedPagination?.page || 1
+      : state.historyPagination?.page || 1;
+  loadHistoryTable(page);
+}, 320);
+
+export function handleLiveMessageDeleted(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const sid = payload.session_id ? String(payload.session_id) : '';
+  const idSet = new Set(
+    (Array.isArray(payload.logIds) ? payload.logIds : [])
+      .map((x) => Number(x))
+      .filter((x) => Number.isFinite(x) && x > 0)
+  );
+  const peerSet = new Set(
+    (Array.isArray(payload.peers) ? payload.peers : [])
+      .filter(Boolean)
+      .map((p) => canonicalPeerKeyClient(p) || String(p))
+  );
+  if (idSet.size === 0 && peerSet.size === 0 && !sid) return;
+
+  const rowMatches = (r) => {
+    if (!r) return false;
+    if (idSet.size > 0 && r.id != null) {
+      return idSet.has(Number(r.id));
+    }
+    if (sid && r.session_id && r.session_id !== sid) return false;
+    if (peerSet.size > 0) {
+      const rp = canonicalPeerKeyClient(r.peer_key || r.target_number) || r.peer_key || r.target_number;
+      return peerSet.has(rp);
+    }
+    return Boolean(sid && r.session_id === sid);
+  };
+
+  if (idSet.size > 0) {
+    idSet.forEach((id) => {
+      state.historySelectedIds?.delete?.(id);
+      state.historySelectedFailedIds?.delete?.(id);
+      document.querySelectorAll(`[data-msg-row-id="${id}"]`).forEach((el) => el.remove());
+    });
+  }
+
+  let flatChanged = false;
+  if (Array.isArray(state.historyRows) && state.historyRows.length > 0) {
+    const beforeLen = state.historyRows.length;
+    state.historyRows = state.historyRows.filter((r) => !rowMatches(r));
+    const removed = beforeLen - state.historyRows.length;
+    if (removed > 0) {
+      flatChanged = true;
+      if (state.historyPagination) {
+        state.historyPagination.total = Math.max(0, Number(state.historyPagination.total || 0) - removed);
+      }
+    }
+  }
+
+  let threadChanged = false;
+  if (Array.isArray(state.historyThread) && state.historyThread.length > 0) {
+    const beforeThreadLen = state.historyThread.length;
+    state.historyThread = state.historyThread.filter((r) => !rowMatches(r));
+    if (state.historyThread.length !== beforeThreadLen) {
+      threadChanged = true;
+    }
+  }
+
+  if (state.historyActiveGroup) {
+    const activePeer = canonicalPeerKeyClient(state.historyActiveGroup.peer_key) || state.historyActiveGroup.peer_key;
+    const groupPeerMatches =
+      peerSet.has(activePeer) &&
+      (state.historyGroupScope === 'peer' || !sid || state.historyActiveGroup.session_id === sid);
+    if ((idSet.size === 0 && groupPeerMatches) || (threadChanged && state.historyThread.length === 0)) {
+      state.historyActiveGroup = null;
+      state.historyThread = [];
+      state.historyMobileThreadOpen = false;
+      threadChanged = true;
+    }
+  }
+
+  let groupedChanged = false;
+  if (Array.isArray(state.historyGroupedRows) && state.historyGroupedRows.length > 0 && idSet.size === 0 && peerSet.size > 0) {
+    const beforeGroupedLen = state.historyGroupedRows.length;
+    state.historyGroupedRows = state.historyGroupedRows.filter((g) => {
+      const gp = canonicalPeerKeyClient(g.peer_key) || g.peer_key;
+      if (!peerSet.has(gp)) return true;
+      if (state.historyGroupScope === 'peer') return false;
+      return sid && g.session_id !== sid;
+    });
+    if (state.historyGroupedRows.length !== beforeGroupedLen) {
+      groupedChanged = true;
+    }
+  }
+
+  let inboxThreadChanged = false;
+  if (Array.isArray(state.inboxThread) && state.inboxThread.length > 0) {
+    const beforeInboxLen = state.inboxThread.length;
+    state.inboxThread = state.inboxThread.filter((r) => !rowMatches(r));
+    if (state.inboxThread.length !== beforeInboxLen) {
+      inboxThreadChanged = true;
+    }
+  }
+
+  if (state.inboxActiveConv) {
+    const activeInboxPeer = canonicalPeerKeyClient(state.inboxActiveConv.peer) || state.inboxActiveConv.peer;
+    const inboxPeerMatches =
+      peerSet.has(activeInboxPeer) && (!sid || state.inboxActiveConv.session_id === sid);
+    if ((idSet.size === 0 && inboxPeerMatches) || (inboxThreadChanged && state.inboxThread.length === 0)) {
+      resetActiveInboxThreadUi('Riwayat percakapan dihapus. Pilih salah satu percakapan lain.');
+      inboxThreadChanged = false;
+    }
+  }
+
+  const onRiwayatMain = state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'main';
+  const onRiwayatInbox = state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'inbox';
+
+  if (onRiwayatMain) {
+    if (state.historyViewMode === 'flat') {
+      if (flatChanged || idSet.size > 0) renderHistoryTable();
+    } else {
+      if (groupedChanged) renderGroupedHistoryList();
+      if (threadChanged) {
+        renderHistoryThreadHeader();
+        renderHistoryThread();
+      }
+      if (idSet.size > 0) scheduleHistoryLocalRefresh();
+    }
+    syncHistoryFailedSelectionToolbar();
+  } else {
+    state.dirty.history = true;
+  }
+
+  if (onRiwayatInbox) {
+    if (inboxThreadChanged) {
+      renderInboxThread({ scrollMode: 'keep' });
+    }
+    scheduleInboxListRefresh();
+    loadInboxUnreadSummary({ force: true });
+  } else {
+    state.dirty.inbox = true;
+    loadInboxUnreadSummary();
+  }
+
+  scheduleTotalMessageSync(250);
+}
+
+export function handleMessageBatchEvent(kind, payload) {
+  scheduleTotalMessageSync(300);
+  if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'main') {
+    scheduleHistoryLocalRefresh();
+  } else {
+    state.dirty.history = true;
+  }
+  if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'inbox') {
+    scheduleInboxListRefresh();
+  } else {
+    state.dirty.inbox = true;
+  }
+  if (kind === 'failed' && payload?.error && state.activeView === 'riwayat') {
+    showToast(`Sebagian pengiriman antrean gagal: ${payload.error}`, 'warn');
+  }
+}
+
+export function handleInboxReadUpdated(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (
+    payload.userId != null &&
+    state.currentUser?.id != null &&
+    Number(payload.userId) !== Number(state.currentUser.id)
+  ) {
+    return;
+  }
+  const sid = payload.session_id ? String(payload.session_id) : '';
+  if (!sid) return;
+
+  if (payload.all) {
+    const prefix = `${sid}::`;
+    for (const key of Array.from(state.inboxUnreadMap.keys())) {
+      if (key.startsWith(prefix)) {
+        state.inboxUnreadMap.delete(key);
+      }
+    }
+    if (state.inboxSessionUnreadTotals instanceof Map) {
+      state.inboxSessionUnreadTotals.set(sid, 0);
+    }
+    if (Array.isArray(state.inboxConversations)) {
+      state.inboxConversations = state.inboxConversations.map((c) =>
+        c.session_id === sid ? { ...c, unreadCount: 0 } : c
+      );
+    }
+  } else if (payload.peer) {
+    const rawPeer = String(payload.peer);
+    const normPeer = canonicalPeerKeyClient(rawPeer) || rawPeer;
+    const key = getUnreadKey(sid, normPeer);
+    const rawKey = `${sid}::${rawPeer}`;
+    const prevCount = Number(state.inboxUnreadMap.get(key) ?? state.inboxUnreadMap.get(rawKey) ?? 0);
+    state.inboxUnreadMap.delete(key);
+    if (rawKey !== key) state.inboxUnreadMap.delete(rawKey);
+    if (state.inboxSessionUnreadTotals instanceof Map && prevCount > 0) {
+      const curTotal = Number(state.inboxSessionUnreadTotals.get(sid) || 0);
+      state.inboxSessionUnreadTotals.set(sid, Math.max(0, curTotal - prevCount));
+    }
+    if (Array.isArray(state.inboxConversations)) {
+      state.inboxConversations = state.inboxConversations.map((c) =>
+        c.session_id === sid && (canonicalPeerKeyClient(c.peer) || c.peer) === normPeer
+          ? { ...c, unreadCount: 0 }
+          : c
+      );
+    }
+  }
+
+  updateInboxUnreadBadge();
+  updateInboxSessionSelectUnread();
+  updateAuthChrome();
+  if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'inbox') {
+    renderInboxConversations();
+  }
+}
+
+export function handleInboxHandoffEvent(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const sid = payload.session_id ? String(payload.session_id) : '';
+  const rawPeer = payload.peer || payload.peer_key || '';
+  const normPeer = canonicalPeerKeyClient(rawPeer) || String(rawPeer);
+  if (!sid || !normPeer) return;
+
+  const untilVal =
+    payload.humanHandledUntil !== undefined
+      ? payload.humanHandledUntil
+      : payload.human_handled_until !== undefined
+        ? payload.human_handled_until
+        : payload.active
+          ? new Date(Date.now() + 30 * 60000).toISOString()
+          : null;
+
+  const patchConv = (c) => ({
+    ...c,
+    humanHandledUntil: untilVal,
+    human_handled_until: untilVal,
+  });
+
+  if (Array.isArray(state.inboxConversations)) {
+    state.inboxConversations = state.inboxConversations.map((c) =>
+      c.session_id === sid && (canonicalPeerKeyClient(c.peer) || c.peer) === normPeer ? patchConv(c) : c
+    );
+  }
+  if (
+    state.inboxActiveConv &&
+    state.inboxActiveConv.session_id === sid &&
+    (canonicalPeerKeyClient(state.inboxActiveConv.peer) || state.inboxActiveConv.peer) === normPeer
+  ) {
+    state.inboxActiveConv = patchConv(state.inboxActiveConv);
+    renderInboxPeerHeader(state.inboxActiveConv);
+  }
+
+  if (state.activeView === 'riwayat' && state.activeRiwayatSubtab === 'inbox') {
+    renderInboxConversations();
+  } else {
+    state.dirty.inbox = true;
+  }
 }

@@ -15,6 +15,7 @@ const { buildVcardText } = require('../utils/richPayload');
 const { WwebjsDriver } = require('./drivers/WwebjsDriver');
 const { CloudApiDriver } = require('./drivers/CloudApiDriver');
 const { getDriverCapabilities } = require('./drivers/WaTransportAdapter');
+const RealtimeBus = require('./RealtimeBus');
 
 const SESSION_ID_PATTERN = /^[a-zA-Z0-9_-]{2,64}$/;
 const MAX_INBOUND_MEDIA_BYTES = 10 * 1024 * 1024;
@@ -240,13 +241,14 @@ class SessionManager {
     return next;
   }
 
-  _emit(eventName, payload) {
+  _emit(eventName, payload, opts = {}) {
+    const out =
+      (eventName === 'message:received' || eventName === 'message:status') && payload && typeof payload === 'object'
+        ? mediaStore.annotateMediaAvailability(payload)
+        : payload;
+    const safeOut = RealtimeBus.sanitizePayload(out);
     if (this.io) {
-      const out =
-        (eventName === 'message:received' || eventName === 'message:status') && payload && typeof payload === 'object'
-          ? mediaStore.annotateMediaAvailability(payload)
-          : payload;
-      this.io.emit(eventName, out);
+      this.io.emit(eventName, safeOut, opts);
     }
   }
 
@@ -311,6 +313,10 @@ class SessionManager {
         ...(payload.loadingPercent !== undefined ? { loadingPercent: Number(payload.loadingPercent) || 0 } : {}),
         ...(payload.lastError !== undefined ? { lastError: payload.lastError || null } : {}),
       });
+    } else if (eventName === 'session:state') {
+      this._setState(sid, { waState: payload.waState || null });
+    } else if (eventName === 'session:deleted') {
+      this.states.delete(sid);
     }
   }
 
@@ -1413,6 +1419,9 @@ class SessionManager {
             message: replyText,
             respectQuietHours: false,
           }).catch(() => {});
+          const freshReplyRow =
+            typeof db.getMessageLogById === 'function' ? db.getMessageLogById(replyLogEntry.id) : null;
+          this._emit('message:status', freshReplyRow || replyLogEntry);
           return { handled: true, autoRejected: true, repliedLogId: replyLogEntry.id };
         }
       }
@@ -1485,6 +1494,10 @@ class SessionManager {
         : {}),
     }).catch(() => {});
 
+    const freshQueuedAuto =
+      typeof db.getMessageLogById === 'function' ? db.getMessageLogById(logEntry.id) : null;
+    this._emit('message:status', freshQueuedAuto || logEntry);
+
     return logEntry;
   }
 
@@ -1555,7 +1568,18 @@ class SessionManager {
                 reason: `Auto Opt-Out (${upper}) via sesi ${sessionId}`,
                 source: 'auto_optout',
               });
+              RealtimeBus.emitRealtime(
+                'contacts:changed',
+                { kind: 'global_blocklist', action: 'blocked', count: 1 },
+                { scope: 'master' }
+              );
             }
+            this._emit('contacts:changed', {
+              session_id: sessionId,
+              kind: 'optout',
+              action: 'blocked',
+              count: 1,
+            });
             this._emitLog(sessionId, 'info', `Kontak ${phone} ditandai opt-out (${upper})`);
             const session = db.getSessionById(sessionId);
             WebhookService.dispatch(session, 'contact.opted_out', { phone_number: phone, keyword: upper }).catch(() => {});
@@ -1580,9 +1604,22 @@ class SessionManager {
               db.setContactOptOutByPhone(sessionId, phone, false);
               if (typeof db.removeGlobalBlocklist === 'function') {
                 try {
-                  db.removeGlobalBlocklist(phone);
+                  const removedGlobal = db.removeGlobalBlocklist(phone);
+                  if (removedGlobal) {
+                    RealtimeBus.emitRealtime(
+                      'contacts:changed',
+                      { kind: 'global_blocklist', action: 'unblocked', count: 1 },
+                      { scope: 'master' }
+                    );
+                  }
                 } catch {}
               }
+              this._emit('contacts:changed', {
+                session_id: sessionId,
+                kind: 'optout',
+                action: 'unblocked',
+                count: 1,
+              });
               this._emitLog(sessionId, 'info', `Kontak ${phone} diaktifkan kembali (${upper})`);
               const session = db.getSessionById(sessionId);
               WebhookService.dispatch(session, 'contact.resubscribed', {
@@ -1638,7 +1675,11 @@ class SessionManager {
             this._emit('inbox:handoff', {
               session_id: sessionId,
               peer: peerKey,
+              peer_key: peerKey,
               flowId: flowRes.flowId,
+              flowName: flowRes.flowName || null,
+              active: true,
+              human_handled_until: flowRes.handoff.humanHandledUntil,
               humanHandledUntil: flowRes.handoff.humanHandledUntil,
             });
             WebhookService.dispatch(session, 'flow.handoff', {
@@ -1954,6 +1995,9 @@ class SessionManager {
         : {}),
     });
 
+    const freshArLog = typeof db.getMessageLogById === 'function' ? db.getMessageLogById(logEntry.id) : null;
+    this._emit('message:status', freshArLog || logEntry);
+
     const detailSuffix = matchedEval?.reason ? ` - ${matchedEval.reason}` : '';
     this._emitLog(
       sessionId,
@@ -1988,6 +2032,12 @@ class SessionManager {
 
     const items = Array.from(byPhone.values());
     const result = db.bulkUpsertSessionContacts(sessionId, items, { source: 'whatsapp_sync' });
+    this._emit('contacts:changed', {
+      session_id: sessionId,
+      kind: 'contact',
+      action: 'synced',
+      count: Number(result.upserted || 0),
+    });
     this._emitLog(sessionId, 'info', `Sinkronisasi ${result.upserted} kontak WhatsApp selesai`);
     return { syncedCount: result.upserted };
   }
@@ -1996,6 +2046,12 @@ class SessionManager {
     const groups = await this.getSessionGroups(sessionId);
     const result = db.upsertSessionGroups(sessionId, groups);
     const stored = db.listSessionGroups(sessionId);
+    this._emit('contacts:changed', {
+      session_id: sessionId,
+      kind: 'group',
+      action: 'synced',
+      count: Number(result.upserted || 0),
+    });
     this._emitLog(sessionId, 'info', `Sinkronisasi ${result.upserted} grup WhatsApp selesai`);
     return { syncedCount: result.upserted, groups: stored };
   }
@@ -2581,6 +2637,10 @@ class SessionManager {
     if (typeof db.isDbOpen === 'function' && !db.isDbOpen()) {
       return false;
     }
+    const existingDbRow = typeof db.getSessionById === 'function' ? db.getSessionById(sessionId) : null;
+    if (!existingDbRow) {
+      return true;
+    }
     const sessionMediaRefs =
       typeof db.getSessionLocalMediaRefs === 'function' ? db.getSessionLocalMediaRefs(sessionId) : [];
     const deleted = db.deleteSessionById(sessionId);
@@ -2881,7 +2941,10 @@ class SessionManager {
                   media_items: workingMediaItems,
                   ...(refreshedContent !== undefined ? { content: refreshedContent } : {}),
                 });
-                if (updatedLog) existingLog = updatedLog;
+                if (updatedLog) {
+                  existingLog = updatedLog;
+                  this._emit('message:status', updatedLog);
+                }
               }
             } catch {
               // Local caching is best-effort and must not block WhatsApp delivery.
@@ -3754,6 +3817,7 @@ class SessionManager {
           participantCount: Math.max(1, participantJids.length + 1),
         },
       ]);
+      this._emit('contacts:changed', { session_id: sessionId, kind: 'group', action: 'created', count: 1 });
     }
     this._emitLog(sessionId, 'info', `Grup "${cleanTitle}" dibuat${groupJid ? ` (${groupJid})` : ''}`);
     return {
@@ -3853,6 +3917,7 @@ class SessionManager {
         participantCount: Array.isArray(chat.participants) ? chat.participants.length : 0,
       },
     ]);
+    this._emit('contacts:changed', { session_id: sessionId, kind: 'group', action: 'updated', count: 1 });
     return results;
   }
 
@@ -3866,19 +3931,27 @@ class SessionManager {
     }
     if (action === 'add') {
       if (typeof chat.addParticipants !== 'function') throw new Error('Method addParticipants tidak tersedia');
-      return chat.addParticipants(jids);
+      const res = await chat.addParticipants(jids);
+      this._emit('contacts:changed', { session_id: sessionId, kind: 'group', action: 'updated', count: jids.length });
+      return res;
     }
     if (action === 'remove') {
       if (typeof chat.removeParticipants !== 'function') throw new Error('Method removeParticipants tidak tersedia');
-      return chat.removeParticipants(jids);
+      const res = await chat.removeParticipants(jids);
+      this._emit('contacts:changed', { session_id: sessionId, kind: 'group', action: 'updated', count: jids.length });
+      return res;
     }
     if (action === 'promote') {
       if (typeof chat.promoteParticipants !== 'function') throw new Error('Method promoteParticipants tidak tersedia');
-      return chat.promoteParticipants(jids);
+      const res = await chat.promoteParticipants(jids);
+      this._emit('contacts:changed', { session_id: sessionId, kind: 'group', action: 'updated', count: jids.length });
+      return res;
     }
     if (action === 'demote') {
       if (typeof chat.demoteParticipants !== 'function') throw new Error('Method demoteParticipants tidak tersedia');
-      return chat.demoteParticipants(jids);
+      const res = await chat.demoteParticipants(jids);
+      this._emit('contacts:changed', { session_id: sessionId, kind: 'group', action: 'updated', count: jids.length });
+      return res;
     }
     throw new Error('Aksi anggota grup harus salah satu: add, remove, promote, demote');
   }
@@ -3937,6 +4010,7 @@ class SessionManager {
     }
     await chat.leave();
     db.deleteSessionGroup(sessionId, groupId);
+    this._emit('contacts:changed', { session_id: sessionId, kind: 'group', action: 'deleted', count: 1 });
     this._emitLog(sessionId, 'info', `Keluar dari grup ${groupId}`);
     return { left: true, group_jid: groupId };
   }

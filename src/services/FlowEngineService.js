@@ -3,6 +3,7 @@
 const db = require('../config/db');
 const MessageComposer = require('./MessageComposerService');
 const WebhookService = require('./WebhookService');
+const RealtimeBus = require('./RealtimeBus');
 
 const ESCAPE_WORDS = new Set(['BATAL', 'CANCEL', 'RESET', 'KELUAR', 'EXIT']);
 const VALID_STEP_TYPES = new Set(['message', 'question', 'menu', 'http_lookup', 'handoff']);
@@ -361,8 +362,30 @@ class FlowEngineService {
           context: currentCtx,
           timeout_minutes: flow.timeout_minutes,
         });
+        RealtimeBus.emitRealtime(
+          'flow:session_updated',
+          {
+            session_id: sessionId,
+            flow_id: flow.id || null,
+            action: 'state_updated',
+            peer: peerKey,
+            current_step_id: waitingStepId,
+          },
+          { scope: 'session', sessionId }
+        );
       } else {
         db.clearChatbotState(sessionId, peerKey);
+        RealtimeBus.emitRealtime(
+          'flow:session_updated',
+          {
+            session_id: sessionId,
+            flow_id: flow.id || null,
+            action: 'completed',
+            peer: peerKey,
+            current_step_id: null,
+          },
+          { scope: 'session', sessionId }
+        );
       }
     }
 
@@ -497,6 +520,17 @@ class FlowEngineService {
     if (activeState) {
       if (ESCAPE_WORDS.has(text.toUpperCase())) {
         db.clearChatbotState(sessionId, peerKey);
+        RealtimeBus.emitRealtime(
+          'flow:session_updated',
+          {
+            session_id: sessionId,
+            flow_id: activeState.flow_id || null,
+            action: 'state_cleared',
+            peer: peerKey,
+            current_step_id: null,
+          },
+          { scope: 'session', sessionId }
+        );
         return {
           handled: true,
           flowId: activeState.flow_id,
@@ -566,6 +600,16 @@ class FlowEngineService {
     }
 
     db.incrementChatbotFlowHitCount(matchedFlow.id);
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      {
+        type: 'flow',
+        action: 'hit',
+        id: matchedFlow.id,
+        session_id: sessionId,
+      },
+      { scope: 'session', sessionId }
+    );
     const firstStep = matchedFlow.steps[0];
     return this._advanceFromStep({
       sessionId,

@@ -33,6 +33,10 @@ import {
   renderOverviewMetrics,
   renderSessions,
   renderSessionSelects,
+  handleApiKeysChanged,
+  handleSessionCreated,
+  handleSessionStateChanged,
+  handleSystemMetricsUpdated,
   updateQrLoadingText,
   updateQrModalView,
   upsertDbLog,
@@ -40,6 +44,8 @@ import {
 import {
   applySinglePickedTarget,
   bindMessagingEvents,
+  handleCampaignUpdated,
+  handleScheduleUpdated,
   loadBulkTagsForSession,
   loadCampaigns,
   loadCampaignSessionTargets,
@@ -51,6 +57,7 @@ import {
 } from './modules/messaging.js';
 import {
   bindContactEvents,
+  handleContactsChanged,
   loadContactsViewData,
   loadSyncedGroupsDirectory,
   refreshTargetPickersIfSessionMatches,
@@ -63,9 +70,13 @@ import {
   handleInboxNoteEvent,
   handleInboxPresenceEvent,
   handleLiveApiSendLogged,
+  handleInboxHandoffEvent,
+  handleInboxReadUpdated,
+  handleLiveMessageDeleted,
   handleLiveMessageForHistory,
   handleLiveMessageForInbox,
   handleLiveMessageStatusForApiLogs,
+  handleMessageBatchEvent,
   handlePollVoteEvent,
   loadHistoryTable,
   loadInboxConversations,
@@ -78,6 +89,8 @@ import {
 } from './modules/history.js';
 import {
   bindAutomationEvents,
+  handleAutomationChanged,
+  handleFlowSessionUpdated,
   loadAutoReplies,
   loadFlows,
   loadMessageTokenOptions,
@@ -88,8 +101,18 @@ import {
   renderTokenChipBars,
   switchOtomasiSubtab,
 } from './modules/automation.js';
-import { bindIntegrationEvents, renderIntegrationPanel } from './modules/integration.js';
-import { bindSystemEvents, loadSystemAdminData, loadUsersForAdmin, resetUserForm, switchSistemSubtab } from './modules/system.js';
+import { bindIntegrationEvents, handleWebhookDeliveryUpdated, renderIntegrationPanel } from './modules/integration.js';
+import {
+  bindSystemEvents,
+  handleAuditLogged,
+  handleGlobalBlocklistChanged,
+  handleSettingsChanged,
+  handleUsersChanged,
+  loadSystemAdminData,
+  loadUsersForAdmin,
+  resetUserForm,
+  switchSistemSubtab,
+} from './modules/system.js';
 import { RichTextEditor } from './modules/richTextEditor.js';
 
 const { debounce } = window.GwUtils;
@@ -151,34 +174,40 @@ function wireModuleBridges() {
 
   registerPolicyUiRenderer(renderRegistrationPolicyUi);
 
+  const isStale = (key) => !state.socket?.connected || state.dirty?.[key] || !state.loadedFlags?.[key];
+
   registerViewLoader('dasbor', () => {
-    const shouldRefreshSessions =
-      state.sessions.length === 0 ||
-      state.sessions.some((s) => ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status));
+    const hasTransitional = state.sessions.some((s) =>
+      ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status)
+    );
+    const shouldRefreshSessions = state.sessions.length === 0 || hasTransitional || isStale('sessions');
     if (shouldRefreshSessions) {
       loadSessions({ silent: true });
-    } else {
+    } else if (isStale('analytics')) {
       loadDashboardAnalytics();
     }
   });
 
   registerViewLoader('kirim', () => {
     switchSendSubtab(state.activeSendTab || 'single');
-    if (
-      state.sessions.length === 0 ||
-      state.sessions.some((s) => ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status))
-    ) {
+    const hasTransitional = state.sessions.some((s) =>
+      ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status)
+    );
+    if (state.sessions.length === 0 || hasTransitional || isStale('sessions')) {
       loadSessions({ silent: true });
     }
     syncBulkTargetModeUi();
     syncCampTargetModeUi();
-    loadTemplateOptions();
-    loadMessageTokenOptions();
-    loadSingleTargetMeta();
-    loadBulkTagsForSession();
-    loadCampaignSessionTargets();
-    loadCampaigns(1);
-    loadSchedules(1);
+    if (isStale('templateOptions')) loadTemplateOptions();
+    if (isStale('tokenOptions')) loadMessageTokenOptions();
+    if (!state.loadedFlags?.targetPickers || state.dirty?.contacts || state.dirty?.groups) {
+      state.loadedFlags.targetPickers = true;
+      loadSingleTargetMeta();
+      loadBulkTagsForSession();
+      loadCampaignSessionTargets();
+    }
+    if (isStale('campaigns')) loadCampaigns(state.campaignsPagination?.page || 1);
+    if (isStale('schedules')) loadSchedules(state.schedulesPagination?.page || 1);
   });
 
   registerViewLoader('kontak', () => {
@@ -186,9 +215,12 @@ function wireModuleBridges() {
   });
 
   registerViewLoader('riwayat', () => {
-    if (state.templateOptions.length === 0) loadTemplateOptions();
+    if (state.templateOptions.length === 0 || isStale('templateOptions')) loadTemplateOptions();
     loadQueueControls();
-    switchRiwayatSubtab(state.activeRiwayatSubtab);
+    switchRiwayatSubtab(state.activeRiwayatSubtab, {
+      skipInboxLoad: !isStale('inbox') && Boolean(state.loadedFlags?.inbox),
+      skipApiLogsLoad: !isStale('apiLogs') && Boolean(state.loadedFlags?.apiLogs),
+    });
   });
 
   registerViewLoader('otomasi', () => {
@@ -217,8 +249,38 @@ function wireModuleBridges() {
     loadSyncedGroupsDirectory,
     refreshTargetPickersIfSessionMatches,
     renderTokenChipBars,
+    onSystemMetricsRealtime: () => {
+      if (isAdminRole() && state.activeView === 'sistem' && state.activeSistemSubtab === 'metrics') {
+        loadSystemAdminData();
+      }
+    },
     onAuthExpired: (msg) => onResetAuth(msg),
   });
+
+  const syncActiveViewOnReconnect = () => {
+    if (!state.authType || state.currentRoute !== '/dashboard') return;
+    loadHealthMetrics();
+    const view = state.activeView;
+    if (view === 'dasbor') {
+      loadDashboardAnalytics();
+    } else if (view === 'kirim') {
+      if (state.dirty?.templateOptions) loadTemplateOptions();
+      if (state.dirty?.tokenOptions) loadMessageTokenOptions({ force: true });
+      if (state.activeSendTab === 'bulk') loadCampaigns(state.campaignsPagination?.page || 1);
+      else if (state.activeSendTab === 'schedule') loadSchedules(state.schedulesPagination?.page || 1);
+    } else if (view === 'kontak') {
+      switchKontakSubtab(state.activeKontakSubtab);
+    } else if (view === 'riwayat') {
+      loadQueueControls();
+      switchRiwayatSubtab(state.activeRiwayatSubtab);
+    } else if (view === 'otomasi') {
+      switchOtomasiSubtab(state.activeOtomasiSubtab);
+    } else if (view === 'integrasi') {
+      renderIntegrationPanel();
+    } else if (view === 'sistem' && isAdminRole()) {
+      switchSistemSubtab(state.activeSistemSubtab);
+    }
+  };
 
   initSocketCallbacks({
     addLiveLog,
@@ -238,17 +300,36 @@ function wireModuleBridges() {
     renderHistoryTable,
     scheduleSessionsRefresh,
     scheduleHistoryRefresh,
+    handleSessionCreated,
+    handleSessionStateChanged,
+    handleSystemMetricsUpdated,
+    handleApiKeysChanged,
     handleLiveMessageForHistory,
     handleLiveMessageForInbox,
     handleLiveApiSendLogged,
     handleLiveMessageStatusForApiLogs,
+    handleLiveMessageDeleted,
+    handleMessageBatchEvent,
     handlePollVoteEvent,
     handleInboxPresenceEvent,
     handleInboxMetaUpdatedEvent,
     handleInboxNoteEvent,
+    handleInboxHandoffEvent,
+    handleInboxReadUpdated,
+    handleCampaignUpdated,
+    handleScheduleUpdated,
+    handleContactsChanged,
+    handleAutomationChanged,
+    handleFlowSessionUpdated,
+    handleWebhookDeliveryUpdated,
+    handleAuditLogged,
+    handleUsersChanged,
+    handleSettingsChanged,
+    handleGlobalBlocklistChanged,
     clearActiveInboxSession,
     loadInboxUnreadSummary,
     scheduleTotalMessageSync,
+    syncActiveViewOnReconnect,
     onAuthExpired: (msg) => onResetAuth(msg, '/login'),
   });
 
@@ -416,14 +497,23 @@ async function init() {
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && state.authType && state.currentRoute === '/dashboard') {
-      loadHealthMetrics();
-      loadSessions({ silent: true });
+      const metricsStale = !state.socket?.connected || Date.now() - (state.lastMetricsEventAt || 0) > 45000;
+      if (metricsStale) {
+        loadHealthMetrics();
+        loadSessions({ silent: true });
+      } else if (state.dirty?.sessions) {
+        loadSessions({ silent: true });
+      }
     }
   });
 
   setInterval(() => {
     if (state.authType && !document.hidden && state.currentRoute === '/dashboard' && state.activeView === 'dasbor') {
-      loadHealthMetrics();
+      const socketHealthy = Boolean(state.socket?.connected);
+      const metricsAgeMs = Date.now() - (state.lastMetricsEventAt || 0);
+      if (!socketHealthy || metricsAgeMs > 45000) {
+        loadHealthMetrics();
+      }
     }
   }, 15000);
 }

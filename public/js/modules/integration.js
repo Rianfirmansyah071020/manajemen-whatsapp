@@ -520,6 +520,8 @@ export async function loadWebhookLogs(sessionId, page = 1) {
       signal: webhookLogsTracker.signal(),
     });
     if (!webhookLogsTracker.isLatest(token)) return;
+    state.dirty.webhookLogs = false;
+    state.loadedFlags.webhookLogs = true;
     state.webhookLogs = res.data || [];
     state.webhookLogsPagination = res.pagination || {
       page,
@@ -614,6 +616,8 @@ async function loadMultiWebhookEndpoints(sessionId) {
   try {
     const res = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/webhooks`);
     const rows = res.data || [];
+    state.dirty.webhookEndpoints = false;
+    state.loadedFlags.webhookEndpoints = true;
     state.webhookEndpoints = rows;
     if (rows.length === 0) {
       listEl.innerHTML = '<p class="text-[11px] app-text-muted">Belum ada endpoint webhook tambahan.</p>';
@@ -1669,4 +1673,41 @@ export function bindIntegrationEvents() {
       runBtn.disabled = false;
     }
   });
+}
+
+const scheduleWebhookLogsLiveReload = debounce((sid) => {
+  if (state.authType && state.activeView === 'integrasi') {
+    const targetSid = sid || byId('integrationSessionSelect')?.value || '';
+    if (targetSid) loadWebhookLogs(targetSid, state.webhookLogsPagination?.page || 1);
+  }
+}, 400);
+
+const scheduleWebhookEndpointsLiveReload = debounce((sid) => {
+  if (state.authType && state.activeView === 'integrasi') {
+    const targetSid = sid || byId('integrationSessionSelect')?.value || '';
+    if (targetSid) loadMultiWebhookEndpoints(targetSid);
+  }
+}, 400);
+
+export function handleWebhookDeliveryUpdated(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const sid = payload.session_id ? String(payload.session_id) : '';
+  const selectedSid = byId('integrationSessionSelect')?.value || '';
+  const isEndpointChange =
+    payload.kind === 'endpoint' ||
+    String(payload.action || '').startsWith('endpoint_') ||
+    String(payload.action || '').startsWith('circuit_');
+
+  if (state.activeView === 'integrasi' && (!sid || !selectedSid || sid === selectedSid)) {
+    scheduleWebhookLogsLiveReload(selectedSid || sid);
+    if (isEndpointChange) {
+      scheduleWebhookEndpointsLiveReload(selectedSid || sid);
+    }
+    return;
+  }
+
+  state.dirty.webhookLogs = true;
+  if (isEndpointChange) {
+    state.dirty.webhookEndpoints = true;
+  }
 }

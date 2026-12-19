@@ -3,8 +3,12 @@ const db = require('../config/db');
 const { isRedisAvailable, createBullMQConnection } = require('../config/redis');
 const MessageComposer = require('./MessageComposerService');
 const WebhookService = require('./WebhookService');
+const RealtimeBus = require('./RealtimeBus');
+const mediaStore = require('../utils/mediaStore');
 const { appendFileLog } = require('../utils/logger');
 const { redactDriverConfig } = require('./drivers/WaTransportAdapter');
+
+const BATCH_INDIVIDUAL_EMIT_LIMIT = 20;
 
 const INACTIVE_SESSION_STATUSES = new Set(['stopped', 'logged_out', 'auth_failed', 'error', 'hibernated']);
 
@@ -153,27 +157,32 @@ class QueueService {
     };
   }
 
-  emitEvent(eventName, payload) {
-    if (this.io) {
-      this.io.emit(eventName, payload);
+  emitEvent(eventName, payload, opts = {}) {
+    let out = payload;
+    if (
+      (eventName === 'message:status' || eventName === 'message:received') &&
+      out &&
+      typeof out === 'object' &&
+      !Array.isArray(out)
+    ) {
+      try {
+        out = mediaStore.annotateMediaAvailability(out);
+      } catch {}
     }
+    if (this.io) {
+      this.io.emit(eventName, out, opts);
+      return;
+    }
+    RealtimeBus.emitRealtime(eventName, out, opts);
   }
 
   emitSessionUpdated(sessionRow) {
     if (!sessionRow) return;
-    const {
-      api_key: _omittedApiKey,
-      webhook_secret: _omittedWhSecret,
-      driver_config_enc: _omittedDriverEnc,
-      ...safeSession
-    } = sessionRow;
-    if (safeSession.driver_config) {
-      safeSession.driver_config = redactDriverConfig(safeSession.driver_config);
-    }
-    safeSession.webhook_secret_configured = Boolean(
-      sessionRow.webhook_secret || sessionRow.webhook_secret_configured
-    );
-    this.emitEvent('session:updated', safeSession);
+    const safeSession = RealtimeBus.buildSafeSessionPayload(sessionRow);
+    this.emitEvent('session:updated', safeSession, {
+      scope: 'session',
+      sessionId: safeSession?.session_id || undefined,
+    });
   }
 
   emitLog(sessionId, level, message, extra = {}) {
@@ -1027,7 +1036,37 @@ class QueueService {
       mq.delayedItems = [];
     }
 
+    let affectedIds = [];
+    if (typeof db.isDbOpen !== 'function' || db.isDbOpen()) {
+      try {
+        const queuedRows = db
+          .getDb()
+          .prepare("SELECT id FROM message_logs WHERE session_id = ? AND status IN ('queued', 'processing')")
+          .all(sessionId);
+        affectedIds = queuedRows.map((r) => Number(r.id)).filter((n) => Number.isInteger(n) && n > 0);
+      } catch {}
+    }
     const dbCleared = db.markSessionQueuedLogsFailed(sessionId, 'Dibatalkan dari antrean');
+    if (affectedIds.length > 0 && dbCleared > 0) {
+      if (affectedIds.length <= BATCH_INDIVIDUAL_EMIT_LIMIT && typeof db.getMessageLogsByIds === 'function') {
+        const rows = db.getMessageLogsByIds(affectedIds);
+        for (const r of rows) {
+          this.emitEvent('message:status', r, { scope: 'session', sessionId });
+        }
+      } else {
+        this.emitEvent(
+          'message:batch_failed',
+          {
+            session_id: sessionId,
+            count: dbCleared,
+            logIds: affectedIds.slice(0, 50),
+            status: 'failed',
+            error_message: 'Dibatalkan dari antrean',
+          },
+          { scope: 'session', sessionId }
+        );
+      }
+    }
     this.emitEvent('queue:drained', {
       session_id: sessionId,
       clearedCount: Math.max(clearedCount, dbCleared),
@@ -1101,6 +1140,12 @@ class QueueService {
       }
     }
     const dbUpdated = db.markLogListFailed([cleanLogId], reason);
+    if (dbUpdated > 0 && typeof db.getMessageLogById === 'function') {
+      const updatedRow = db.getMessageLogById(cleanLogId);
+      if (updatedRow) {
+        this.emitEvent('message:status', updatedRow, { scope: 'session', sessionId });
+      }
+    }
     const stats = await this.getStats(sessionId);
     this.emitEvent('queue:updated', stats);
     return { cancelled: removed || dbUpdated > 0, stats };
@@ -1169,6 +1214,24 @@ class QueueService {
         const ids = rows.map((r) => r.id);
         db.markLogListFailed(ids, reason);
         count = Math.max(count, ids.length);
+        if (ids.length <= BATCH_INDIVIDUAL_EMIT_LIMIT && typeof db.getMessageLogsByIds === 'function') {
+          const failedRows = db.getMessageLogsByIds(ids);
+          for (const fr of failedRows) {
+            this.emitEvent('message:status', fr, { scope: 'session', sessionId });
+          }
+        } else {
+          this.emitEvent(
+            'message:batch_failed',
+            {
+              session_id: sessionId,
+              count: ids.length,
+              logIds: ids.slice(0, 50),
+              status: 'failed',
+              error_message: reason,
+            },
+            { scope: 'session', sessionId }
+          );
+        }
       }
     }
 

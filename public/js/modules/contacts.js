@@ -373,6 +373,8 @@ export async function loadSyncedGroupsDirectory(page = 1) {
       total: state.syncedGroups.length,
       totalPages: 1,
     };
+    state.dirty.groups = false;
+    state.loadedFlags.groups = true;
     renderSyncedGroupsDirectory();
   } catch (err) {
     if (err?.isAborted || err?.name === 'AbortError' || !groupsTracker.isLatest(token)) return;
@@ -463,6 +465,8 @@ export async function loadBlockedContactsList() {
     });
     if (!blockedTracker.isLatest(token)) return;
     const rows = Array.isArray(res.data) ? res.data : [];
+    state.dirty.blocked = false;
+    state.loadedFlags.blocked = true;
     const meta = res.meta || {};
     if (countBadge) countBadge.textContent = String(rows.length);
 
@@ -550,6 +554,8 @@ export async function loadContactsViewData(page = 1) {
     if (!contactsTracker.isLatest(token)) return;
 
     state.contactTags = tagsRes.data || [];
+    state.dirty.contacts = false;
+    state.loadedFlags.contacts = true;
     state.contacts = contactsRes.data || [];
     state.contactsPagination = contactsRes.pagination || { total: state.contacts.length, page, limit, totalPages: 1 };
     state.syncedGroups = groupsRes.data || [];
@@ -1438,4 +1444,63 @@ export function bindContactEvents() {
       );
     }
   });
+}
+
+const scheduleGroupsLiveReload = debounce(() => {
+  if (state.authType && state.activeView === 'kontak' && state.activeKontakSubtab === 'groups') {
+    loadSyncedGroupsDirectory(state.groupsPagination?.page || 1);
+  }
+}, 350);
+
+const scheduleContactsLiveReload = debounce(() => {
+  if (!state.authType || state.activeView !== 'kontak') return;
+  const sid = byId('contactsSessionSelect')?.value || state.sessions[0]?.session_id || '';
+  if (state.activeKontakSubtab === 'blocked') {
+    loadBlockedContactsList();
+  } else if (state.activeKontakSubtab !== 'groups') {
+    loadContactsViewData(state.contactsPagination?.page || 1);
+    if (sid) refreshBlockedContactsCount(sid);
+  }
+}, 350);
+
+let pendingPickerRefreshSessions = new Set();
+const scheduleTargetPickersLiveRefresh = debounce(() => {
+  const sids = Array.from(pendingPickerRefreshSessions);
+  pendingPickerRefreshSessions.clear();
+  sids.forEach((sid) => refreshTargetPickersIfSessionMatches(sid));
+}, 400);
+
+export function handleContactsChanged(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const kind = payload.kind || 'contact';
+  if (kind === 'global_blocklist') return;
+
+  const sid = payload.session_id ? String(payload.session_id) : '';
+  const selectedSid = byId('contactsSessionSelect')?.value || state.sessions[0]?.session_id || '';
+  const matchesSelectedSid = !sid || !selectedSid || sid === selectedSid;
+
+  if (sid) {
+    pendingPickerRefreshSessions.add(sid);
+    scheduleTargetPickersLiveRefresh();
+  }
+
+  if (kind === 'group') {
+    state.dirty.groups = true;
+    if (state.activeView === 'kontak' && state.activeKontakSubtab === 'groups' && matchesSelectedSid) {
+      scheduleGroupsLiveReload();
+    }
+    return;
+  }
+
+  state.dirty.contacts = true;
+  if (kind === 'optout' || ['blocked', 'unblocked', 'updated'].includes(payload.action)) {
+    state.dirty.blocked = true;
+  }
+  if (state.activeView === 'kontak' && matchesSelectedSid) {
+    if (state.activeKontakSubtab === 'blocked' && (kind === 'optout' || state.dirty.blocked)) {
+      scheduleContactsLiveReload();
+    } else if (state.activeKontakSubtab !== 'groups' && state.activeKontakSubtab !== 'blocked') {
+      scheduleContactsLiveReload();
+    }
+  }
 }

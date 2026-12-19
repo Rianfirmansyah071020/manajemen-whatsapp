@@ -1,6 +1,7 @@
 const QRCode = require('qrcode');
 const db = require('../config/db');
 const AuthService = require('../services/AuthService');
+const RealtimeBus = require('../services/RealtimeBus');
 const cryptoStore = require('../utils/cryptoStore');
 const { VALID_API_SCOPES, resolveApiKeyCredential, resolveAuthFromRequest } = require('../middlewares/authMiddleware');
 const { sendServerError } = require('../utils/errorSanitizer');
@@ -633,6 +634,11 @@ async function createApiKey(req, res) {
       detail: `scopes=${cleanScopes.join(',')}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'apikeys:changed',
+      { action: 'created', keyId: created.id, session_id: sessionId || null, user_id: req.auth.userId },
+      { scope: 'user', userId: req.auth.userId, includeMaster: req.auth.role === 'admin' }
+    );
     return res.status(201).json({
       success: true,
       data: {
@@ -667,6 +673,11 @@ async function revokeApiKey(req, res) {
     target: String(keyId),
     ip_address: req.ip || null,
   });
+  RealtimeBus.emitRealtime(
+    'apikeys:changed',
+    { action: 'revoked', keyId, user_id: req.auth.userId },
+    { scope: 'user', userId: req.auth.userId, includeMaster: req.auth.role === 'admin' }
+  );
   req.app?.get?.('disconnectApiKeySockets')?.(keyId);
   return res.json({ success: true, message: 'API key dicabut' });
 }

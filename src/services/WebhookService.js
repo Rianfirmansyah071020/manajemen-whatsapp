@@ -8,6 +8,7 @@ const tls = require('tls');
 const db = require('../config/db');
 const { appendFileLog } = require('../utils/logger');
 const mediaStore = require('../utils/mediaStore');
+const RealtimeBus = require('./RealtimeBus');
 
 const ORIGINAL_GLOBAL_FETCH = globalThis.fetch;
 
@@ -55,6 +56,11 @@ class WebhookService {
   resetAllCircuits() {
     const cleared = this.circuitState.size;
     this.circuitState.clear();
+    RealtimeBus.emitRealtime(
+      'webhook:delivery_updated',
+      { action: 'circuits_reset', cleared, openCircuits: 0 },
+      { scope: 'master' }
+    );
     return { cleared };
   }
 
@@ -95,7 +101,23 @@ class WebhookService {
   _recordCircuitResult(key, success) {
     if (!key) return;
     if (success) {
+      const hadPrev = this.circuitState.has(key);
       this.circuitState.delete(key);
+      if (hadPrev) {
+        const [sessionId] = String(key).split(':');
+        RealtimeBus.emitRealtime(
+          'webhook:delivery_updated',
+          {
+            session_id: sessionId || 'system',
+            action: 'circuit_closed',
+            circuitOpen: false,
+            openCircuits: this.getMetrics().openCircuits,
+          },
+          sessionId && sessionId !== 'global' && sessionId !== 'system'
+            ? { scope: 'session', sessionId }
+            : { scope: 'master' }
+        );
+      }
       return;
     }
     const threshold = Math.max(2, Number(process.env.WEBHOOK_CB_THRESHOLD || 5));
@@ -111,6 +133,18 @@ class WebhookService {
     });
     if (openUntil > 0 && prev.openUntil === 0) {
       const [sessionId] = String(key).split(':');
+      RealtimeBus.emitRealtime(
+        'webhook:delivery_updated',
+        {
+          session_id: sessionId || 'system',
+          action: 'circuit_open',
+          circuitOpen: true,
+          openCircuits: this.getMetrics().openCircuits,
+        },
+        sessionId && sessionId !== 'global' && sessionId !== 'system'
+          ? { scope: 'session', sessionId }
+          : { scope: 'master' }
+      );
       this.dispatchAdminAlert('admin.webhook_circuit_open', {
         severity: 'warning',
         session_id: sessionId || 'system',
@@ -692,10 +726,39 @@ class WebhookService {
     });
   }
 
+  _emitDeliveryUpdate(entry = {}) {
+    try {
+      const sid = entry.session_id || null;
+      const metricsNow = this.getMetrics();
+      RealtimeBus.emitRealtime(
+        'webhook:delivery_updated',
+        {
+          session_id: sid || 'system',
+          logId: entry.id || entry.logId || null,
+          endpointId: entry.endpoint_id ?? entry.endpointId ?? null,
+          event: entry.event || null,
+          status: entry.status || (entry.success ? 'delivered' : 'failed'),
+          success: entry.success !== undefined ? Boolean(entry.success) : undefined,
+          http_status: entry.http_status ?? null,
+          attempt: Number(entry.attempt || 0),
+          openCircuits: metricsNow.openCircuits,
+          deliveredTotal: metricsNow.deliveredTotal,
+          failedTotal: metricsNow.failedTotal,
+          action: entry.action || 'delivery',
+        },
+        sid && sid !== 'system' ? { scope: 'session', sessionId: sid } : { scope: 'master' }
+      );
+    } catch {}
+  }
+
   _recordWebhookLog(entry) {
     try {
       if (entry.session_id && db.getSessionById(entry.session_id)) {
-        db.createWebhookLog(entry);
+        const created = db.createWebhookLog(entry);
+        this._emitDeliveryUpdate({
+          ...entry,
+          id: created?.id || null,
+        });
       }
     } catch {
       // Ignore DB logging when unit tests call WebhookService without an initialized DB.
@@ -1342,6 +1405,17 @@ class WebhookService {
             error_message: null,
             next_retry_at: null,
           });
+          this._emitDeliveryUpdate({
+            id: row.id,
+            session_id: row.session_id,
+            endpoint_id: row.endpoint_id,
+            event: row.event,
+            status: 'delivered',
+            success: true,
+            http_status: res.status || 200,
+            attempt: nextAttempt,
+            action: 'retry_delivered',
+          });
         } else if (nextAttempt >= maxAtt || res.reason === 'ssrf_blocked') {
           db.updateWebhookLogDelivery(row.id, {
             success: false,
@@ -1353,6 +1427,17 @@ class WebhookService {
             error_message: res.error || res.reason || 'Dead letter',
             next_retry_at: null,
           });
+          this._emitDeliveryUpdate({
+            id: row.id,
+            session_id: row.session_id,
+            endpoint_id: row.endpoint_id,
+            event: row.event,
+            status: 'dead_letter',
+            success: false,
+            http_status: res.status || null,
+            attempt: nextAttempt,
+            action: 'retry_dead_letter',
+          });
         } else {
           db.updateWebhookLogDelivery(row.id, {
             success: false,
@@ -1362,6 +1447,17 @@ class WebhookService {
             attempt: nextAttempt,
             error_message: res.error || 'Scheduled retry',
             next_retry_at: this._computeNextRetrySqlite(this._buildRetryDelaySec(nextAttempt)),
+          });
+          this._emitDeliveryUpdate({
+            id: row.id,
+            session_id: row.session_id,
+            endpoint_id: row.endpoint_id,
+            event: row.event,
+            status: 'retrying',
+            success: false,
+            http_status: res.status || null,
+            attempt: nextAttempt,
+            action: 'retry_scheduled',
           });
         }
       }

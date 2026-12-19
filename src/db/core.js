@@ -78,16 +78,28 @@ const SUMMARY_STATS_TTL_MS = 1500;
 function invalidateGatewaySummaryStatsCache() {
   state.summaryStatsCache.clear();
   state.analyticsCache.clear();
+  notifyMetricsMutation();
+  const role = String(process.env.GATEWAY_ROLE || 'all').trim().toLowerCase();
+  if (role !== 'all' || process.env.GATEWAY_CLUSTER === 'true') {
+    publishRuntimeCacheInvalidation('summary');
+  }
 }
 
 
 function invalidateMessageTokenCache() {
   state.messageTokenDefaultsCache.clear();
+  const role = String(process.env.GATEWAY_ROLE || 'all').trim().toLowerCase();
+  if (role !== 'all' || process.env.GATEWAY_CLUSTER === 'true') {
+    publishRuntimeCacheInvalidation('tokens');
+  }
 }
 
 
 let cacheInvalidationPublisher = null;
 let customSynonymsInvalidator = null;
+let auditLogObserver = null;
+let campaignTouchedObserver = null;
+let metricsMutationObserver = null;
 
 function setCacheInvalidationPublisher(fn) {
   cacheInvalidationPublisher = typeof fn === 'function' ? fn : null;
@@ -95,6 +107,42 @@ function setCacheInvalidationPublisher(fn) {
 
 function setCustomSynonymsInvalidator(fn) {
   customSynonymsInvalidator = typeof fn === 'function' ? fn : null;
+}
+
+function setAuditLogObserver(fn) {
+  auditLogObserver = typeof fn === 'function' ? fn : null;
+}
+
+function setCampaignTouchedObserver(fn) {
+  campaignTouchedObserver = typeof fn === 'function' ? fn : null;
+}
+
+function setMetricsMutationObserver(fn) {
+  metricsMutationObserver = typeof fn === 'function' ? fn : null;
+}
+
+function notifyAuditLogCreated(row) {
+  if (auditLogObserver && row) {
+    try {
+      auditLogObserver(row);
+    } catch {}
+  }
+}
+
+function notifyCampaignsTouched(campaignIds) {
+  if (campaignTouchedObserver && campaignIds && (campaignIds.size > 0 || (Array.isArray(campaignIds) && campaignIds.length > 0))) {
+    try {
+      campaignTouchedObserver(campaignIds);
+    } catch {}
+  }
+}
+
+function notifyMetricsMutation() {
+  if (metricsMutationObserver) {
+    try {
+      metricsMutationObserver();
+    } catch {}
+  }
 }
 
 function publishRuntimeCacheInvalidation(scope = 'all') {
@@ -107,7 +155,7 @@ function publishRuntimeCacheInvalidation(scope = 'all') {
 
 function invalidateRuntimeCaches(scope = 'all') {
   if (scope === 'all' || scope === 'summary' || scope === 'analytics') {
-    invalidateGatewaySummaryStatsCache();
+    state.summaryStatsCache.clear();
     state.analyticsCache.clear();
   }
   if (scope === 'all' || scope === 'tokens') {
@@ -359,6 +407,12 @@ module.exports = {
   invalidateRuntimeCaches,
   setCacheInvalidationPublisher,
   setCustomSynonymsInvalidator,
+  setAuditLogObserver,
+  setCampaignTouchedObserver,
+  setMetricsMutationObserver,
+  notifyAuditLogCreated,
+  notifyCampaignsTouched,
+  notifyMetricsMutation,
   publishRuntimeCacheInvalidation,
   parseStrictBoolean,
   normalizeSqliteDateStr,

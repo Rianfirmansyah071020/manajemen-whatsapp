@@ -3972,45 +3972,53 @@
           </div>
 
           <!-- Live Two-Way Chat Inbox Panel -->
-          <div id="riwayatInboxPanel" role="tabpanel" aria-labelledby="tabRiwayatInbox" class="hidden app-card p-4 sm:p-5 space-y-4">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
-              <div>
-                <h2 class="text-base font-bold tracking-tight app-text-primary">Kotak Masuk Obrolan Dua Arah</h2>
-                <p class="text-xs app-text-muted">Kelola utas pesan keluar aplikasi/API per kontak atau grup, balas lanjutan, dan hapus riwayat percakapan.</p>
+          <div id="riwayatInboxPanel" role="tabpanel" aria-labelledby="tabRiwayatInbox" class="hidden app-card p-4 sm:p-5 space-y-3.5">
+            <div class="space-y-2.5 border-b border-[var(--border-subtle)] pb-3.5">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div class="min-w-0">
+                  <h2 class="text-base font-bold tracking-tight app-text-primary">Kotak Masuk Obrolan Dua Arah</h2>
+                  <p class="text-xs app-text-muted">Kelola utas pesan keluar aplikasi/API per kontak atau grup, balas lanjutan, dan hapus riwayat percakapan.</p>
+                </div>
+                <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+                  <select id="inboxSessionSelect" aria-label="Pilih akun untuk kotak masuk" class="app-input w-full sm:w-56 text-xs"></select>
+                  <button type="button" id="btnRefreshInbox" aria-label="Segarkan daftar percakapan" title="Segarkan" class="app-btn app-btn-sm app-btn-secondary px-0 w-11 shrink-0">
+                    <i data-lucide="refresh-cw" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                  </button>
+                  <button type="button" id="btnNewInboxChat" class="app-btn app-btn-sm app-btn-primary shrink-0">
+                    <i data-lucide="message-square-plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Obrolan Baru</span>
+                  </button>
+                </div>
               </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <select id="inboxSessionSelect" aria-label="Pilih akun untuk kotak masuk" class="app-input w-full sm:w-52 text-xs"></select>
-                <button type="button" id="btnToggleUnreadFilter" aria-pressed="false" class="app-btn app-btn-sm app-btn-secondary shrink-0">
-                  <i data-lucide="filter" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                  <span>Belum Dibaca</span>
-                </button>
-                <button type="button" id="btnMarkAllInboxRead" class="app-btn app-btn-sm app-btn-secondary shrink-0">
-                  <i data-lucide="check-check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                  <span>Tandai Semua Dibaca</span>
-                </button>
-                <button type="button" id="btnToggleInboxNotify" aria-pressed="false" class="app-btn app-btn-sm app-btn-secondary shrink-0" title="Aktifkan notifikasi desktop untuk pesan masuk">
-                  <i data-lucide="bell-off" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                  <span id="inboxNotifyLabel">Notifikasi: Mati</span>
-                </button>
-                <button type="button" id="btnToggleInboxChime" aria-pressed="false" class="app-btn app-btn-sm app-btn-secondary shrink-0" title="Aktifkan bunyi nada pesan masuk">
-                  <i data-lucide="volume-x" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                  <span id="inboxChimeLabel">Suara: Mati</span>
-                </button>
-                <button type="button" id="btnToggleInboxBulk" aria-pressed="false" class="app-btn app-btn-sm app-btn-secondary shrink-0" title="Pilih banyak obrolan untuk aksi massal">
-                  <i data-lucide="list-checks" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                  <span>Pilih Massal</span>
-                </button>
-                <button type="button" id="btnNewInboxChat" class="app-btn app-btn-sm app-btn-primary shrink-0">
-                  <i data-lucide="message-square-plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                  <span>Obrolan Baru</span>
-                </button>
-                <button type="button" id="btnRefreshInbox" aria-label="Segarkan daftar percakapan" title="Segarkan" class="app-btn app-btn-sm app-btn-secondary px-0 w-11 shrink-0">
-                  <i data-lucide="refresh-cw" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-                </button>
+              <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-2.5 py-1.5">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" id="btnToggleUnreadFilter" aria-pressed="false" class="app-chip app-chip-compact shrink-0">
+                    <i data-lucide="filter" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Belum Dibaca</span>
+                  </button>
+                  <button type="button" id="btnToggleInboxBulk" aria-pressed="false" class="app-chip app-chip-compact shrink-0" title="Pilih banyak obrolan untuk aksi massal">
+                    <i data-lucide="list-checks" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Pilih Massal</span>
+                  </button>
+                  <button type="button" id="btnMarkAllInboxRead" class="app-btn app-btn-xs app-btn-secondary rounded-full shrink-0">
+                    <i data-lucide="check-check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Tandai Semua Dibaca</span>
+                  </button>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" id="btnToggleInboxNotify" aria-pressed="false" class="app-chip app-chip-compact shrink-0" title="Aktifkan notifikasi desktop untuk pesan masuk">
+                    <i data-lucide="bell-off" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span id="inboxNotifyLabel">Notifikasi: Mati</span>
+                  </button>
+                  <button type="button" id="btnToggleInboxChime" aria-pressed="false" class="app-chip app-chip-compact shrink-0" title="Aktifkan bunyi nada pesan masuk">
+                    <i data-lucide="volume-x" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span id="inboxChimeLabel">Suara: Mati</span>
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch lg:h-[calc(100vh-14.5rem)] lg:min-h-[540px] lg:max-h-[820px]">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch lg:min-h-[640px] lg:h-[calc(100vh-12rem)] lg:max-h-[860px]">
               <!-- Conversations List Column -->
               <div id="inboxListPane" class="lg:col-span-4 flex flex-col gap-2.5 border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)] pb-3 lg:pb-0 lg:pr-4 min-w-0 min-h-[280px] lg:min-h-0">
                 <div class="relative shrink-0">
@@ -4018,24 +4026,24 @@
                   <i data-lucide="search" class="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
                   <input id="inboxSearchInput" type="search" placeholder="Cari nomor / nama kontak..." class="app-input app-input-pill pl-9 text-xs" />
                 </div>
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 shrink-0">
-                  <select id="inboxAssignedFilter" aria-label="Filter penugasan operator" class="app-input text-[11px]">
+                <div class="grid grid-cols-2 gap-1.5 shrink-0">
+                  <select id="inboxAssignedFilter" aria-label="Filter penugasan operator" class="app-input py-1.5 text-xs">
                     <option value="all">Semua Tugas</option>
                     <option value="me">Tugas Saya</option>
                     <option value="unassigned">Belum Diklaim</option>
                   </select>
-                  <select id="inboxTicketStatusFilter" aria-label="Filter status tiket" class="app-input text-[11px]">
+                  <select id="inboxTicketStatusFilter" aria-label="Filter status tiket" class="app-input py-1.5 text-xs">
                     <option value="">Semua Status</option>
                     <option value="open">Open</option>
                     <option value="pending">Pending</option>
                     <option value="resolved">Resolved</option>
                   </select>
-                  <select id="inboxArchiveFilter" aria-label="Filter arsip obrolan" class="app-input text-[11px]">
+                  <select id="inboxArchiveFilter" aria-label="Filter arsip obrolan" class="app-input py-1.5 text-xs">
                     <option value="exclude">Aktif</option>
                     <option value="only">Diarsipkan</option>
                     <option value="all">Semua</option>
                   </select>
-                  <select id="inboxSlaFilter" aria-label="Filter SLA balasan" class="app-input text-[11px]">
+                  <select id="inboxSlaFilter" aria-label="Filter SLA balasan" class="app-input py-1.5 text-xs">
                     <option value="all">Semua SLA</option>
                     <option value="unanswered_5m">Menunggu &gt;5m</option>
                     <option value="unanswered_15m">Terlambat &gt;15m</option>
@@ -4053,12 +4061,12 @@
                     <button type="button" id="btnCancelInboxBulk" class="app-btn app-btn-xs app-btn-ghost">Batal</button>
                   </div>
                 </div>
-                <div id="inboxConversationsList" class="app-scroll-thin flex-1 overflow-y-auto space-y-1.5 pr-1 max-h-[380px] lg:max-h-none"></div>
+                <div id="inboxConversationsList" class="app-scroll-thin flex-1 overflow-y-auto space-y-2 pr-1 max-h-[420px] lg:max-h-none"></div>
               </div>
 
               <!-- Thread & Reply Column -->
-              <div id="inboxThreadPane" class="hidden lg:flex lg:col-span-8 flex-col justify-between min-h-[440px] lg:min-h-0 space-y-3 min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
+              <div id="inboxThreadPane" class="hidden lg:flex lg:col-span-8 flex-col justify-between min-h-[500px] lg:min-h-0 gap-2.5 min-w-0">
+                <div class="flex items-start gap-2 shrink-0">
                   <button
                     type="button"
                     id="btnInboxMobileBack"
@@ -4067,25 +4075,25 @@
                     <i data-lucide="arrow-left" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
                     <span>Daftar</span>
                   </button>
-                  <div id="inboxActivePeerHeader" class="flex-1 min-w-0 app-subcard px-3.5 py-2.5 text-xs">
+                  <div id="inboxActivePeerHeader" class="flex-1 min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/80 px-3.5 py-2.5 text-xs">
                     Pilih salah satu percakapan untuk membuka riwayat obrolan.
                   </div>
-                  <div class="flex items-center gap-1.5 w-full sm:w-auto shrink-0">
-                    <div class="relative flex-1 sm:w-44">
-                      <label for="inboxThreadSearchInput" class="sr-only">Cari pesan dalam utas</label>
-                      <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-                      <input id="inboxThreadSearchInput" type="search" placeholder="Cari dalam utas..." aria-label="Cari pesan dalam utas" class="app-input app-input-pill pl-9 text-xs" />
-                    </div>
-                    <button type="button" id="btnToggleInboxStarred" aria-pressed="false" title="Tampilkan hanya pesan berbintang" class="app-btn app-btn-sm app-btn-secondary shrink-0">
-                      <i data-lucide="star" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-                      <span>Bintang</span>
-                    </button>
-                  </div>
                 </div>
-                <div id="inboxPresenceBanner" class="hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[11px] app-text-secondary flex items-center gap-2 shrink-0"></div>
-                <div class="relative flex-1 min-h-0 flex flex-col">
-                  <div id="inboxThreadContainer" class="app-scroll-thin app-inbox-canvas flex-1 overflow-y-auto space-y-2.5 rounded-xl border border-[var(--border-subtle)] p-4 max-h-[400px] lg:max-h-none"></div>
-                  <button type="button" id="btnInboxScrollBottom" aria-label="Gulir ke pesan terbaru" title="Ke pesan terbaru" class="hidden absolute bottom-3 right-4 z-10 min-h-[40px] px-3 py-1.5 rounded-full app-btn app-btn-primary shadow-md text-xs">
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                  <div class="relative flex-1 min-w-[200px]">
+                    <label for="inboxThreadSearchInput" class="sr-only">Cari pesan dalam utas</label>
+                    <i data-lucide="search" class="w-3.5 h-3.5 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                    <input id="inboxThreadSearchInput" type="search" placeholder="Cari dalam utas..." aria-label="Cari pesan dalam utas" class="app-input app-input-pill pl-9 py-1.5 text-xs" />
+                  </div>
+                  <button type="button" id="btnToggleInboxStarred" aria-pressed="false" title="Tampilkan hanya pesan berbintang" class="app-chip app-chip-compact shrink-0">
+                    <i data-lucide="star" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                    <span>Bintang</span>
+                  </button>
+                </div>
+                <div id="inboxPresenceBanner" class="hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1 text-[11px] app-text-secondary flex items-center gap-2 shrink-0"></div>
+                <div class="relative flex-1 min-h-[280px] flex flex-col">
+                  <div id="inboxThreadContainer" class="app-scroll-thin app-inbox-canvas flex-1 overflow-y-auto space-y-2.5 rounded-xl border border-[var(--border-subtle)] p-4 pb-6 min-h-[280px] max-h-[460px] lg:max-h-none"></div>
+                  <button type="button" id="btnInboxScrollBottom" aria-label="Gulir ke pesan terbaru" title="Ke pesan terbaru" class="hidden absolute bottom-3 left-1/2 -translate-x-1/2 z-10 min-h-[36px] px-3.5 py-1.5 rounded-full app-btn app-btn-primary shadow-lg text-xs">
                     <i data-lucide="arrow-down" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
                     <span>Terbaru</span>
                   </button>
@@ -4108,7 +4116,7 @@
                     </form>
                   </div>
                 </div>
-                <form id="inboxReplyForm" class="space-y-2 shrink-0 relative rounded-xl transition-colors">
+                <form id="inboxReplyForm" class="space-y-2 shrink-0 relative rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 p-2.5 transition-colors">
                   <div id="inboxQuoteBanner" class="hidden app-subcard px-3 py-2 flex items-center justify-between gap-2 text-xs border-l-4 border-l-[var(--brand-primary)]">
                     <div class="min-w-0">
                       <p class="font-semibold app-text-primary">Membalas kutipan pesan</p>
@@ -4116,45 +4124,49 @@
                     </div>
                     <button type="button" id="btnCancelInboxQuote" class="app-btn app-btn-xs app-btn-secondary shrink-0">Batal</button>
                   </div>
-                  <div class="flex flex-wrap items-center gap-2">
-                    <select id="inboxTemplateSelect" aria-label="Sisip template ke balasan kotak masuk" disabled class="app-input flex-1 sm:flex-initial sm:w-56 text-xs">
-                      <option value="">Sisip template cepat...</option>
-                    </select>
-                    <button type="button" id="btnInboxAttachMedia" disabled aria-label="Lampirkan file untuk balasan kotak masuk" class="app-btn app-btn-sm app-btn-secondary shrink-0">
-                      <i data-lucide="paperclip" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-                      <span>Lampirkan File</span>
-                    </button>
-                    <button type="button" id="btnInboxVoiceRecord" disabled aria-label="Rekam pesan suara" class="app-btn app-btn-sm app-btn-secondary shrink-0">
-                      <i data-lucide="mic" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-                      <span>Rekam Suara</span>
-                    </button>
-                    <button type="button" id="btnInboxSendLocation" disabled aria-label="Kirim lokasi GPS di kotak masuk" class="app-btn app-btn-sm app-btn-secondary shrink-0">
-                      <i data-lucide="map-pin" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-                      <span>Lokasi GPS</span>
-                    </button>
-                    <button type="button" id="btnInboxSendContact" disabled aria-label="Kirim kartu kontak vCard di kotak masuk" class="app-btn app-btn-sm app-btn-secondary shrink-0">
-                      <i data-lucide="contact" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-                      <span>Kontak</span>
-                    </button>
-                    <button type="button" id="btnInboxSendPoll" disabled aria-label="Kirim polling di kotak masuk" class="app-btn app-btn-sm app-btn-secondary shrink-0">
-                      <i data-lucide="bar-chart-3" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
-                      <span>Poll</span>
-                    </button>
-                    <span id="inboxVoiceStatus" class="hidden app-badge app-badge-danger gap-1.5 text-[11px] font-mono">
-                      <span>Merekam</span>
-                      <span id="inboxVoiceTimer">00:00</span>
-                      <button type="button" id="btnCancelInboxVoice" class="underline font-bold ml-1">Batal</button>
-                    </span>
-                    <label class="min-h-[36px] inline-flex items-center gap-1.5 text-[11px] app-text-secondary cursor-pointer">
-                      <input id="inboxSendAsDocument" type="checkbox" disabled class="app-checkbox" />
-                      <span>Dokumen</span>
-                    </label>
-                    <label class="min-h-[36px] inline-flex items-center gap-1.5 text-[11px] app-text-secondary cursor-pointer">
-                      <input id="inboxSendAsSticker" type="checkbox" disabled class="app-checkbox" />
-                      <span>Stiker</span>
-                    </label>
+                  <div class="flex flex-wrap items-center justify-between gap-1.5">
+                    <div class="flex flex-wrap items-center gap-1 flex-1 min-w-0">
+                      <select id="inboxTemplateSelect" aria-label="Sisip template ke balasan kotak masuk" disabled class="app-input w-full sm:w-36 py-1 text-xs">
+                        <option value="">Template cepat...</option>
+                      </select>
+                      <button type="button" id="btnInboxAttachMedia" disabled aria-label="Lampirkan file untuk balasan kotak masuk" class="app-btn app-btn-xs app-btn-secondary shrink-0 px-2">
+                        <i data-lucide="paperclip" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span>Lampirkan</span>
+                      </button>
+                      <button type="button" id="btnInboxVoiceRecord" disabled aria-label="Rekam pesan suara" class="app-btn app-btn-xs app-btn-secondary shrink-0 px-2">
+                        <i data-lucide="mic" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span>Suara</span>
+                      </button>
+                      <button type="button" id="btnInboxSendLocation" disabled aria-label="Kirim lokasi GPS di kotak masuk" class="app-btn app-btn-xs app-btn-secondary shrink-0 px-2">
+                        <i data-lucide="map-pin" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span>Lokasi</span>
+                      </button>
+                      <button type="button" id="btnInboxSendContact" disabled aria-label="Kirim kartu kontak vCard di kotak masuk" class="app-btn app-btn-xs app-btn-secondary shrink-0 px-2">
+                        <i data-lucide="contact" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span>Kontak</span>
+                      </button>
+                      <button type="button" id="btnInboxSendPoll" disabled aria-label="Kirim polling di kotak masuk" class="app-btn app-btn-xs app-btn-secondary shrink-0 px-2">
+                        <i data-lucide="bar-chart-3" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span>Poll</span>
+                      </button>
+                      <span id="inboxVoiceStatus" class="hidden app-badge app-badge-danger gap-1.5 text-[11px] font-mono">
+                        <span>Merekam</span>
+                        <span id="inboxVoiceTimer">00:00</span>
+                        <button type="button" id="btnCancelInboxVoice" class="underline font-bold ml-1">Batal</button>
+                      </span>
+                    </div>
+                    <div class="inline-flex items-center gap-2.5 shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5">
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 text-[11px] app-text-secondary cursor-pointer">
+                        <input id="inboxSendAsDocument" type="checkbox" disabled class="app-checkbox" />
+                        <span>Dokumen</span>
+                      </label>
+                      <label class="min-h-[36px] inline-flex items-center gap-1.5 text-[11px] app-text-secondary cursor-pointer">
+                        <input id="inboxSendAsSticker" type="checkbox" disabled class="app-checkbox" />
+                        <span>Stiker</span>
+                      </label>
+                    </div>
                     <input id="inboxMediaFile" type="file" multiple disabled tabindex="-1" aria-label="Unggah lampiran media kotak masuk" class="sr-only" accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.xls,.xlsx" />
-                    <div id="inboxMediaBadge" class="hidden flex flex-wrap items-center gap-1.5">
+                    <div id="inboxMediaBadge" class="hidden w-full flex flex-wrap items-center gap-1.5">
                       <span class="app-badge app-badge-emerald gap-1.5 py-0.5 pr-1">
                         <span id="inboxMediaName" class="font-mono truncate max-w-[140px]"></span>
                         <button type="button" id="btnClearInboxMedia" aria-label="Hapus semua lampiran kotak masuk" class="min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] inline-flex items-center justify-center rounded-full hover:bg-black/10 text-[var(--danger-text)]">

@@ -210,6 +210,9 @@ function syncTouchedCampaignCounters(db, touchedCampaignIds) {
     }
     updateCampStmt.run(deliveredCnt, readCnt, failedCnt, deliveryState, campId);
   }
+  if (typeof core.notifyCampaignsTouched === 'function') {
+    core.notifyCampaignsTouched(touchedCampaignIds);
+  }
 }
 
 function syncCampaignRunsFromLog(db, logId, nextStatus, errorMessage = null) {
@@ -3107,11 +3110,17 @@ function executeDeleteMessageLogRows(db, candidateRows = [], { allowedSessionIds
   const candidateMediaRefs = extractCandidateLocalMediaRefs(deletableRows);
   const touchedPairMap = new Map();
   const waPairs = [];
+  const deletedRowsMeta = [];
   const quotaCutoffUtc = new Date(Date.now() - 48 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
   const quotaEntries = [];
 
   for (const r of deletableRows) {
     const pKey = canonicalPeerKey(r.peer_key || r.target_number);
+    deletedRowsMeta.push({
+      id: Number(r.id),
+      session_id: r.session_id || null,
+      peer_key: pKey || r.peer_key || r.target_number || null,
+    });
     if (r.session_id && pKey) {
       touchedPairMap.set(`${r.session_id}::${pKey}`, { session_id: r.session_id, peer_key: pKey });
     }
@@ -3208,6 +3217,7 @@ function executeDeleteMessageLogRows(db, candidateRows = [], { allowedSessionIds
   return {
     deletedCount: deletableRows.length,
     deletedIds,
+    deletedRowsMeta,
     skippedQueuedCount: skippedQueuedIds.length,
     skippedQueuedIds,
     skippedUnauthorizedCount: skippedUnauthorizedIds.length,
@@ -3221,6 +3231,7 @@ function deleteHistoryLogsByIds(logIds = [], { allowedSessionIds = null } = {}) 
     return {
       deletedCount: 0,
       deletedIds: [],
+      deletedRowsMeta: [],
       skippedQueuedCount: 0,
       skippedQueuedIds: [],
       skippedUnauthorizedCount: 0,
@@ -3239,6 +3250,7 @@ function deleteHistoryLogsByIds(logIds = [], { allowedSessionIds = null } = {}) 
     return {
       deletedCount: 0,
       deletedIds: [],
+      deletedRowsMeta: [],
       skippedQueuedCount: 0,
       skippedQueuedIds: [],
       skippedUnauthorizedCount: 0,
@@ -3266,6 +3278,7 @@ function deleteHistoryLogsByIds(logIds = [], { allowedSessionIds = null } = {}) 
   return {
     deletedCount: res.deletedCount,
     deletedIds: res.deletedIds,
+    deletedRowsMeta: res.deletedRowsMeta || [],
     skippedQueuedCount: res.skippedQueuedCount,
     skippedQueuedIds: res.skippedQueuedIds,
     skippedUnauthorizedCount: res.skippedUnauthorizedCount,
@@ -3287,13 +3300,27 @@ function deleteHistoryByPeer({
   applyFilters = false,
 } = {}) {
   if (!isDbOpen()) {
-    return { deletedCount: 0, deletedIds: [], skippedQueuedCount: 0, skippedQueuedIds: [], deletedMediaCount: 0 };
+    return {
+      deletedCount: 0,
+      deletedIds: [],
+      deletedRowsMeta: [],
+      skippedQueuedCount: 0,
+      skippedQueuedIds: [],
+      deletedMediaCount: 0,
+    };
   }
   const safeScope = normalizeHistoryGroupScope(groupScope);
   const rawPeer = String(peerKey || '').trim();
   const targetPeer = canonicalPeerKey(rawPeer);
   if (!rawPeer && !targetPeer) {
-    return { deletedCount: 0, deletedIds: [], skippedQueuedCount: 0, skippedQueuedIds: [], deletedMediaCount: 0 };
+    return {
+      deletedCount: 0,
+      deletedIds: [],
+      deletedRowsMeta: [],
+      skippedQueuedCount: 0,
+      skippedQueuedIds: [],
+      deletedMediaCount: 0,
+    };
   }
 
   const filter = buildMessageLogFilterClause({
@@ -3304,7 +3331,14 @@ function deleteHistoryByPeer({
     tableRef: 'm',
   });
   if (filter.empty) {
-    return { deletedCount: 0, deletedIds: [], skippedQueuedCount: 0, skippedQueuedIds: [], deletedMediaCount: 0 };
+    return {
+      deletedCount: 0,
+      deletedIds: [],
+      deletedRowsMeta: [],
+      skippedQueuedCount: 0,
+      skippedQueuedIds: [],
+      deletedMediaCount: 0,
+    };
   }
 
   const clauses = [...filter.clauses];
@@ -3332,6 +3366,7 @@ function deleteHistoryByPeer({
   return {
     deletedCount: res.deletedCount,
     deletedIds: res.deletedIds,
+    deletedRowsMeta: res.deletedRowsMeta || [],
     skippedQueuedCount: res.skippedQueuedCount,
     skippedQueuedIds: res.skippedQueuedIds,
     deletedMediaCount,
@@ -3349,7 +3384,14 @@ function deleteHistoryByFilter({
   dateTo,
 } = {}) {
   if (!isDbOpen()) {
-    return { deletedCount: 0, deletedIds: [], skippedQueuedCount: 0, skippedQueuedIds: [], deletedMediaCount: 0 };
+    return {
+      deletedCount: 0,
+      deletedIds: [],
+      deletedRowsMeta: [],
+      skippedQueuedCount: 0,
+      skippedQueuedIds: [],
+      deletedMediaCount: 0,
+    };
   }
   const filter = buildMessageLogFilterClause({
     session_id,
@@ -3364,7 +3406,14 @@ function deleteHistoryByFilter({
     tableRef: 'message_logs',
   });
   if (filter.empty) {
-    return { deletedCount: 0, deletedIds: [], skippedQueuedCount: 0, skippedQueuedIds: [], deletedMediaCount: 0 };
+    return {
+      deletedCount: 0,
+      deletedIds: [],
+      deletedRowsMeta: [],
+      skippedQueuedCount: 0,
+      skippedQueuedIds: [],
+      deletedMediaCount: 0,
+    };
   }
   const db = getDb();
   const rows = db
@@ -3380,6 +3429,7 @@ function deleteHistoryByFilter({
   return {
     deletedCount: res.deletedCount,
     deletedIds: res.deletedIds,
+    deletedRowsMeta: res.deletedRowsMeta || [],
     skippedQueuedCount: res.skippedQueuedCount,
     skippedQueuedIds: res.skippedQueuedIds,
     deletedMediaCount,

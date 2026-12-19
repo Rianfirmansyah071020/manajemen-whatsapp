@@ -2,6 +2,7 @@
 
 const db = require('../config/db');
 const AuthService = require('../services/AuthService');
+const RealtimeBus = require('../services/RealtimeBus');
 const { hmacSha256Hex } = require('../utils/cryptoStore');
 const { normalizeClientIp } = require('./authMiddleware');
 
@@ -268,10 +269,20 @@ function createApiSendLoggerMiddleware({ getEmitFn = null } = {}) {
           duration_ms: durationMs,
         });
 
-        if (created && typeof getEmitFn === 'function') {
-          const emitFn = getEmitFn();
+        if (created) {
+          const emitFn = typeof getEmitFn === 'function' ? getEmitFn() : null;
           if (typeof emitFn === 'function') {
-            emitFn('api:send_logged', created);
+            emitFn(
+              'api:send_logged',
+              created,
+              created.session_id ? { scope: 'session', sessionId: created.session_id } : { scope: 'master' }
+            );
+          } else {
+            RealtimeBus.emitRealtime(
+              'api:send_logged',
+              created,
+              created.session_id ? { scope: 'session', sessionId: created.session_id } : { scope: 'master' }
+            );
           }
         }
       } catch {

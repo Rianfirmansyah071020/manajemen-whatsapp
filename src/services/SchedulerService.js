@@ -8,7 +8,42 @@ const BackupService = require('./BackupService');
 const { normalizePhoneDigits } = require('./SessionManager');
 const mediaStore = require('../utils/mediaStore');
 const { formatRichContentSummary } = require('../utils/richPayload');
+const RealtimeBus = require('./RealtimeBus');
 const { appendFileLog } = require('../utils/logger');
+
+function emitCampaignUpdate(campaignOrId, extra = {}) {
+  try {
+    const camp =
+      campaignOrId && typeof campaignOrId === 'object'
+        ? campaignOrId
+        : typeof db.getScheduledCampaignById === 'function'
+          ? db.getScheduledCampaignById(campaignOrId)
+          : null;
+    if (!camp) return;
+    const payload = RealtimeBus.buildSafeCampaignPayload(camp, extra);
+    RealtimeBus.emitRealtime('campaign:updated', payload, {
+      scope: 'session',
+      sessionId: camp.session_id,
+    });
+  } catch {}
+}
+
+function emitScheduleUpdate(scheduleOrId, extra = {}) {
+  try {
+    const sched =
+      scheduleOrId && typeof scheduleOrId === 'object'
+        ? scheduleOrId
+        : typeof db.getScheduledMessageById === 'function'
+          ? db.getScheduledMessageById(scheduleOrId)
+          : null;
+    if (!sched) return;
+    const payload = RealtimeBus.buildSafeSchedulePayload(sched, extra);
+    RealtimeBus.emitRealtime('schedule:updated', payload, {
+      scope: 'session',
+      sessionId: sched.session_id,
+    });
+  } catch {}
+}
 
 const GRACE_WINDOW_MS = 15 * 60 * 1000;
 
@@ -291,10 +326,11 @@ class SchedulerService {
           continue;
         }
         if (['logged_out', 'auth_failed', 'qr_timeout'].includes(status)) {
-          db.updateScheduledCampaign(campaign.id, {
+          const failedCamp = db.updateScheduledCampaign(campaign.id, {
             status: 'failed',
             error_message: `Sesi perlu ditautkan ulang (status: ${status})`,
           });
+          emitCampaignUpdate(failedCamp || campaign.id, { action: 'failed' });
           continue;
         }
         if (SessionManager.isRestoring) {
@@ -307,10 +343,11 @@ class SchedulerService {
         }
         const firstDueMs = parseSqliteUtcMs(firstDue) || Date.now();
         if (Date.now() - firstDueMs > GRACE_WINDOW_MS) {
-          db.updateScheduledCampaign(campaign.id, {
+          const expiredCamp = db.updateScheduledCampaign(campaign.id, {
             status: 'failed',
             error_message: `Sesi tidak tersambung melewati masa tunggu (${status})`,
           });
+          emitCampaignUpdate(expiredCamp || campaign.id, { action: 'failed' });
         }
         continue;
       }
@@ -342,12 +379,13 @@ class SchedulerService {
       const remainingDaily = dailyLimit > 0 ? Math.max(0, dailyLimit - usedToday) : remainingTargets.length;
 
       if (dailyLimit > 0 && remainingDaily === 0 && remainingTargets.length > 0) {
-        db.updateScheduledCampaign(campaign.id, {
+        const pausedQuotaCamp = db.updateScheduledCampaign(campaign.id, {
           next_run_at: getNextWibResetUtcSql(),
           recurrence_anchor_at: anchorAt,
           active_batch_id: batchId,
           error_message: `Menunggu kuota harian reset (${usedToday}/${dailyLimit})`,
         });
+        emitCampaignUpdate(pausedQuotaCamp || campaign.id, { action: 'quota_deferred', last_run_id: batchId });
         continue;
       }
 
@@ -363,7 +401,7 @@ class SchedulerService {
                 cronExpression: campaign.cron_expression,
               })
             : null;
-        db.updateScheduledCampaign(campaign.id, {
+        const completedEmptyCamp = db.updateScheduledCampaign(campaign.id, {
           status: nextRun ? 'pending' : 'completed',
           next_run_at: nextRun,
           recurrence_anchor_at: nextRun,
@@ -376,11 +414,12 @@ class SchedulerService {
               ? 'Tidak ada kontak aktif yang memenuhi syarat'
               : null,
         });
+        emitCampaignUpdate(completedEmptyCamp || campaign.id, { action: nextRun ? 'rescheduled' : 'completed' });
         campaignsProcessed += 1;
         continue;
       }
 
-      db.updateScheduledCampaign(campaign.id, {
+      const runningCamp = db.updateScheduledCampaign(campaign.id, {
         status: 'running',
         total_targets: allTargets.length,
         active_batch_id: batchId,
@@ -388,6 +427,7 @@ class SchedulerService {
         error_message: null,
         ...(isContinuingBatch ? {} : { dispatched_count: 0, delivered_count: 0, read_count: 0, failed_count: 0 }),
       });
+      emitCampaignUpdate(runningCamp || campaign.id, { action: 'started', last_run_id: batchId });
 
       let campaignMediaItems =
         Array.isArray(campaign.media_items) && campaign.media_items.length > 0
@@ -559,7 +599,28 @@ class SchedulerService {
 
         const runEntries = [];
         try {
-          await QueueService.enqueueBulk(campaign.session_id, enqueuePayloads);
+          const infos = await QueueService.enqueueBulk(campaign.session_id, enqueuePayloads);
+          if (insertedLogs.length <= 20) {
+            for (let i = 0; i < insertedLogs.length; i += 1) {
+              RealtimeBus.emitRealtime(
+                'message:status',
+                { ...insertedLogs[i], ...(infos[i]?.jobId ? { job_id: infos[i].jobId } : {}) },
+                { scope: 'session', sessionId: campaign.session_id }
+              );
+            }
+          } else {
+            RealtimeBus.emitRealtime(
+              'message:batch_queued',
+              {
+                session_id: campaign.session_id,
+                count: insertedLogs.length,
+                firstLogIds: insertedLogs.slice(0, 20).map((r) => r.id),
+                status: 'queued',
+                campaignId: campaign.id,
+              },
+              { scope: 'session', sessionId: campaign.session_id }
+            );
+          }
           for (let i = 0; i < activeComposedList.length; i += 1) {
             runEntries.push({
               campaign_id: campaign.id,
@@ -577,6 +638,18 @@ class SchedulerService {
             insertedLogs.map((row) => row.id),
             err.message
           );
+          RealtimeBus.emitRealtime(
+            'message:batch_failed',
+            {
+              session_id: campaign.session_id,
+              count: insertedLogs.length,
+              logIds: insertedLogs.slice(0, 50).map((r) => r.id),
+              status: 'failed',
+              error_message: err.message,
+              campaignId: campaign.id,
+            },
+            { scope: 'session', sessionId: campaign.session_id }
+          );
           for (let i = 0; i < activeComposedList.length; i += 1) {
             runEntries.push({
               campaign_id: campaign.id,
@@ -592,26 +665,28 @@ class SchedulerService {
           }
         }
         db.recordScheduledCampaignRunsBulk(runEntries);
-        db.updateScheduledCampaign(campaign.id, {
+        const progressCamp = db.updateScheduledCampaign(campaign.id, {
           dispatched_count: priorDispatched + dispatchedThisRun,
           failed_count: priorFailed + failedThisRun,
         });
+        emitCampaignUpdate(progressCamp || campaign.id, { action: 'progress', last_run_id: batchId });
         if (hitConcurrentQuotaExhaustion) break;
         await new Promise((resolve) => setImmediate(resolve));
       }
 
       const freshAfterChunks = db.getScheduledCampaignById(campaign.id);
       if (haltedByOperator || (freshAfterChunks && freshAfterChunks.status !== 'running')) {
-        db.updateScheduledCampaign(campaign.id, {
+        const haltedCamp = db.updateScheduledCampaign(campaign.id, {
           dispatched_count: priorDispatched + dispatchedThisRun,
           failed_count: priorFailed + failedThisRun,
         });
+        emitCampaignUpdate(haltedCamp || campaign.id, { action: haltedCamp?.status || 'halted', last_run_id: batchId });
         campaignsProcessed += 1;
         continue;
       }
 
       if (remainingAfterBatch > 0) {
-        db.updateScheduledCampaign(campaign.id, {
+        const partialCamp = db.updateScheduledCampaign(campaign.id, {
           status: 'pending',
           next_run_at: getNextWibResetUtcSql(),
           recurrence_anchor_at: anchorAt,
@@ -626,6 +701,7 @@ class SchedulerService {
               ? `Sebagian dikirim (${dispatchedThisRun}), sisa ${remainingAfterBatch} menunggu reset kuota harian`
               : `Menunggu kuota harian reset (${dailyLimit}/${dailyLimit})`,
         });
+        emitCampaignUpdate(partialCamp || campaign.id, { action: 'quota_deferred', last_run_id: batchId });
         campaignsProcessed += 1;
         continue;
       }
@@ -645,7 +721,7 @@ class SchedulerService {
           ? 'in_progress'
           : 'completed';
 
-      db.updateScheduledCampaign(campaign.id, {
+      const finalCamp = db.updateScheduledCampaign(campaign.id, {
         status: allFailedOnce ? 'failed' : nextRun ? 'pending' : 'completed',
         delivery_state: initialDeliveryState,
         next_run_at: allFailedOnce ? campaign.next_run_at : nextRun,
@@ -658,6 +734,10 @@ class SchedulerService {
           campaign.recurrence !== 'once' ? dispatchedThisRun : priorDispatched + dispatchedThisRun,
         failed_count: campaign.recurrence !== 'once' ? failedThisRun : priorFailed + failedThisRun,
         error_message: allFailedRun ? 'Gagal memasukkan target ke antrean pengiriman' : null,
+      });
+      emitCampaignUpdate(finalCamp || campaign.id, {
+        action: allFailedOnce ? 'failed' : nextRun ? 'rescheduled' : 'completed',
+        last_run_id: batchId,
       });
       campaignsProcessed += 1;
     }
@@ -851,7 +931,7 @@ class SchedulerService {
             logEntry = db.createMessageLog(schedLogEntry);
           }
 
-          await QueueService.enqueue(item.session_id, {
+          const schedJob = await QueueService.enqueue(item.session_id, {
             logId: logEntry.id,
             to: item.target_number,
             message: composed,
@@ -871,25 +951,38 @@ class SchedulerService {
                 }
               : {}),
           });
+          RealtimeBus.emitRealtime(
+            'message:status',
+            { ...logEntry, ...(schedJob?.jobId ? { job_id: schedJob.jobId } : {}) },
+            { scope: 'session', sessionId: item.session_id }
+          );
 
-          db.updateScheduledMessageStatus(item.id, 'dispatched', null, { clearFirstDue: true });
+          const dispatchedSched = db.updateScheduledMessageStatus(item.id, 'dispatched', null, { clearFirstDue: true });
+          emitScheduleUpdate(dispatchedSched || item.id, { action: 'dispatched' });
           processed += 1;
         } catch (itemErr) {
           appendFileLog('error', `[Scheduler] Schedule #${item.id} error: ${itemErr.message}`);
           if (logEntry?.id) {
             try {
-              db.updateMessageLogStatus(logEntry.id, {
+              const failedSchedLog = db.updateMessageLogStatus(logEntry.id, {
                 status: 'failed',
                 error_message: itemErr.message,
               });
+              if (failedSchedLog) {
+                RealtimeBus.emitRealtime('message:status', failedSchedLog, {
+                  scope: 'session',
+                  sessionId: item.session_id,
+                });
+              }
             } catch {
               // Ignore teardown log error.
             }
           }
           try {
-            db.updateScheduledMessageStatus(item.id, 'failed', itemErr.message, {
+            const failedSched = db.updateScheduledMessageStatus(item.id, 'failed', itemErr.message, {
               clearFirstDue: true,
             });
+            emitScheduleUpdate(failedSched || item.id, { action: 'failed' });
           } catch {
             // Ignore teardown status error.
           }

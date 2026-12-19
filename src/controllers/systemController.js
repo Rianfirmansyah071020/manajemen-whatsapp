@@ -10,6 +10,7 @@ const QueueService = require('../services/QueueService');
 const SessionManager = require('../services/SessionManager');
 const WebhookService = require('../services/WebhookService');
 const BackupService = require('../services/BackupService');
+const RealtimeBus = require('../services/RealtimeBus');
 const mediaStore = require('../utils/mediaStore');
 const { streamCsvExport } = require('../utils/csvStream');
 const { buildOpenApiSpec, buildPostmanCollection } = require('../utils/openapiSpec');
@@ -538,9 +539,27 @@ async function updateSettings(req, res) {
       actor: req.auth.actor || 'system',
       action: 'system.settings_update',
       target: 'gateway_settings',
-      detail: JSON.stringify(patch),
+      detail: JSON.stringify(RealtimeBus.redactSettingsForSocket(patch)),
       ip_address: req.ip || null,
     });
+    const safeSettings = RealtimeBus.redactSettingsForSocket(updated);
+    const updatedKeys = Object.keys(patch);
+    const registrationPolicyChanged = updatedKeys.some((k) =>
+      ['allow_public_registration', 'registration_default_can_create', 'registration_default_max_sessions'].includes(k)
+    );
+    RealtimeBus.emitRealtime(
+      'settings:changed',
+      {
+        updatedKeys: updatedKeys.map((k) =>
+          ['admin_alert_webhook_secret', 'admin_alert_webhook_url', 'ai_fallback_webhook_url', 'admin_alert_wa_number'].includes(k)
+            ? `${k}_configured`
+            : k
+        ),
+        registrationPolicyChanged,
+        settings: safeSettings,
+      },
+      { scope: 'master' }
+    );
 
     return res.json({ success: true, data: updated });
   } catch (err) {
@@ -843,6 +862,8 @@ async function commitBackupImport(req, res) {
     });
 
     const sessionState = preserveAdminCookieSessionAfterDbSwap(req, res);
+    RealtimeBus.emitRealtime('settings:changed', { action: 'database_restored', updatedKeys: ['database'] }, { scope: 'master' });
+    RealtimeBus.scheduleMetricsEmit({ minIntervalMs: 100 });
 
     return res.json({
       success: true,
@@ -908,6 +929,8 @@ async function restoreBackup(req, res) {
       ip_address: req.ip || null,
     });
     const sessionState = preserveAdminCookieSessionAfterDbSwap(req, res);
+    RealtimeBus.emitRealtime('settings:changed', { action: 'database_restored', updatedKeys: ['database'] }, { scope: 'master' });
+    RealtimeBus.scheduleMetricsEmit({ minIntervalMs: 100 });
     return res.json({ success: true, data: { ...result, ...sessionState } });
   } catch (err) {
     if (err.statusCode) {
@@ -977,6 +1000,7 @@ async function vacuumDatabase(req, res) {
       detail: `Hemat ${result.freedBytes || 0} bytes`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.scheduleMetricsEmit({ minIntervalMs: 100 });
     return res.json({ success: true, data: result });
   } catch (err) {
     return sendServerError(res, err);
@@ -997,6 +1021,7 @@ async function pruneSystemCaches(req, res) {
       detail: `Hapus ${result.removedFiles || 0} file cache (${result.freedBytes || 0} bytes)`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.scheduleMetricsEmit({ minIntervalMs: 100 });
     return res.json({ success: true, data: result });
   } catch (err) {
     return sendServerError(res, err);
@@ -1121,6 +1146,11 @@ async function addGlobalBlocklistEntry(req, res) {
       detail: row.reason || 'Ditambahkan secara manual',
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { kind: 'global_blocklist', action: 'blocked', count: 1 },
+      { scope: 'master' }
+    );
     return res.status(201).json({ success: true, data: row });
   } catch (err) {
     return sendServerError(res, err);
@@ -1143,6 +1173,11 @@ async function removeGlobalBlocklistEntry(req, res) {
       target,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { kind: 'global_blocklist', action: 'unblocked', count: 1 },
+      { scope: 'master' }
+    );
     return res.json({ success: true, data: { deleted: true } });
   } catch (err) {
     return sendServerError(res, err);

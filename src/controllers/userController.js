@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const AuthService = require('../services/AuthService');
 const SessionManager = require('../services/SessionManager');
+const RealtimeBus = require('../services/RealtimeBus');
 const { sendServerError } = require('../utils/errorSanitizer');
 
 const { USERNAME_PATTERN, RESERVED_USERNAMES, MAX_PASSWORD_LENGTH } = AuthService;
@@ -148,6 +149,11 @@ async function createUser(req, res) {
       detail: `role=${cleanRole}, can_create=${Boolean(can_create_sessions)}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'users:changed',
+      { action: 'created', userId: fullUser.id, username: cleanUsername, role: cleanRole },
+      { scope: 'master' }
+    );
     return res.status(201).json({ success: true, data: fullUser });
   } catch (err) {
     return sendServerError(res, err);
@@ -256,6 +262,11 @@ async function updateUser(req, res) {
       detail: `role=${nextRole}, active=${nextActive}${passwordChanged ? ', passwordReset=true' : ''}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'users:changed',
+      { action: 'updated', userId, username: existing.username, role: nextRole, is_active: Boolean(nextActive) },
+      { scope: 'master' }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -296,6 +307,11 @@ async function deleteUser(req, res) {
       target: existing.username,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'users:changed',
+      { action: 'deleted', userId, username: existing.username },
+      { scope: 'master' }
+    );
     return res.json({ success: true, message: `Pengguna "${existing.username}" dihapus` });
   } catch (err) {
     return sendServerError(res, err);
@@ -326,6 +342,11 @@ async function updateUserSessions(req, res) {
       detail: `${assignments.length} sesi ditetapkan`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'users:changed',
+      { action: 'sessions_updated', userId, username: existing.username },
+      { scope: 'master' }
+    );
 
     const updated = db.getUserWithSessionsById(userId);
     return res.json({ success: true, data: updated });
@@ -351,6 +372,11 @@ async function unlockUser(req, res) {
       target: existing.username,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'users:changed',
+      { action: 'unlocked', userId, username: existing.username },
+      { scope: 'master' }
+    );
     return res.json({ success: true, data: unlocked, message: `Kunci akun "${existing.username}" dibuka` });
   } catch (err) {
     return sendServerError(res, err);
@@ -398,6 +424,11 @@ async function resetUser2fa(req, res) {
       detail: 'Admin menonaktifkan paksa 2FA pengguna',
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'users:changed',
+      { action: 'reset_2fa', userId, username: existing.username },
+      { scope: 'master' }
+    );
     return res.json({ success: true, data: updated, message: `2FA pengguna "${existing.username}" direset` });
   } catch (err) {
     return sendServerError(res, err);

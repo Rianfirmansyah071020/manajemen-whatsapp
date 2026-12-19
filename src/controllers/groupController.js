@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const SessionManager = require('../services/SessionManager');
+const RealtimeBus = require('../services/RealtimeBus');
 const { sanitizeClientErrorMessage } = require('../utils/errorSanitizer');
 
 function resolveSessionOr404(req, res) {
@@ -55,6 +56,11 @@ async function createGroup(req, res) {
       detail: `Buat grup "${cleanTitle}" (${result.group_jid || '-'})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: session.session_id, kind: 'group', action: 'created', count: 1 },
+      { scope: 'session', sessionId: session.session_id }
+    );
 
     return res.status(201).json({ success: true, data: result });
   } catch (err) {
@@ -98,6 +104,11 @@ async function updateGroup(req, res) {
       detail: `Perbarui pengaturan grup ${groupId}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: session.session_id, kind: 'group', action: 'updated', count: 1 },
+      { scope: 'session', sessionId: session.session_id }
+    );
 
     return res.json({ success: true, data: result });
   } catch (err) {
@@ -144,6 +155,11 @@ async function modifyParticipants(req, res) {
       detail: `${groupId}: ${participants.length} anggota`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: session.session_id, kind: 'group', action: 'updated', count: participants.length },
+      { scope: 'session', sessionId: session.session_id }
+    );
 
     return res.json({ success: true, data: result });
   } catch (err) {
@@ -223,6 +239,11 @@ async function leaveGroup(req, res) {
       detail: `Keluar dari grup ${groupId}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: session.session_id, kind: 'group', action: 'deleted', count: 1 },
+      { scope: 'session', sessionId: session.session_id }
+    );
     return res.json({ success: true, data: result });
   } catch (err) {
     return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });

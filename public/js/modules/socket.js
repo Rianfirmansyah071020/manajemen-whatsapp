@@ -32,12 +32,20 @@ export function connectSocket() {
   let hasConnectedOnce = false;
   socket.on('connect', () => {
     updateSocketBadge(true, 'Socket Aktif');
-    handlers.loadInboxUnreadSummary?.();
+    handlers.loadInboxUnreadSummary?.({ force: hasConnectedOnce });
     const hasTransitional = state.sessions.some((s) =>
       ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status)
     );
+    if (hasConnectedOnce && state.dirty) {
+      Object.keys(state.dirty).forEach((k) => {
+        state.dirty[k] = true;
+      });
+    }
     if (hasConnectedOnce || hasTransitional || state.sessions.length === 0) {
       handlers.loadSessions?.({ silent: true });
+    }
+    if (hasConnectedOnce) {
+      handlers.syncActiveViewOnReconnect?.();
     }
     hasConnectedOnce = true;
   });
@@ -69,6 +77,9 @@ export function connectSocket() {
       target.qrExpiresAt = payload.expiresAt || 0;
       handlers.renderSessions?.();
     }
+    if (payload?.session_id && state.lastQrSessionEventAt instanceof Map) {
+      state.lastQrSessionEventAt.set(payload.session_id, Date.now());
+    }
     if (state.activeQrSessionId === payload.session_id) {
       state.lastQrUiEventAt = Date.now();
       handlers.updateQrModalView?.(payload.session_id, 'qr_ready', payload.qrDataUrl, 0, '', payload);
@@ -76,7 +87,11 @@ export function connectSocket() {
   });
 
   socket.on('session:pairing_code', (payload) => {
+    if (payload?.session_id && state.lastQrSessionEventAt instanceof Map) {
+      state.lastQrSessionEventAt.set(payload.session_id, Date.now());
+    }
     if (payload?.session_id && state.activeQrSessionId === payload.session_id) {
+      state.lastQrUiEventAt = Date.now();
       handlers.onPairingCodeReceived?.(payload);
     }
   });
@@ -105,6 +120,9 @@ export function connectSocket() {
       state.sessions[idx] = { ...state.sessions[idx], ...payload, runtime_status: payload.status };
     } else {
       handlers.loadSessions?.({ silent: true });
+    }
+    if (payload?.session_id && state.lastQrSessionEventAt instanceof Map) {
+      state.lastQrSessionEventAt.set(payload.session_id, Date.now());
     }
     handlers.renderSessions?.();
     handlers.renderSessionSelects?.();
@@ -157,9 +175,20 @@ export function connectSocket() {
     }
     showToast(`Akun ${payload.session_id} terhubung (${payload.phone_number || 'OK'})`, 'success');
     if (state.activeQrSessionId === payload.session_id) {
+      if (state.lastQrSessionEventAt instanceof Map) {
+        state.lastQrSessionEventAt.set(payload.session_id, Date.now());
+      }
       state.lastQrUiEventAt = Date.now();
       closeModal('qrModal');
     }
+  });
+
+  socket.on('session:created', (payload) => {
+    handlers.handleSessionCreated?.(payload);
+  });
+
+  socket.on('session:state', (payload) => {
+    handlers.handleSessionStateChanged?.(payload);
   });
 
   socket.on('session:updated', (payload) => {
@@ -178,6 +207,12 @@ export function connectSocket() {
     if (state.activeGroupsModalSessionId === payload.session_id) closeModal('groupsModal');
     if (state.activeAccessSessionId === payload.session_id) closeModal('sessionAccessModal');
     handlers.clearActiveInboxSession?.(payload.session_id);
+    if (state.dirty) {
+      state.dirty.history = true;
+      state.dirty.apiLogs = true;
+      state.dirty.campaigns = true;
+      state.dirty.schedules = true;
+    }
     handlers.renderSessions?.();
     handlers.renderSessionSelects?.();
     handlers.renderOverviewMetrics?.();
@@ -191,6 +226,12 @@ export function connectSocket() {
     if (state.activeGroupsModalSessionId === payload.session_id) closeModal('groupsModal');
     if (state.activeAccessSessionId === payload.session_id) closeModal('sessionAccessModal');
     handlers.clearActiveInboxSession?.(payload.session_id);
+    if (state.dirty) {
+      state.dirty.history = true;
+      state.dirty.apiLogs = true;
+      state.dirty.campaigns = true;
+      state.dirty.schedules = true;
+    }
     handlers.renderSessions?.();
     handlers.renderSessionSelects?.();
     handlers.renderOverviewMetrics?.();
@@ -277,6 +318,86 @@ export function connectSocket() {
   socket.on('inbox:note_deleted', (payload) => {
     if (!payload) return;
     handlers.handleInboxNoteEvent?.('deleted', payload);
+  });
+
+  socket.on('inbox:handoff', (payload) => {
+    if (!payload) return;
+    handlers.handleInboxHandoffEvent?.(payload);
+  });
+
+  socket.on('inbox:read_updated', (payload) => {
+    if (!payload) return;
+    handlers.handleInboxReadUpdated?.(payload);
+  });
+
+  socket.on('message:deleted', (payload) => {
+    if (!payload) return;
+    handlers.handleLiveMessageDeleted?.(payload);
+  });
+
+  socket.on('message:batch_queued', (payload) => {
+    handlers.handleMessageBatchEvent?.('queued', payload || {});
+  });
+
+  socket.on('message:batch_failed', (payload) => {
+    handlers.handleMessageBatchEvent?.('failed', payload || {});
+  });
+
+  socket.on('campaign:updated', (payload) => {
+    if (!payload) return;
+    handlers.handleCampaignUpdated?.(payload);
+  });
+
+  socket.on('schedule:updated', (payload) => {
+    if (!payload) return;
+    handlers.handleScheduleUpdated?.(payload);
+  });
+
+  socket.on('contacts:changed', (payload) => {
+    if (!payload) return;
+    if (payload.kind === 'global_blocklist') {
+      handlers.handleGlobalBlocklistChanged?.(payload);
+    } else {
+      handlers.handleContactsChanged?.(payload);
+    }
+  });
+
+  socket.on('automation:changed', (payload) => {
+    if (!payload) return;
+    handlers.handleAutomationChanged?.(payload);
+  });
+
+  socket.on('flow:session_updated', (payload) => {
+    if (!payload) return;
+    handlers.handleFlowSessionUpdated?.(payload);
+  });
+
+  socket.on('webhook:delivery_updated', (payload) => {
+    if (!payload) return;
+    handlers.handleWebhookDeliveryUpdated?.(payload);
+  });
+
+  socket.on('audit:logged', (payload) => {
+    if (!payload) return;
+    handlers.handleAuditLogged?.(payload);
+  });
+
+  socket.on('system:metrics_updated', (payload) => {
+    if (!payload) return;
+    handlers.handleSystemMetricsUpdated?.(payload);
+  });
+
+  socket.on('users:changed', (payload) => {
+    handlers.handleUsersChanged?.(payload || {});
+  });
+
+  socket.on('apikeys:changed', (payload) => {
+    handlers.handleApiKeysChanged?.(payload || {});
+  });
+
+  socket.on('settings:changed', (payload) => {
+    if (!payload) return;
+    handlers.handleSettingsChanged?.(payload);
   });
 
   state.socket = socket;

@@ -409,7 +409,11 @@ function createAuditLog({ actor, action, target = null, detail = null, ip_addres
        VALUES (@actor, @action, @target, @detail, @ip_address)`
     )
     .run({ actor, action, target, detail, ip_address });
-  return core.state.dbInstance.prepare('SELECT * FROM audit_logs WHERE id = ?').get(info.lastInsertRowid);
+  const createdRow = core.state.dbInstance.prepare('SELECT * FROM audit_logs WHERE id = ?').get(info.lastInsertRowid);
+  if (createdRow && typeof core.notifyAuditLogCreated === 'function') {
+    core.notifyAuditLogCreated(createdRow);
+  }
+  return createdRow;
 }
 
 

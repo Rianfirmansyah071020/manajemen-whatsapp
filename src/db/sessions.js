@@ -554,6 +554,7 @@ function updateSessionMeta(sessionId, fields = {}) {
   }
   sets.push("updated_at = datetime('now')");
   db.prepare(`UPDATE sessions SET ${sets.join(', ')} WHERE session_id = @session_id`).run(params);
+  invalidateGatewaySummaryStatsCache();
   return getSessionById(sessionId);
 }
 

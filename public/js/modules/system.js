@@ -358,6 +358,8 @@ export async function loadUsersForAdmin(page = 1) {
       signal: usersTracker.signal(),
     });
     if (!usersTracker.isLatest(token)) return;
+    state.dirty.users = false;
+    state.loadedFlags.users = true;
     state.users = res.data || [];
     state.usersPagination = res.pagination || {
       page,
@@ -449,6 +451,8 @@ export async function loadAuditLogs(page = 1) {
       signal: auditTracker.signal(),
     });
     if (!auditTracker.isLatest(token)) return;
+    state.dirty.auditLogs = false;
+    state.loadedFlags.auditLogs = true;
     state.auditLogs = res.data || [];
     state.auditLogsPagination = res.pagination || {
       page,
@@ -694,6 +698,8 @@ export async function loadGlobalBlocklist(page = 1) {
   try {
     const res = await apiFetch(`/api/system/blocklist?${params.toString()}`);
     const rows = Array.isArray(res.data) ? res.data : [];
+    state.dirty.blocklist = false;
+    state.loadedFlags.blocklist = true;
     state.blocklistPagination = res.pagination || { page, limit, total: rows.length, totalPages: 1 };
     syncPaginationBar(byId('globalBlocklistPaginationBar'), state.blocklistPagination, rows.length, 'nomor diblokir');
     if (rows.length === 0) {
@@ -754,6 +760,8 @@ export async function loadSystemAdminData() {
     ]);
 
     const cfg = settingsRes.data || {};
+    state.dirty.settings = false;
+    state.loadedFlags.settings = true;
     state.systemSettings = cfg;
     byId('setMinDelay').value = cfg.queue_min_delay_ms ?? '2500';
     byId('setMaxDelay').value = cfg.queue_max_delay_ms ?? '5500';
@@ -1518,4 +1526,132 @@ export function bindSystemEvents() {
       handleAddTlsHost(addBtn.dataset.quickAddTlsHost);
     }
   });
+}
+
+const scheduleAuditLogsLiveReload = debounce(() => {
+  if (state.authType && state.activeView === 'sistem' && state.activeSistemSubtab === 'metrics') {
+    loadAuditLogs(state.auditLogsPagination?.page || 1);
+  }
+}, 400);
+
+const scheduleUsersLiveReload = debounce(() => {
+  if (state.authType && state.activeView === 'sistem' && state.activeSistemSubtab === 'users') {
+    loadUsersForAdmin(state.usersPagination?.page || 1);
+  }
+}, 350);
+
+const scheduleSystemAdminLiveReload = debounce(() => {
+  if (state.authType && state.activeView === 'sistem') {
+    loadSystemAdminData();
+  }
+}, 450);
+
+const scheduleGlobalBlocklistLiveReload = debounce(() => {
+  if (state.authType && state.activeView === 'sistem' && state.activeSistemSubtab === 'settings') {
+    loadGlobalBlocklist(state.blocklistPagination?.page || 1);
+  }
+}, 350);
+
+export function handleAuditLogged(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (!(state.activeView === 'sistem' && state.activeSistemSubtab === 'metrics')) {
+    state.dirty.auditLogs = true;
+    return;
+  }
+
+  const qVal = (byId('auditSearchInput')?.value || '').trim();
+  const actVal = (byId('auditActionFilter')?.value || '').trim();
+  const actorVal = (byId('auditActorFilter')?.value || '').trim();
+  const dfVal = byId('auditDateFrom')?.value || '';
+  const dtVal = byId('auditDateTo')?.value || '';
+  const onPageOneClean =
+    Number(state.auditLogsPagination?.page || 1) === 1 && !qVal && !actVal && !actorVal && !dfVal && !dtVal;
+
+  if (onPageOneClean && payload.latest && Number(payload.count || 1) === 1) {
+    const limit = Number(state.auditLogsPagination?.limit) || 25;
+    const latestId = payload.latest.id != null ? Number(payload.latest.id) : null;
+    const cur = Array.isArray(state.auditLogs) ? state.auditLogs : [];
+    const exists = latestId != null && cur.some((r) => Number(r.id) === latestId);
+    if (!exists) {
+      state.auditLogs = [payload.latest, ...cur].slice(0, limit);
+      const nextTotal = Number(state.auditLogsPagination?.total || 0) + 1;
+      state.auditLogsPagination = {
+        ...(state.auditLogsPagination || { page: 1, limit }),
+        total: nextTotal,
+        totalPages: Math.max(1, Math.ceil(nextTotal / limit)),
+      };
+    }
+    state.dirty.auditLogs = false;
+    state.loadedFlags.auditLogs = true;
+    renderAuditLogs();
+    return;
+  }
+
+  state.dirty.auditLogs = true;
+  scheduleAuditLogsLiveReload();
+}
+
+export function handleUsersChanged(payload) {
+  state.dirty.users = true;
+  if (state.activeView === 'sistem' && state.activeSistemSubtab === 'users') {
+    scheduleUsersLiveReload();
+  }
+  if (
+    payload?.action === 'sessions_updated' &&
+    state.currentUser?.id != null &&
+    Number(payload.userId) === Number(state.currentUser.id)
+  ) {
+    loadSessions({ silent: true });
+  }
+}
+
+export function handleSettingsChanged(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (payload.settings && typeof payload.settings === 'object') {
+    state.systemSettings = { ...(state.systemSettings || {}), ...payload.settings };
+  }
+  if (payload.registrationPolicyChanged && payload.settings) {
+    if (payload.settings.allow_public_registration !== undefined) {
+      state.registrationEnabled = Boolean(payload.settings.allow_public_registration);
+    }
+    state.registrationDefaults = {
+      canCreateSessions:
+        payload.settings.registration_default_can_create !== undefined
+          ? Boolean(payload.settings.registration_default_can_create)
+          : Boolean(state.registrationDefaults?.canCreateSessions ?? true),
+      maxSessions:
+        payload.settings.registration_default_max_sessions !== undefined
+          ? Math.max(0, Number(payload.settings.registration_default_max_sessions || 0))
+          : Math.max(0, Number(state.registrationDefaults?.maxSessions || 0)),
+    };
+    renderRegistrationPolicyUi();
+  }
+
+  if (payload.action === 'database_restored') {
+    state.dirty.settings = true;
+    state.dirty.auditLogs = true;
+    state.dirty.blocklist = true;
+    loadSessions({ silent: true });
+    loadInboxUnreadSummary({ force: true });
+    if (state.activeView === 'sistem') scheduleSystemAdminLiveReload();
+    return;
+  }
+
+  const editingSettings =
+    state.activeView === 'sistem' &&
+    state.activeSistemSubtab === 'settings' &&
+    Boolean(byId('settingsForm')?.contains(document.activeElement));
+
+  if (state.activeView === 'sistem' && !editingSettings) {
+    scheduleSystemAdminLiveReload();
+  } else {
+    state.dirty.settings = true;
+  }
+}
+
+export function handleGlobalBlocklistChanged() {
+  state.dirty.blocklist = true;
+  if (state.activeView === 'sistem' && state.activeSistemSubtab === 'settings') {
+    scheduleGlobalBlocklistLiveReload();
+  }
 }

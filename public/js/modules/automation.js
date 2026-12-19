@@ -258,6 +258,8 @@ export async function loadMessageTokenOptions({ force = false } = {}) {
         skipCache: Boolean(force),
       });
       state.messageTokenOptions = res.data || [];
+      state.dirty.tokenOptions = false;
+      state.loadedFlags.tokenOptions = true;
       renderTokenChipBars();
       if (byId('singleMessageBody')?.value?.trim()) {
         byId('singleMessageBody').dispatchEvent(new Event('input', { bubbles: true }));
@@ -419,6 +421,8 @@ export async function loadMessageTokens(page = 1) {
       total: state.messageTokens.length,
       totalPages: 1,
     };
+    state.dirty.tokens = false;
+    state.loadedFlags.tokens = true;
     renderMessageTokensList();
   } catch (err) {
     if (err?.isAborted || err?.name === 'AbortError' || !tokensTracker.isLatest(token)) return;
@@ -457,6 +461,8 @@ export async function loadTemplateOptions() {
   try {
     const res = await apiFetch('/api/templates?page=1&limit=200', { cacheTtlMs: 2500 });
     state.templateOptions = res.data || [];
+    state.dirty.templateOptions = false;
+    state.loadedFlags.templateOptions = true;
     renderTemplateDropdowns();
   } catch {}
 }
@@ -526,6 +532,8 @@ export async function loadTemplates(page = 1) {
       signal: templatesTracker.signal(),
     });
     if (!templatesTracker.isLatest(token)) return;
+    state.dirty.templates = false;
+    state.loadedFlags.templates = true;
     state.templates = res.data || [];
     state.templatesPagination = res.pagination || {
       page,
@@ -792,6 +800,8 @@ export async function loadAutoReplies(page = 1) {
       total: state.autoReplies.length,
       totalPages: 1,
     };
+    state.dirty.autoReplies = false;
+    state.loadedFlags.autoReplies = true;
     renderAutoReplies();
   } catch (err) {
     if (err?.isAborted || err?.name === 'AbortError' || !autoRepliesTracker.isLatest(token)) return;
@@ -1924,6 +1934,20 @@ function resetTemplateFormFields() {
     });
   });
 
+  const scheduleFlowStatesLiveReload = debounce(() => {
+    if (activeStatesFlowId && !byId('flowStatesModal')?.classList.contains('hidden')) {
+      loadFlowStatesIntoModal(activeStatesFlowId);
+    }
+  }, 300);
+
+  window.addEventListener('gw:flow-session-updated', (e) => {
+    const detail = e?.detail;
+    if (!activeStatesFlowId || byId('flowStatesModal')?.classList.contains('hidden')) return;
+    if (!detail?.flow_id || Number(detail.flow_id) === Number(activeStatesFlowId)) {
+      scheduleFlowStatesLiveReload();
+    }
+  });
+
   byId('btnTestDraftFlow')?.addEventListener('click', () => {
     let steps = [];
     try {
@@ -2181,6 +2205,8 @@ export async function loadFlows() {
     const res = await apiFetch('/api/flows');
     const rows = res.data || [];
     state.flows = rows;
+    state.dirty.flows = false;
+    state.loadedFlags.flows = true;
     if (rows.length === 0) {
       listEl.innerHTML = '<p class="text-xs app-text-muted py-4 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada chatbot flow terdaftar.</p>';
       return;
@@ -2218,6 +2244,8 @@ export async function loadSmartSynonyms() {
     const res = await apiFetch('/api/smart-synonyms');
     const rows = res.data || [];
     state.smartSynonyms = rows;
+    state.dirty.synonyms = false;
+    state.loadedFlags.synonyms = true;
     if (rows.length === 0) {
       listEl.innerHTML = '<p class="text-xs app-text-muted py-4 text-center rounded-2xl border border-dashed border-[var(--border-subtle)]">Belum ada kamus sinonim custom.</p>';
       return;
@@ -2240,4 +2268,65 @@ export async function loadSmartSynonyms() {
   } catch (err) {
     listEl.innerHTML = `<p class="text-xs text-[var(--danger-text)]">${escapeHtml(err.message)}</p>`;
   }
+}
+
+const scheduleTemplateOptsLiveReload = debounce(() => loadTemplateOptions(), 350);
+const scheduleTokenOptsLiveReload = debounce(() => loadMessageTokenOptions({ force: true }), 350);
+const scheduleTemplatesLiveReload = debounce(() => {
+  if (state.authType && state.activeView === 'otomasi' && state.activeOtomasiSubtab === 'templates') {
+    loadTemplates(state.templatesPagination?.page || 1);
+  }
+}, 350);
+const scheduleTokensLiveReload = debounce(() => {
+  if (state.authType && state.activeView === 'otomasi' && state.activeOtomasiSubtab === 'tokens') {
+    loadMessageTokens(state.tokensPagination?.page || 1);
+  }
+}, 350);
+const scheduleAutoRepliesLiveReload = debounce(() => {
+  if (state.authType && state.activeView === 'otomasi' && state.activeOtomasiSubtab === 'autoreply') {
+    loadAutoReplies(state.autoRepliesPagination?.page || 1);
+  }
+}, 350);
+const scheduleFlowsLiveReload = debounce(() => {
+  if (state.authType && state.activeView === 'otomasi' && state.activeOtomasiSubtab === 'flows') {
+    loadFlows();
+  }
+}, 350);
+const scheduleSynonymsLiveReload = debounce(() => {
+  if (state.authType && state.activeView === 'otomasi' && state.activeOtomasiSubtab === 'flows') {
+    loadSmartSynonyms();
+  }
+}, 350);
+
+export function handleAutomationChanged(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const kind = payload.type || '';
+  const onOtomasi = state.activeView === 'otomasi';
+  const onComposer = state.activeView === 'kirim' || onOtomasi;
+
+  if (kind === 'template') {
+    if (onComposer) scheduleTemplateOptsLiveReload();
+    else state.dirty.templateOptions = true;
+    if (onOtomasi && state.activeOtomasiSubtab === 'templates') scheduleTemplatesLiveReload();
+    else state.dirty.templates = true;
+  } else if (kind === 'token') {
+    if (onComposer) scheduleTokenOptsLiveReload();
+    else state.dirty.tokenOptions = true;
+    if (onOtomasi && state.activeOtomasiSubtab === 'tokens') scheduleTokensLiveReload();
+    else state.dirty.tokens = true;
+  } else if (kind === 'auto_reply') {
+    if (onOtomasi && state.activeOtomasiSubtab === 'autoreply') scheduleAutoRepliesLiveReload();
+    else state.dirty.autoReplies = true;
+  } else if (kind === 'flow') {
+    if (onOtomasi && state.activeOtomasiSubtab === 'flows') scheduleFlowsLiveReload();
+    else state.dirty.flows = true;
+  } else if (kind === 'synonym') {
+    if (onOtomasi && state.activeOtomasiSubtab === 'flows') scheduleSynonymsLiveReload();
+    else state.dirty.synonyms = true;
+  }
+}
+
+export function handleFlowSessionUpdated(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  window.dispatchEvent(new CustomEvent('gw:flow-session-updated', { detail: payload }));
 }

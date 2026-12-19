@@ -31,33 +31,50 @@ export function registerSessionCallbacks(cbMap) {
 }
 
 let lastHealthSessionSyncAt = 0;
+let lastAnalyticsRealtimeSyncAt = 0;
+let lastAdminMetricsRealtimeSyncAt = 0;
+
+function applySystemMetricsPayload(health) {
+  if (!health || typeof health !== 'object') return;
+  state.queueMode = health.queueMode || state.queueMode || 'memory';
+  const modeEl = byId('metricQueueMode');
+  const rssEl = byId('metricMemoryRss');
+  const upEl = byId('metricUptime');
+  if (modeEl) modeEl.textContent = health.queueMode === 'bullmq' ? 'BullMQ (Redis Aktif)' : 'In-Memory Fallback';
+  if (rssEl) rssEl.textContent = `${health.memoryUsageMB?.rss ?? 0} MB`;
+  if (upEl) upEl.textContent = formatUptime(health.uptimeSeconds);
+
+  if (health.summary) {
+    const sentEl = byId('metricTotalSent');
+    const failEl = byId('metricFailedLogs');
+    if (sentEl) sentEl.textContent = String(health.summary.totalMessagesSent ?? 0);
+    if (failEl) failEl.textContent = String(health.summary.failedLogs ?? 0);
+  }
+
+  const serverConnected = Number(health?.summary?.connectedSessions ?? NaN);
+  const localConnected = state.sessions.filter((s) => (s.runtime_status || s.status) === 'connected').length;
+  const hasTransitional = state.sessions.some((s) =>
+    ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status)
+  );
+  if (
+    state.authType &&
+    (state.sessions.length === 0 ||
+      hasTransitional ||
+      (Number.isFinite(serverConnected) && serverConnected !== localConnected)) &&
+    Date.now() - lastHealthSessionSyncAt > 4000
+  ) {
+    lastHealthSessionSyncAt = Date.now();
+    loadSessions({ silent: true });
+  }
+}
 
 export async function loadHealthMetrics() {
   try {
     const health = await apiFetch('/api/health');
-    state.queueMode = health.queueMode || 'memory';
-    const modeEl = byId('metricQueueMode');
-    const rssEl = byId('metricMemoryRss');
-    const upEl = byId('metricUptime');
-    if (modeEl) modeEl.textContent = health.queueMode === 'bullmq' ? 'BullMQ (Redis Aktif)' : 'In-Memory Fallback';
-    if (rssEl) rssEl.textContent = `${health.memoryUsageMB?.rss ?? 0} MB`;
-    if (upEl) upEl.textContent = formatUptime(health.uptimeSeconds);
-
-    const serverConnected = Number(health?.summary?.connectedSessions ?? NaN);
-    const localConnected = state.sessions.filter((s) => (s.runtime_status || s.status) === 'connected').length;
-    const hasTransitional = state.sessions.some((s) =>
-      ['connecting', 'authenticated', 'qr_ready'].includes(s.runtime_status || s.status)
-    );
-    if (
-      state.authType &&
-      (state.sessions.length === 0 ||
-        hasTransitional ||
-        (Number.isFinite(serverConnected) && serverConnected !== localConnected)) &&
-      Date.now() - lastHealthSessionSyncAt > 4000
-    ) {
-      lastHealthSessionSyncAt = Date.now();
-      loadSessions({ silent: true });
-    }
+    state.lastMetricsEventAt = Date.now();
+    state.dirty.health = false;
+    state.loadedFlags.health = true;
+    applySystemMetricsPayload(health);
   } catch {}
 }
 
@@ -881,6 +898,8 @@ export async function loadSessions({ silent = false } = {}) {
     state.sessions = res.data || [];
     state.quota = res.quota || null;
     state.queueMode = res.queueMode || state.queueMode;
+    state.dirty.sessions = false;
+    state.loadedFlags.sessions = true;
 
     if (res.summary) {
       const sentEl = byId('metricTotalSent');
@@ -1148,9 +1167,22 @@ function stopQrModalPolling() {
 
 function startQrModalPolling(sessionId) {
   stopQrModalPolling();
+  state.qrModalOpenedAt = Date.now();
   const pollOnce = async () => {
     if (state.activeQrSessionId !== sessionId || byId('qrModal')?.classList.contains('hidden')) {
       stopQrModalPolling();
+      return;
+    }
+    const lastQrEv = Math.max(
+      Number(state.lastQrUiEventAt || 0),
+      Number(state.lastQrSessionEventAt instanceof Map ? state.lastQrSessionEventAt.get(sessionId) || 0 : 0)
+    );
+    if (
+      state.socket?.connected &&
+      lastQrEv >= (state.qrModalOpenedAt || 0) &&
+      lastQrEv > 0 &&
+      Date.now() - lastQrEv < 25000
+    ) {
       return;
     }
     if (qrPollInFlight) return;
@@ -3822,4 +3854,70 @@ export function bindSessionEvents() {
       showToast(err.message, 'error');
     }
   });
+}
+
+export function handleSessionCreated(sessionData) {
+  if (!sessionData || !sessionData.session_id) {
+    loadSessions({ silent: true });
+    return;
+  }
+  const idx = state.sessions.findIndex((s) => s.session_id === sessionData.session_id);
+  if (idx >= 0) {
+    state.sessions[idx] = { ...state.sessions[idx], ...sessionData };
+  } else {
+    state.sessions = [sessionData, ...state.sessions];
+  }
+  state.dirty.sessions = false;
+  state.loadedFlags.sessions = true;
+  updateAuthChrome();
+  renderSessions();
+  renderSessionSelects();
+  renderOverviewMetrics();
+  if (state.activeView === 'riwayat') callbacks.renderQueueControls?.();
+  if (state.activeView === 'integrasi') callbacks.renderIntegrationPanel?.();
+}
+
+export function handleSessionStateChanged(payload) {
+  const sid = payload?.session_id;
+  if (!sid) return;
+  const idx = state.sessions.findIndex((s) => s.session_id === sid);
+  if (idx >= 0 && payload.waState !== undefined) {
+    state.sessions[idx] = { ...state.sessions[idx], wa_state: payload.waState };
+  }
+}
+
+export function handleSystemMetricsUpdated(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  state.lastMetricsEventAt = Date.now();
+  state.dirty.health = false;
+  state.loadedFlags.health = true;
+  applySystemMetricsPayload(payload);
+
+  const now = Date.now();
+  if (state.activeView === 'dasbor' && state.currentRoute === '/dashboard') {
+    if (now - lastAnalyticsRealtimeSyncAt > 10000) {
+      lastAnalyticsRealtimeSyncAt = now;
+      loadDashboardAnalytics();
+    }
+  } else {
+    state.dirty.analytics = true;
+  }
+
+  if (state.activeView === 'sistem' && state.activeSistemSubtab === 'metrics') {
+    if (now - lastAdminMetricsRealtimeSyncAt > 5000) {
+      lastAdminMetricsRealtimeSyncAt = now;
+      callbacks.onSystemMetricsRealtime?.(payload);
+    }
+  }
+}
+
+export function handleApiKeysChanged(payload) {
+  state.dirty.apiKeys = true;
+  const profileOpen = !byId('profileModal')?.classList.contains('hidden');
+  if (profileOpen && byId('profileApiKeysList')) {
+    loadProfileApiKeys();
+  }
+  if (payload?.scope === 'session' || payload?.action === 'session_rotated') {
+    loadSessions({ silent: true });
+  }
 }

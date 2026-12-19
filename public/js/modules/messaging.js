@@ -1625,6 +1625,8 @@ export async function loadSchedules(page = 1) {
       total: state.schedules.length,
       totalPages: 1,
     };
+    state.dirty.schedules = false;
+    state.loadedFlags.schedules = true;
     renderSchedules();
   } catch (err) {
     if (err?.isAborted || err?.name === 'AbortError' || !schedulesTracker.isLatest(token)) return;
@@ -1662,6 +1664,8 @@ export async function loadCampaigns(page = 1) {
       total: state.campaigns.length,
       totalPages: 1,
     };
+    state.dirty.campaigns = false;
+    state.loadedFlags.campaigns = true;
     renderCampaigns();
   } catch (err) {
     if (err?.isAborted || err?.name === 'AbortError' || !campaignsTracker.isLatest(token)) return;
@@ -3569,4 +3573,103 @@ export function bindMessagingEvents() {
       );
     }
   });
+}
+
+const scheduleCampaignListReload = debounce(() => {
+  if (state.authType && state.activeView === 'kirim' && state.activeSendTab === 'bulk') {
+    loadCampaigns(state.campaignsPagination?.page || 1);
+  }
+}, 350);
+
+const scheduleCampaignRunsLiveReload = debounce(() => {
+  if (
+    state.authType &&
+    state.campaignRunsState?.campaignId &&
+    !byId('campaignRunsModal')?.classList.contains('hidden')
+  ) {
+    fetchCampaignRunsPage(state.campaignRunsState.pagination?.page || 1);
+  }
+}, 400);
+
+const scheduleSchedulesListReload = debounce(() => {
+  if (state.authType && state.activeView === 'kirim' && state.activeSendTab === 'schedule') {
+    loadSchedules(state.schedulesPagination?.page || 1);
+  }
+}, 350);
+
+export function handleCampaignUpdated(payload) {
+  if (!payload || !payload.id) return;
+  const targetId = Number(payload.id);
+  const curList = Array.isArray(state.campaigns) ? state.campaigns : [];
+  const idx = curList.findIndex((c) => Number(c.id) === targetId);
+  let patched = false;
+
+  if (payload.action === 'deleted') {
+    if (idx >= 0) {
+      state.campaigns = curList.filter((c) => Number(c.id) !== targetId);
+      if (state.campaignsPagination) {
+        state.campaignsPagination.total = Math.max(0, Number(state.campaignsPagination.total || 0) - 1);
+      }
+      patched = true;
+    }
+  } else if (idx >= 0) {
+    state.campaigns = curList.map((c, i) => (i === idx ? { ...c, ...payload } : c));
+    patched = true;
+  }
+
+  if (
+    state.campaignRunsState?.campaignId &&
+    Number(state.campaignRunsState.campaignId) === targetId &&
+    !byId('campaignRunsModal')?.classList.contains('hidden')
+  ) {
+    state.campaignRunsState.campaign = {
+      ...(state.campaignRunsState.campaign || {}),
+      ...payload,
+    };
+    renderCampaignRunsList();
+    if (['progress', 'completed', 'failed', 'started'].includes(payload.action) || payload.last_run_id) {
+      scheduleCampaignRunsLiveReload();
+    }
+  }
+
+  if (state.activeView === 'kirim' && state.activeSendTab === 'bulk') {
+    if (patched) {
+      renderCampaigns();
+    } else {
+      scheduleCampaignListReload();
+    }
+  } else {
+    state.dirty.campaigns = true;
+  }
+}
+
+export function handleScheduleUpdated(payload) {
+  if (!payload || !payload.id) return;
+  const targetId = Number(payload.id);
+  const curList = Array.isArray(state.schedules) ? state.schedules : [];
+  const idx = curList.findIndex((s) => Number(s.id) === targetId);
+  let patched = false;
+
+  if (payload.action === 'deleted') {
+    if (idx >= 0) {
+      state.schedules = curList.filter((s) => Number(s.id) !== targetId);
+      if (state.schedulesPagination) {
+        state.schedulesPagination.total = Math.max(0, Number(state.schedulesPagination.total || 0) - 1);
+      }
+      patched = true;
+    }
+  } else if (idx >= 0) {
+    state.schedules = curList.map((s, i) => (i === idx ? { ...s, ...payload } : s));
+    patched = true;
+  }
+
+  if (state.activeView === 'kirim' && state.activeSendTab === 'schedule') {
+    if (patched) {
+      renderSchedules();
+    } else {
+      scheduleSchedulesListReload();
+    }
+  } else {
+    state.dirty.schedules = true;
+  }
 }

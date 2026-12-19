@@ -3,7 +3,88 @@ const SessionManager = require('../services/SessionManager');
 const { normalizePhoneDigits } = require('../services/SessionManager');
 const QueueService = require('../services/QueueService');
 const WebhookService = require('../services/WebhookService');
+const RealtimeBus = require('../services/RealtimeBus');
 const MessageComposer = require('../services/MessageComposerService');
+
+const BATCH_INDIVIDUAL_EMIT_LIMIT = 20;
+
+function emitDeletedHistoryEvents(deletedRowsMeta = []) {
+  if (!Array.isArray(deletedRowsMeta) || deletedRowsMeta.length === 0) return;
+  const bySession = new Map();
+  for (const r of deletedRowsMeta) {
+    const sid = String(r.session_id || '').trim();
+    if (!sid) continue;
+    let bucket = bySession.get(sid);
+    if (!bucket) {
+      bucket = { logIds: [], peers: new Set() };
+      bySession.set(sid, bucket);
+    }
+    if (r.id) bucket.logIds.push(Number(r.id));
+    if (r.peer_key) bucket.peers.add(String(r.peer_key));
+  }
+  for (const [sid, bucket] of bySession.entries()) {
+    RealtimeBus.emitRealtime(
+      'message:deleted',
+      {
+        session_id: sid,
+        logIds: bucket.logIds,
+        peers: Array.from(bucket.peers),
+        deletedCount: bucket.logIds.length,
+      },
+      { scope: 'session', sessionId: sid }
+    );
+  }
+}
+
+function emitQueuedBatchOrItems(sessionId, insertedLogs = [], jobInfos = []) {
+  if (!Array.isArray(insertedLogs) || insertedLogs.length === 0) return;
+  if (insertedLogs.length <= BATCH_INDIVIDUAL_EMIT_LIMIT) {
+    for (let i = 0; i < insertedLogs.length; i += 1) {
+      const row = insertedLogs[i];
+      if (!row) continue;
+      RealtimeBus.emitRealtime(
+        'message:status',
+        { ...row, ...(jobInfos[i]?.jobId ? { job_id: jobInfos[i].jobId } : {}) },
+        { scope: 'session', sessionId }
+      );
+    }
+    return;
+  }
+  RealtimeBus.emitRealtime(
+    'message:batch_queued',
+    {
+      session_id: sessionId,
+      count: insertedLogs.length,
+      firstLogIds: insertedLogs.slice(0, 20).map((r) => r.id),
+      status: 'queued',
+      source_channel: insertedLogs[0]?.source_channel || null,
+      triggered_by: insertedLogs[0]?.triggered_by || null,
+    },
+    { scope: 'session', sessionId }
+  );
+}
+
+function emitFailedBatchOrItems(sessionId, logIds = [], errorMessage = 'Gagal mengirim pesan') {
+  if (!Array.isArray(logIds) || logIds.length === 0) return;
+  if (logIds.length <= BATCH_INDIVIDUAL_EMIT_LIMIT) {
+    const rows = typeof db.getMessageLogsByIds === 'function' ? db.getMessageLogsByIds(logIds) : [];
+    for (const row of rows) {
+      RealtimeBus.emitRealtime('message:status', row, { scope: 'session', sessionId: row.session_id || sessionId });
+    }
+    return;
+  }
+  RealtimeBus.emitRealtime(
+    'message:batch_failed',
+    {
+      session_id: sessionId,
+      count: logIds.length,
+      logIds: logIds.slice(0, 50),
+      status: 'failed',
+      error_message: errorMessage,
+    },
+    { scope: 'session', sessionId }
+  );
+}
 const SessionRouterService = require('../services/SessionRouterService');
 const { getDriverCapabilities } = require('../services/drivers/WaTransportAdapter');
 const { isAdminOrMaster, canAccessTemplate, hasMinSessionPermission } = require('../middlewares/authMiddleware');
@@ -379,6 +460,7 @@ async function sendMessage(req, res) {
     }
     const session = sessionRes.session;
     const sessionId = session.session_id;
+    targetSessionId = sessionId;
     res.locals.apiSendMeta = {
       session_id: sessionId,
       target_number: recipient,
@@ -582,6 +664,7 @@ async function sendMessage(req, res) {
 
     const logEntry = quotaReserve.inserted[0];
     createdLogId = logEntry.id;
+    RealtimeBus.emitRealtime('message:status', logEntry, { scope: 'session', sessionId });
 
     const jobInfo = await QueueService.enqueue(sessionId, {
       logId: logEntry.id,
@@ -613,7 +696,22 @@ async function sendMessage(req, res) {
     };
 
     if (shouldEnableHumanHandoff(req) && !recipient.endsWith('@g.us') && typeof db.setConversationHumanHandoff === 'function') {
-      db.setConversationHumanHandoff(sessionId, recipient, { minutes: resolveHumanHandoffMinutes(req) });
+      const handoffMeta = db.setConversationHumanHandoff(sessionId, recipient, { minutes: resolveHumanHandoffMinutes(req) });
+      if (handoffMeta) {
+        RealtimeBus.emitRealtime('inbox:meta_updated', handoffMeta, { scope: 'session', sessionId });
+        RealtimeBus.emitRealtime(
+          'inbox:handoff',
+          {
+            session_id: sessionId,
+            peer: handoffMeta.peer_key || recipient,
+            peer_key: handoffMeta.peer_key || recipient,
+            active: true,
+            human_handled_until: handoffMeta.human_handled_until || null,
+            humanHandledUntil: handoffMeta.human_handled_until || null,
+          },
+          { scope: 'session', sessionId }
+        );
+      }
     }
 
     return res.status(202).json({
@@ -633,7 +731,10 @@ async function sendMessage(req, res) {
   } catch (err) {
     if (createdLogId) {
       try {
-        db.updateMessageLogStatus(createdLogId, { status: 'failed', error_message: err.message });
+        const failedLog = db.updateMessageLogStatus(createdLogId, { status: 'failed', error_message: err.message });
+        if (failedLog) {
+          RealtimeBus.emitRealtime('message:status', failedLog, { scope: 'session', sessionId: failedLog.session_id });
+        }
       } catch {}
     } else {
       mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
@@ -645,6 +746,7 @@ async function sendMessage(req, res) {
 async function sendBulkMessages(req, res) {
   let newlyCreatedRefs = [];
   let insertedLogIds = [];
+  let targetSessionId = null;
   try {
     const {
       recipients,
@@ -694,6 +796,7 @@ async function sendBulkMessages(req, res) {
     }
     const session = sessionRes.session;
     const sessionId = session.session_id;
+    targetSessionId = sessionId;
     res.locals.apiSendMeta = {
       session_id: sessionId,
       message_type: 'bulk',
@@ -1002,11 +1105,18 @@ async function sendBulkMessages(req, res) {
     }));
 
     const jobInfos = await QueueService.enqueueBulk(sessionId, jobPayloads);
+    emitQueuedBatchOrItems(sessionId, insertedLogs, jobInfos);
     if (shouldEnableHumanHandoff(req) && typeof db.setConversationHumanHandoff === 'function') {
       const handoffMins = resolveHumanHandoffMinutes(req);
+      const emittedHandoffPeers = new Set();
       for (const it of pendingItems) {
         if (!String(it.rawTarget || '').endsWith('@g.us')) {
-          db.setConversationHumanHandoff(sessionId, it.rawTarget, { minutes: handoffMins });
+          const handoffMeta = db.setConversationHumanHandoff(sessionId, it.rawTarget, { minutes: handoffMins });
+          const pKey = handoffMeta?.peer_key || it.rawTarget;
+          if (handoffMeta && emittedHandoffPeers.size < BATCH_INDIVIDUAL_EMIT_LIMIT && !emittedHandoffPeers.has(pKey)) {
+            emittedHandoffPeers.add(pKey);
+            RealtimeBus.emitRealtime('inbox:meta_updated', handoffMeta, { scope: 'session', sessionId });
+          }
         }
       }
     }
@@ -1044,6 +1154,7 @@ async function sendBulkMessages(req, res) {
     if (insertedLogIds.length > 0) {
       try {
         db.markLogListFailed(insertedLogIds, err.message);
+        emitFailedBatchOrItems(targetSessionId, insertedLogIds, err.message);
       } catch {}
     } else {
       mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
@@ -1518,6 +1629,7 @@ async function retryMessage(req, res) {
 
     const newLog = quotaReserve.inserted[0];
     newLogId = newLog.id;
+    RealtimeBus.emitRealtime('message:status', newLog, { scope: 'session', sessionId: oldLog.session_id });
 
     const jobInfo = await QueueService.enqueue(oldLog.session_id, {
       logId: newLog.id,
@@ -1549,7 +1661,10 @@ async function retryMessage(req, res) {
   } catch (err) {
     if (newLogId) {
       try {
-        db.updateMessageLogStatus(newLogId, { status: 'failed', error_message: err.message });
+        const failedRetry = db.updateMessageLogStatus(newLogId, { status: 'failed', error_message: err.message });
+        if (failedRetry) {
+          RealtimeBus.emitRealtime('message:status', failedRetry, { scope: 'session', sessionId: failedRetry.session_id });
+        }
       } catch {}
     }
     return sendServerError(res, err);
@@ -1654,6 +1769,7 @@ async function executeBatchRetryLogs(req, candidateLogs, { triggerSuffix = 'retr
     });
     try {
       const infos = await QueueService.enqueueBulk(sessionId, payloads);
+      emitQueuedBatchOrItems(sessionId, inserted, infos);
       inserted.forEach((newLog, i) => {
         queued.push({
           oldLogId: validRows[i].oldLog.id,
@@ -1663,7 +1779,9 @@ async function executeBatchRetryLogs(req, candidateLogs, { triggerSuffix = 'retr
         });
       });
     } catch (qErr) {
-      db.markLogListFailed(inserted.map((r) => r.id), qErr.message);
+      const failedIds = inserted.map((r) => r.id);
+      db.markLogListFailed(failedIds, qErr.message);
+      emitFailedBatchOrItems(sessionId, failedIds, qErr.message);
       validRows.forEach(({ oldLog }) => skipped.push({ id: oldLog.id, reason: qErr.message }));
     }
   }
@@ -1920,15 +2038,45 @@ async function markInboxRead(req, res) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
     if (markAll) {
-      const data = db.markAllInboxPeersRead({ actorKey: getActorKey(req.auth), sessionId });
+      const actorKey = getActorKey(req.auth);
+      const data = db.markAllInboxPeersRead({ actorKey, sessionId });
+      const readPayload = {
+        session_id: sessionId,
+        peer: null,
+        all: true,
+        lastReadLogId: null,
+        actorKey,
+        userId: req.auth.userId || null,
+        ts: Date.now(),
+      };
+      RealtimeBus.emitRealtime(
+        'inbox:read_updated',
+        readPayload,
+        req.auth.userId ? { scope: 'user', userId: req.auth.userId } : { scope: 'session', sessionId }
+      );
       return res.json({ success: true, data });
     }
+    const actorKey = getActorKey(req.auth);
     const data = db.markInboxPeerRead({
-      actorKey: getActorKey(req.auth),
+      actorKey,
       sessionId,
       rawPeer: peer,
       lastReadLogId,
     });
+    const readPayload = {
+      session_id: sessionId,
+      peer: data?.peer || peer,
+      all: false,
+      lastReadLogId: data?.lastReadLogId || lastReadLogId || null,
+      actorKey,
+      userId: req.auth.userId || null,
+      ts: Date.now(),
+    };
+    RealtimeBus.emitRealtime(
+      'inbox:read_updated',
+      readPayload,
+      req.auth.userId ? { scope: 'user', userId: req.auth.userId } : { scope: 'session', sessionId }
+    );
     SessionManager.markPeerSeen(sessionId, peer).catch(() => {});
     return res.json({ success: true, data });
   } catch (err) {
@@ -2146,13 +2294,16 @@ async function getMessageMedia(req, res) {
               ? `[${nextItems.length} Media: ${primaryItem.filename || primaryItem.url || 'lampiran'}]`
               : `[Media: ${primaryItem.filename || primaryItem.url}]`
             : undefined;
-          db.updateMessageLogMedia(logRow.id, {
+          const updatedLog = db.updateMessageLogMedia(logRow.id, {
             media_url: primaryItem.url || stored.mediaRef,
             media_mime: primaryItem.mimetype || stored.mimetype,
             media_filename: primaryItem.filename || stored.filename,
             media_items: nextItems,
             ...(refreshedContent !== undefined ? { content: refreshedContent } : {}),
           });
+          if (updatedLog) {
+            RealtimeBus.emitRealtime('message:status', updatedLog, { scope: 'session', sessionId: logRow.session_id });
+          }
         }
       } catch {
         // Non-fatal: continue streaming fetched buffer even if disk cache write fails
@@ -2202,8 +2353,8 @@ async function reactMessage(req, res) {
         reactorJid: ownJid || req.auth?.actor || 'me',
         emoji,
       });
-      if (updated && SessionManager.io) {
-        SessionManager._emit('message:status', updated);
+      if (updated) {
+        RealtimeBus.emitRealtime('message:status', updated, { scope: 'session', sessionId });
       }
     }
     return res.json({ success: true, data: result });
@@ -2289,6 +2440,7 @@ async function deleteMessageLog(req, res) {
     }
 
     const result = db.deleteHistoryLogsByIds([logId]);
+    emitDeletedHistoryEvents(result.deletedRowsMeta);
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'message.delete',
@@ -2345,6 +2497,7 @@ async function deleteBulkMessageLogs(req, res) {
     }
 
     const result = db.deleteHistoryLogsByIds(cleanIds, { allowedSessionIds });
+    emitDeletedHistoryEvents(result.deletedRowsMeta);
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'message.delete_bulk',
@@ -2396,6 +2549,7 @@ async function deletePeerHistory(req, res) {
       ...filters,
       applyFilters,
     });
+    emitDeletedHistoryEvents(result.deletedRowsMeta);
 
     db.createAuditLog({
       actor: req.auth.actor || 'system',
@@ -2435,6 +2589,7 @@ async function deleteFilteredHistory(req, res) {
       session_ids: scope.sessionIds,
       ...filters,
     });
+    emitDeletedHistoryEvents(result.deletedRowsMeta);
 
     db.createAuditLog({
       actor: req.auth.actor || 'system',
@@ -2687,7 +2842,7 @@ async function updateConversationMeta(req, res) {
     }
 
     const meta = db.upsertConversationMeta(sessionId, peer, patch);
-    SessionManager._emit('inbox:meta_updated', meta);
+    if (meta) RealtimeBus.emitRealtime('inbox:meta_updated', meta, { scope: 'session', sessionId });
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'inbox.meta_update',
@@ -2741,7 +2896,7 @@ async function addConversationNote(req, res) {
       author_name: authorName,
       content,
     });
-    SessionManager._emit('inbox:note_added', note);
+    if (note) RealtimeBus.emitRealtime('inbox:note_added', note, { scope: 'session', sessionId });
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'inbox.note_add',
@@ -2784,11 +2939,15 @@ async function deleteConversationNote(req, res) {
 
     const deleted = db.deleteInternalNote(noteId, existing.session_id);
     if (deleted) {
-      SessionManager._emit('inbox:note_deleted', {
-        id: noteId,
-        session_id: existing.session_id,
-        peer_key: existing.peer_key,
-      });
+      RealtimeBus.emitRealtime(
+        'inbox:note_deleted',
+        {
+          id: noteId,
+          session_id: existing.session_id,
+          peer_key: existing.peer_key,
+        },
+        { scope: 'session', sessionId: existing.session_id }
+      );
     }
     return res.json({ success: true, data: { deleted } });
   } catch (err) {
@@ -2860,7 +3019,7 @@ async function archiveConversation(req, res) {
         : true;
     const waResult = await SessionManager.setChatArchive(sessionId, peer, isArchived);
     const meta = db.upsertConversationMeta(sessionId, peer, { is_archived: isArchived });
-    SessionManager._emit('inbox:meta_updated', meta);
+    if (meta) RealtimeBus.emitRealtime('inbox:meta_updated', meta, { scope: 'session', sessionId });
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: isArchived ? 'inbox.archive' : 'inbox.unarchive',
@@ -2889,7 +3048,7 @@ async function muteConversation(req, res) {
     const durationSeconds = req.body?.durationSeconds ? Number(req.body.durationSeconds) : 8 * 3600;
     const waResult = await SessionManager.setChatMute(sessionId, peer, isMuted, durationSeconds);
     const meta = db.upsertConversationMeta(sessionId, peer, { is_muted: isMuted });
-    SessionManager._emit('inbox:meta_updated', meta);
+    if (meta) RealtimeBus.emitRealtime('inbox:meta_updated', meta, { scope: 'session', sessionId });
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: isMuted ? 'inbox.mute' : 'inbox.unmute',
@@ -2920,7 +3079,19 @@ async function toggleConversationHandoff(req, res) {
       : 0;
     const meta = db.setConversationHumanHandoff(sessionId, peer, { active, minutes });
     const until = meta?.human_handled_until || null;
-    SessionManager._emit('inbox:meta_updated', meta);
+    if (meta) RealtimeBus.emitRealtime('inbox:meta_updated', meta, { scope: 'session', sessionId });
+    RealtimeBus.emitRealtime(
+      'inbox:handoff',
+      {
+        session_id: sessionId,
+        peer: meta?.peer_key || peer,
+        peer_key: meta?.peer_key || peer,
+        active: Boolean(active),
+        human_handled_until: until,
+        humanHandledUntil: until,
+      },
+      { scope: 'session', sessionId }
+    );
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: active ? 'inbox.handoff_enable' : 'inbox.handoff_clear',

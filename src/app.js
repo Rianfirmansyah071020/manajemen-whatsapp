@@ -31,6 +31,7 @@ const SessionManager = require('./services/SessionManager');
 const QueueService = require('./services/QueueService');
 const SchedulerService = require('./services/SchedulerService');
 const WebhookService = require('./services/WebhookService');
+const RealtimeBus = require('./services/RealtimeBus');
 const { appendFileLog, runWithCorrelationContext } = require('./utils/logger');
 const { getSafeErrorMessage } = require('./utils/errorSanitizer');
 const authRoutes = require('./routes/authRoutes');
@@ -98,12 +99,46 @@ function publishRedisChannelMessage(channel, payload) {
 }
 
 function createWorkerSocketPublisher(instanceId) {
+  const dispatchPublish = (eventName, rawPayload, opts = {}) => {
+    const safePayload = RealtimeBus.sanitizePayload(rawPayload);
+    const targets = RealtimeBus.resolveEmitTargets(eventName, safePayload, opts);
+    publishRedisChannelMessage(REDIS_SOCKET_CHANNEL, {
+      originId: instanceId,
+      eventName,
+      payload: safePayload,
+      ...(targets.rooms.length > 0 ? { rooms: targets.rooms } : {}),
+      ...(targets.broadcastAll ? { broadcastAll: true } : {}),
+      ...(opts.scope ? { scope: opts.scope } : {}),
+      ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
+      ...(opts.userId ? { userId: opts.userId } : {}),
+    });
+  };
+
+  const collectRooms = (acc, roomArg) => {
+    if (Array.isArray(roomArg)) {
+      roomArg.forEach((item) => collectRooms(acc, item));
+    } else if (typeof roomArg === 'string' && roomArg.trim()) {
+      acc.push(roomArg.trim());
+    }
+  };
+
   return {
-    emit(eventName, payload) {
-      publishRedisChannelMessage(REDIS_SOCKET_CHANNEL, { originId: instanceId, eventName, payload });
+    emit(eventName, payload, emitOpts = {}) {
+      dispatchPublish(eventName, payload, emitOpts);
     },
-    to() {
-      return { emit() {} };
+    to(targetRoom) {
+      const rooms = [];
+      collectRooms(rooms, targetRoom);
+      const chain = {
+        to(nextRoom) {
+          collectRooms(rooms, nextRoom);
+          return chain;
+        },
+        emit(eventName, payload) {
+          dispatchPublish(eventName, payload, { rooms: Array.from(new Set(rooms)) });
+        },
+      };
+      return chain;
     },
   };
 }
@@ -137,8 +172,18 @@ function attachRedisPubSubBridge({ ioBridge = null, role = 'all' } = {}) {
         if (role === 'api' && typeof SessionManager.syncExternalRuntimeEvent === 'function') {
           SessionManager.syncExternalRuntimeEvent(msg.eventName, msg.payload);
         }
+        if (role === 'api' && RealtimeBus.shouldTriggerMetricsForEvent(msg.eventName)) {
+          db.invalidateGatewaySummaryStatsCache?.();
+        }
         if (ioBridge) {
-          ioBridge.emit(msg.eventName, msg.payload, { fromPubSub: true });
+          ioBridge.emit(msg.eventName, msg.payload, {
+            fromPubSub: true,
+            ...(Array.isArray(msg.rooms) ? { rooms: msg.rooms } : {}),
+            ...(msg.broadcastAll ? { broadcastAll: true } : {}),
+            ...(msg.scope ? { scope: msg.scope } : {}),
+            ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+            ...(msg.userId ? { userId: msg.userId } : {}),
+          });
         }
       } else if (channel === REDIS_AUTH_CHANNEL && ioBridge && msg.action) {
         if (msg.action === 'disconnectUserSockets') ioBridge.disconnectUserSockets(msg.userId, { localOnly: true });
@@ -152,19 +197,37 @@ function attachRedisPubSubBridge({ ioBridge = null, role = 'all' } = {}) {
           SessionManager.startSession(msg.sessionId).catch(() => {});
         } else if (msg.command === 'session:stop_request' && msg.sessionId) {
           SessionManager.stopSession(msg.sessionId).catch(() => {});
+        } else if (msg.command === 'session:logout_request' && msg.sessionId) {
+          SessionManager.logoutSession(msg.sessionId).catch(() => {});
+        } else if (msg.command === 'session:delete_request' && msg.sessionId) {
+          SessionManager.deleteSession(msg.sessionId).catch(() => {});
         }
       }
     } catch {}
   });
 
   if (role === 'worker') {
-    SessionManager.setSocketIO(createWorkerSocketPublisher(instanceId));
+    const workerPublisher = createWorkerSocketPublisher(instanceId);
+    SessionManager.setSocketIO(workerPublisher);
+    RealtimeBus.setPublisher(
+      (eventName, payload, opts = {}) => workerPublisher.emit(eventName, payload, opts),
+      { roleFn: () => resolveGatewayRole(role) }
+    );
   }
 
   return {
     instanceId,
-    publishSocketEvent(eventName, payload) {
-      publishRedisChannelMessage(REDIS_SOCKET_CHANNEL, { originId: instanceId, eventName, payload });
+    publishSocketEvent(eventName, payload, extra = {}) {
+      publishRedisChannelMessage(REDIS_SOCKET_CHANNEL, {
+        originId: instanceId,
+        eventName,
+        payload,
+        ...(Array.isArray(extra.rooms) && extra.rooms.length > 0 ? { rooms: extra.rooms } : {}),
+        ...(extra.broadcastAll ? { broadcastAll: true } : {}),
+        ...(extra.scope ? { scope: extra.scope } : {}),
+        ...(extra.sessionId ? { sessionId: extra.sessionId } : {}),
+        ...(extra.userId ? { userId: extra.userId } : {}),
+      });
     },
     publishAuthEvent(action, data = {}) {
       publishRedisChannelMessage(REDIS_AUTH_CHANNEL, { originId: instanceId, action, ...data });
@@ -384,34 +447,36 @@ function createApp(options = {}) {
     });
   });
 
-  const sanitizeSocketPayload = (payload) => {
-    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-      if ('api_key' in payload || 'webhook_secret' in payload || 'driver_config_enc' in payload || 'driver_config' in payload) {
-        const { api_key: _ak, webhook_secret: _ws, driver_config_enc: _enc, ...safe } = payload;
-        if ('webhook_secret' in payload && safe.webhook_secret_configured === undefined) {
-          safe.webhook_secret_configured = Boolean(payload.webhook_secret);
-        }
-        if ('driver_config' in safe) {
-          safe.driver_config = redactDriverConfig(safe.driver_config || {});
-        }
-        return safe;
-      }
-    }
-    return payload;
-  };
+  const appRole = resolveGatewayRole(options.role);
+  const sanitizeSocketPayload = (payload) => RealtimeBus.sanitizePayload(payload);
 
   let redisPubSubBridge = null;
   const shouldPublishSocketAcrossNodes = () =>
-    Boolean(redisPubSubBridge && (resolveGatewayRole() !== 'all' || process.env.GATEWAY_CLUSTER === 'true'));
+    Boolean(redisPubSubBridge && (appRole !== 'all' || process.env.GATEWAY_CLUSTER === 'true'));
+
+  const collectRooms = (acc, roomArg) => {
+    if (Array.isArray(roomArg)) {
+      roomArg.forEach((item) => collectRooms(acc, item));
+    } else if (typeof roomArg === 'string' && roomArg.trim()) {
+      acc.push(roomArg.trim());
+    }
+  };
 
   // Route per-session events to master/admin operators and authorized session rooms only.
   const ioBridge = {
     emit(eventName, rawPayload, emitOpts = {}) {
       const payload = sanitizeSocketPayload(rawPayload);
+      const targets = RealtimeBus.resolveEmitTargets(eventName, payload, emitOpts);
       if (!emitOpts.fromPubSub && shouldPublishSocketAcrossNodes()) {
-        redisPubSubBridge.publishSocketEvent(eventName, payload);
+        redisPubSubBridge.publishSocketEvent(eventName, payload, {
+          rooms: targets.rooms,
+          broadcastAll: targets.broadcastAll,
+          scope: emitOpts.scope,
+          sessionId: emitOpts.sessionId,
+          userId: emitOpts.userId,
+        });
       }
-      if (eventName === 'queue:updated' && payload?.queues) {
+      if (eventName === 'queue:updated' && payload?.queues && !emitOpts.rooms?.length && !emitOpts.userId) {
         io.to('master').emit('queue:updated', payload);
         for (const [sid, qStats] of Object.entries(payload.queues)) {
           io.to(`session:${sid}`).emit('queue:updated', {
@@ -420,16 +485,34 @@ function createApp(options = {}) {
             totals: qStats,
           });
         }
-        return;
+      } else if (targets.broadcastAll) {
+        io.emit(eventName, payload);
+      } else if (targets.rooms.length > 0) {
+        let emitter = io.to(targets.rooms[0]);
+        for (let i = 1; i < targets.rooms.length; i += 1) {
+          emitter = emitter.to(targets.rooms[i]);
+        }
+        emitter.emit(eventName, payload);
+      } else {
+        io.to('master').emit(eventName, payload);
       }
-      if (payload && payload.session_id && payload.session_id !== 'system') {
-        io.to('master').to(`session:${payload.session_id}`).emit(eventName, payload);
-        return;
+      if (appRole !== 'worker' && RealtimeBus.shouldTriggerMetricsForEvent(eventName)) {
+        RealtimeBus.scheduleMetricsEmit();
       }
-      io.to('master').emit(eventName, payload);
     },
     to(room) {
-      return io.to(room);
+      const rooms = [];
+      collectRooms(rooms, room);
+      const chain = {
+        to(nextRoom) {
+          collectRooms(rooms, nextRoom);
+          return chain;
+        },
+        emit(eventName, rawPayload) {
+          return ioBridge.emit(eventName, rawPayload, { rooms: Array.from(new Set(rooms)) });
+        },
+      };
+      return chain;
     },
     disconnectUserSockets(userId, opts = {}) {
       if (!opts.localOnly && redisPubSubBridge) {
@@ -538,16 +621,44 @@ function createApp(options = {}) {
   app.set('disconnectOtherUserSockets', (userId, exceptJti) => ioBridge.disconnectOtherUserSockets(userId, exceptJti));
   app.set('disconnectSessionKeySockets', (sessionId) => ioBridge.disconnectSessionKeySockets(sessionId));
   app.set('disconnectApiKeySockets', (apiKeyId) => ioBridge.disconnectApiKeySockets(apiKeyId));
+  const busPublisherFn = (eventName, payload, opts = {}) => ioBridge.emit(eventName, payload, opts);
   app.set('ioInstance', io);
-  app.set('emitSocketEvent', (eventName, payload) => ioBridge.emit(eventName, payload));
+  app.set('emitSocketEvent', (eventName, payload, opts = {}) => ioBridge.emit(eventName, payload, opts));
+  app.set('emitRealtime', (eventName, payload, opts = {}) => RealtimeBus.emitRealtime(eventName, payload, opts));
   SessionManager.setSocketIO(ioBridge);
-  redisPubSubBridge = attachRedisPubSubBridge({ ioBridge, role: resolveGatewayRole() });
+  RealtimeBus.setPublisher(busPublisherFn, { roleFn: () => appRole });
+  if (typeof db.setCustomSynonymsInvalidator === 'function') {
+    db.setCustomSynonymsInvalidator(require('./services/AutoReplySmartEngine').invalidateCustomSynonyms);
+  }
+  if (typeof db.setAuditLogObserver === 'function') {
+    db.setAuditLogObserver((auditRow) => RealtimeBus.scheduleAuditEmit(auditRow));
+  }
+  if (typeof db.setCampaignTouchedObserver === 'function') {
+    db.setCampaignTouchedObserver((campIds) => {
+      for (const cid of campIds) RealtimeBus.scheduleCampaignEmit(cid);
+    });
+  }
+  if (typeof db.setMetricsMutationObserver === 'function') {
+    db.setMetricsMutationObserver(() => RealtimeBus.scheduleMetricsEmit());
+  }
+  redisPubSubBridge = attachRedisPubSubBridge({ ioBridge, role: appRole });
   app.set('publishWorkerCommand', (command, data) => {
     redisPubSubBridge?.publishWorkerCommand?.(command, data);
   });
   app.set('closeRedisPubSubBridge', async () => {
+    RealtimeBus.clearPublisherIfMatch(busPublisherFn);
+    RealtimeBus.resetTimers();
     if (typeof db.setCacheInvalidationPublisher === 'function') {
       db.setCacheInvalidationPublisher(null);
+    }
+    if (typeof db.setAuditLogObserver === 'function') {
+      db.setAuditLogObserver(null);
+    }
+    if (typeof db.setCampaignTouchedObserver === 'function') {
+      db.setCampaignTouchedObserver(null);
+    }
+    if (typeof db.setMetricsMutationObserver === 'function') {
+      db.setMetricsMutationObserver(null);
     }
     if (redisPubSubBridge) {
       const b = redisPubSubBridge;
@@ -824,6 +935,7 @@ function listenServer(server, port, host) {
 }
 
 async function cleanupStartupResources() {
+  RealtimeBus.resetTimers();
   SchedulerService.stop();
   await QueueService.shutdown().catch(() => {});
   await closeRedis().catch(() => {});
@@ -878,6 +990,14 @@ async function startWorker(options = {}) {
     const AutoReplySmartEngine = require('./services/AutoReplySmartEngine');
     db.setCustomSynonymsInvalidator(AutoReplySmartEngine.invalidateCustomSynonyms);
   }
+  if (typeof db.setAuditLogObserver === 'function') {
+    db.setAuditLogObserver((auditRow) => RealtimeBus.scheduleAuditEmit(auditRow));
+  }
+  if (typeof db.setCampaignTouchedObserver === 'function') {
+    db.setCampaignTouchedObserver((campIds) => {
+      for (const cid of campIds) RealtimeBus.scheduleCampaignEmit(cid);
+    });
+  }
   AuthService.warnMissingAuthSecrets();
   QueueService.setEnqueueOnly(false);
 
@@ -894,12 +1014,19 @@ async function startWorker(options = {}) {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`\n[Worker Shutdown] Menerima ${signal}, menutup worker dan sesi...`);
+    RealtimeBus.resetTimers();
     await SchedulerService.stopAndDrain(5000);
     await QueueService.shutdown();
     await WebhookService.drainInFlight(3000);
     await SessionManager.shutdownAll();
     if (typeof db.setCacheInvalidationPublisher === 'function') {
       db.setCacheInvalidationPublisher(null);
+    }
+    if (typeof db.setAuditLogObserver === 'function') {
+      db.setAuditLogObserver(null);
+    }
+    if (typeof db.setCampaignTouchedObserver === 'function') {
+      db.setCampaignTouchedObserver(null);
     }
     if (workerBridge) await workerBridge.close().catch(() => {});
     await closeRedis();
@@ -1036,4 +1163,6 @@ module.exports = {
   startWorker,
   resolveGatewayRole,
   wrapRoomScopedEmitter,
+  createWorkerSocketPublisher,
+  attachRedisPubSubBridge,
 };

@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const SessionManager = require('../services/SessionManager');
+const RealtimeBus = require('../services/RealtimeBus');
 const { normalizePhoneDigits } = require('../services/SessionManager');
 const { streamCsvExport } = require('../utils/csvStream');
 const { sendServerError, sanitizeClientErrorMessage } = require('../utils/errorSanitizer');
@@ -371,6 +372,14 @@ async function createOrUpdateContact(req, res) {
       detail: `${digits}${contact?.name ? ` (${contact.name})` : ''}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'contact', action: 'upserted', contactId: contact?.id || null, count: 1 },
+      { scope: 'session', sessionId }
+    );
+    if (contact?.is_opted_out && db.getGatewaySetting('global_optout_enabled', 'false') === 'true') {
+      RealtimeBus.emitRealtime('contacts:changed', { kind: 'global_blocklist', action: 'blocked', count: 1 }, { scope: 'master' });
+    }
 
     return res.status(201).json({ success: true, data: contact });
   } catch (err) {
@@ -425,6 +434,14 @@ async function updateContact(req, res) {
       detail: `${updated?.phone_number || existing.phone_number}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'contact', action: 'updated', contactId: Number(contactId), count: 1 },
+      { scope: 'session', sessionId }
+    );
+    if (fields.is_opted_out === true && db.getGatewaySetting('global_optout_enabled', 'false') === 'true') {
+      RealtimeBus.emitRealtime('contacts:changed', { kind: 'global_blocklist', action: 'blocked', count: 1 }, { scope: 'master' });
+    }
     return res.json({ success: true, data: updated });
   } catch (err) {
     if (err.statusCode) {
@@ -456,6 +473,11 @@ async function deleteContact(req, res) {
       detail: `${existing.phone_number} (#${contactId})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'contact', action: 'deleted', contactId: Number(contactId), count: 1 },
+      { scope: 'session', sessionId }
+    );
     return res.json({ success: true, message: 'Kontak dihapus' });
   } catch (err) {
     return sendServerError(res, err);
@@ -491,6 +513,11 @@ async function bulkDeleteContacts(req, res) {
       detail: `Hapus ${result.deletedCount} kontak`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'contacts_bulk', action: 'deleted', count: Number(result.deletedCount || 0) },
+      { scope: 'session', sessionId }
+    );
 
     return res.json({
       success: true,
@@ -581,6 +608,11 @@ async function importContacts(req, res) {
       detail: `Impor ${result.upserted} kontak${resolvedTagId ? ` ke tag #${resolvedTagId}` : ''}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'contacts_bulk', action: 'imported', count: Number(result.upserted || 0), tagId: resolvedTagId || null },
+      { scope: 'session', sessionId }
+    );
 
     return res.status(201).json({
       success: true,
@@ -649,6 +681,11 @@ async function createTag(req, res) {
       detail: `${name} (#${created.id})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'tag', action: 'created', tagId: created.id, count: 1 },
+      { scope: 'session', sessionId }
+    );
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
     if (String(err?.message || '').includes('UNIQUE constraint')) {
@@ -685,6 +722,11 @@ async function updateTag(req, res) {
       detail: `Ubah tag #${tagId} -> ${updated?.name || existing.name}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'tag', action: 'updated', tagId: Number(tagId), count: 1 },
+      { scope: 'session', sessionId }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     if (String(err?.message || '').includes('UNIQUE constraint')) {
@@ -710,6 +752,11 @@ async function deleteTag(req, res) {
       detail: `${existing.name} (#${tagId})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'tag', action: 'deleted', tagId: Number(tagId), count: 1 },
+      { scope: 'session', sessionId }
+    );
     return res.json({ success: true, message: 'Tag dihapus' });
   } catch (err) {
     return sendServerError(res, err);
@@ -838,6 +885,14 @@ async function bulkActionContacts(req, res) {
       detail: `Terapkan ke ${result.affectedCount} kontak`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'contacts_bulk', action, count: Number(result.affectedCount || 0) },
+      { scope: 'session', sessionId }
+    );
+    if (action === 'opt_out' && db.getGatewaySetting('global_optout_enabled', 'false') === 'true') {
+      RealtimeBus.emitRealtime('contacts:changed', { kind: 'global_blocklist', action: 'blocked', count: Number(result.affectedCount || 0) }, { scope: 'master' });
+    }
     return res.json({ success: true, data: result });
   } catch (err) {
     return sendServerError(res, err);
@@ -901,6 +956,18 @@ async function blockOrUnblockContact(req, res) {
       detail: `${peer} (global=${addToGlobal})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'optout', action: block ? 'blocked' : 'unblocked', count: 1 },
+      { scope: 'session', sessionId }
+    );
+    if (addToGlobal) {
+      RealtimeBus.emitRealtime(
+        'contacts:changed',
+        { kind: 'global_blocklist', action: block ? 'blocked' : 'unblocked', count: 1 },
+        { scope: 'master' }
+      );
+    }
     return res.json({
       success: true,
       data: { ...waResult, isGloballyBlocked: db.isGlobalBlocklisted(peer) },
@@ -941,6 +1008,11 @@ async function mergeDuplicateContacts(req, res) {
       detail: `Primary #${primaryId} menggabungkan ${result.mergedCount} duplikat`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'contact', action: 'merged', contactId: primaryId, count: Number(result.mergedCount || 0) },
+      { scope: 'session', sessionId }
+    );
     return res.json({ success: true, data: result });
   } catch (err) {
     return res.status(400).json({ success: false, error: err.message });

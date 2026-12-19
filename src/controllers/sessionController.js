@@ -3,7 +3,12 @@ const db = require('../config/db');
 const SessionManager = require('../services/SessionManager');
 const QueueService = require('../services/QueueService');
 const WebhookService = require('../services/WebhookService');
+const RealtimeBus = require('../services/RealtimeBus');
 const mediaStore = require('../utils/mediaStore');
+
+function isApiOnlyRole() {
+  return String(process.env.GATEWAY_ROLE || 'all').trim().toLowerCase() === 'api';
+}
 const { isAdminOrMaster, redactSessionForAuth, timingSafeEqualStr } = require('../middlewares/authMiddleware');
 const { syncUserSocketRooms } = require('./userController');
 const { sendServerError, sanitizeClientErrorMessage } = require('../utils/errorSanitizer');
@@ -393,19 +398,27 @@ async function createSession(req, res) {
     }
 
     if (autoStartEnabled) {
-      try {
-        await SessionManager.startSession(cleanId);
-      } catch (startErr) {
-        db.deleteSessionById(cleanId);
-        if (req.auth.userId && !req.auth.sessionId) syncUserSocketRooms(req.auth.userId);
-        for (const uid of assignUserIds) syncUserSocketRooms(uid);
-        const statusCode = /batas maksimum/i.test(startErr.message || '') ? 409 : 500;
-        return res.status(statusCode).json({ success: false, error: startErr.message });
+      if (isApiOnlyRole()) {
+        const pubCmd = req.app?.get?.('publishWorkerCommand');
+        if (typeof pubCmd === 'function') {
+          pubCmd('session:start_request', { sessionId: cleanId });
+        }
+      } else {
+        try {
+          await SessionManager.startSession(cleanId);
+        } catch (startErr) {
+          db.deleteSessionById(cleanId);
+          if (req.auth.userId && !req.auth.sessionId) syncUserSocketRooms(req.auth.userId);
+          for (const uid of assignUserIds) syncUserSocketRooms(uid);
+          const statusCode = /batas maksimum/i.test(startErr.message || '') ? 409 : 500;
+          return res.status(statusCode).json({ success: false, error: startErr.message });
+        }
       }
     }
 
     const queueStats = await QueueService.getStats(cleanId);
-    let view = SessionManager.getSessionView(db.getSessionById(cleanId) || created, queueStats.queues);
+    const rawSocketView = SessionManager.getSessionView(db.getSessionById(cleanId) || created, queueStats.queues);
+    let view = { ...rawSocketView };
     if (isAdminOrMaster(req.auth)) {
       view.assignedUsers = db.getSessionUsers(cleanId);
       view.my_permission = 'admin';
@@ -420,6 +433,11 @@ async function createSession(req, res) {
       target: cleanId,
       detail: cleanName,
       ip_address: req.ip || null,
+    });
+
+    RealtimeBus.emitRealtime('session:created', RealtimeBus.buildSafeSessionPayload(rawSocketView), {
+      scope: 'session',
+      sessionId: cleanId,
     });
 
     return res.status(201).json({
@@ -635,7 +653,8 @@ async function updateSession(req, res) {
       }
     }
     const queueStats = await QueueService.getStats(sessionId);
-    const rawView = SessionManager.getSessionView(updated, queueStats.queues);
+    const baseView = SessionManager.getSessionView(updated, queueStats.queues);
+    const rawView = { ...baseView };
     if (isAdminOrMaster(req.auth)) rawView.my_permission = 'admin';
     else if (req.auth.type === 'user') rawView.my_permission = db.getUserSessionPermission(req.auth.userId, sessionId);
     const view = redactSessionForAuth(rawView, req.auth);
@@ -648,11 +667,16 @@ async function updateSession(req, res) {
       ip_address: req.ip || null,
     });
 
-    if (SessionManager.io) {
-      const { api_key: _ak, webhook_secret: _ws, driver_config_enc: _enc, ...safeSocketView } = rawView;
-      safeSocketView.driver_config = redactDriverConfig(rawView.driver_config || {});
-      safeSocketView.webhook_secret_configured = Boolean(rawView.webhook_secret || rawView.webhook_secret_configured);
-      SessionManager.io.to('master').to(`session:${sessionId}`).emit('session:updated', safeSocketView);
+    RealtimeBus.emitRealtime('session:updated', RealtimeBus.buildSafeSessionPayload(baseView), {
+      scope: 'session',
+      sessionId,
+    });
+    if (regenerateApiKey === true) {
+      RealtimeBus.emitRealtime(
+        'apikeys:changed',
+        { action: 'session_rotated', session_id: sessionId },
+        { scope: 'session', sessionId }
+      );
     }
 
     return res.json({ success: true, data: view });
@@ -721,13 +745,19 @@ async function stopSession(req, res) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
 
-    const isApiOnlyRole = String(process.env.GATEWAY_ROLE || 'all').trim().toLowerCase() === 'api';
-    if (isApiOnlyRole) {
+    if (isApiOnlyRole()) {
       const pubCmd = req.app?.get?.('publishWorkerCommand');
       if (typeof pubCmd === 'function') {
         pubCmd('session:stop_request', { sessionId });
       }
       const updated = db.updateSessionStatus(sessionId, 'stopped');
+      SessionManager._setState(sessionId, {
+        status: 'stopped',
+        qrDataUrl: null,
+        qrExpiresAt: null,
+        manualStop: true,
+        lastError: null,
+      });
       const queueStats = await QueueService.getStats(sessionId);
       db.createAuditLog({
         actor: req.auth.actor || 'system',
@@ -736,6 +766,22 @@ async function stopSession(req, res) {
         detail: 'Diteruskan dari node API ke proses worker',
         ip_address: req.ip || null,
       });
+      RealtimeBus.emitRealtime(
+        'session:status',
+        {
+          session_id: sessionId,
+          status: 'stopped',
+          phone_number: updated?.phone_number || existing.phone_number || null,
+          account_name: updated?.account_name || existing.account_name || null,
+          category: updated?.category || existing.category || null,
+          messages_sent: updated?.messages_sent || existing.messages_sent || 0,
+          last_active: updated?.last_active || existing.last_active || null,
+          loadingPercent: 0,
+          lastError: null,
+          hasQr: false,
+        },
+        { scope: 'session', sessionId }
+      );
       const view = SessionManager.getSessionView(updated || existing, queueStats.queues);
       if (req.sessionPermission) view.my_permission = req.sessionPermission;
       return res.json({
@@ -771,15 +817,54 @@ async function logoutSession(req, res) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
 
-    const updated = await SessionManager.logoutSession(sessionId);
+    let updated;
+    if (isApiOnlyRole()) {
+      const pubCmd = req.app?.get?.('publishWorkerCommand');
+      if (typeof pubCmd === 'function') {
+        pubCmd('session:logout_request', { sessionId });
+      }
+      SessionManager._setState(sessionId, {
+        status: 'logged_out',
+        qrDataUrl: null,
+        qrExpiresAt: null,
+        manualStop: true,
+        lastError: null,
+      });
+      updated = db.updateSessionStatus(sessionId, 'logged_out', { phone_number: null });
+      RealtimeBus.emitRealtime(
+        'session:status',
+        {
+          session_id: sessionId,
+          status: 'logged_out',
+          phone_number: null,
+          account_name: updated?.account_name || existing.account_name || null,
+          category: updated?.category || existing.category || null,
+          messages_sent: updated?.messages_sent || existing.messages_sent || 0,
+          last_active: updated?.last_active || existing.last_active || null,
+          loadingPercent: 0,
+          lastError: null,
+          hasQr: false,
+        },
+        { scope: 'session', sessionId }
+      );
+    } else {
+      updated = await SessionManager.logoutSession(sessionId);
+    }
+
     const queueStats = await QueueService.getStats(sessionId);
     db.createAuditLog({
       actor: req.auth.actor || 'system',
-      action: 'session.logout',
+      action: isApiOnlyRole() ? 'session.logout_requested' : 'session.logout',
       target: sessionId,
+      ...(isApiOnlyRole() ? { detail: 'Diteruskan dari node API ke proses worker' } : {}),
       ip_address: req.ip || null,
     });
-    const view = SessionManager.getSessionView(updated, queueStats.queues);
+    const baseView = SessionManager.getSessionView(updated || existing, queueStats.queues);
+    RealtimeBus.emitRealtime('session:updated', RealtimeBus.buildSafeSessionPayload(baseView), {
+      scope: 'session',
+      sessionId,
+    });
+    const view = { ...baseView };
     if (req.sessionPermission) view.my_permission = req.sessionPermission;
     return res.json({
       success: true,
@@ -798,10 +883,32 @@ async function deleteSession(req, res) {
       return res.status(404).json({ success: false, error: 'Sesi tidak ditemukan' });
     }
 
-    await SessionManager.deleteSession(sessionId);
+    if (isApiOnlyRole()) {
+      const pubCmd = req.app?.get?.('publishWorkerCommand');
+      if (typeof pubCmd === 'function') {
+        pubCmd('session:delete_request', { sessionId });
+      }
+      await QueueService.removeSessionQueue(sessionId, { obliterate: true }).catch(() => {});
+      const sessionMediaRefs =
+        typeof db.getSessionLocalMediaRefs === 'function' ? db.getSessionLocalMediaRefs(sessionId) : [];
+      const deleted = db.deleteSessionById(sessionId);
+      if (deleted && sessionMediaRefs.length > 0) {
+        const orphanRefs = sessionMediaRefs.filter(
+          (ref) => typeof db.isLocalMediaRefReferencedAnywhere !== 'function' || !db.isLocalMediaRefReferencedAnywhere(ref)
+        );
+        if (orphanRefs.length > 0) {
+          mediaStore.deleteLocalMediaFiles(orphanRefs, null, { allowSubdirs: ['outbound', 'inbound'] });
+        }
+      }
+      SessionManager.states?.delete?.(sessionId);
+      RealtimeBus.emitRealtime('session:deleted', { session_id: sessionId }, { scope: 'session', sessionId });
+    } else {
+      await SessionManager.deleteSession(sessionId);
+    }
+
     db.createAuditLog({
       actor: req.auth.actor || 'system',
-      action: 'session.delete',
+      action: isApiOnlyRole() ? 'session.delete_requested' : 'session.delete',
       target: sessionId,
       detail: existing.account_name,
       ip_address: req.ip || null,
@@ -920,6 +1027,17 @@ async function upsertSessionAccess(req, res) {
 
     db.assignUserToSession({ user_id: userId, session_id: sessionId, permission });
     syncUserSocketRooms(userId);
+    const freshRow = db.getSessionById(sessionId);
+    if (freshRow) {
+      const qStats = await QueueService.getStats(sessionId).catch(() => ({ queues: {} }));
+      const safeSess = RealtimeBus.buildSafeSessionPayload(SessionManager.getSessionView(freshRow, qStats.queues));
+      RealtimeBus.emitRealtime('session:created', safeSess, { scope: 'user', userId });
+    }
+    RealtimeBus.emitRealtime(
+      'users:changed',
+      { action: 'session_access_updated', session_id: sessionId, user_id: userId },
+      { scope: 'master' }
+    );
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'session.access_grant',
@@ -949,6 +1067,11 @@ async function removeSessionAccess(req, res) {
     const targetUser = db.getUserById(uid);
     db.removeUserFromSession(uid, sessionId);
     syncUserSocketRooms(uid);
+    RealtimeBus.emitRealtime(
+      'users:changed',
+      { action: 'session_access_updated', session_id: sessionId, user_id: uid },
+      { scope: 'master' }
+    );
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'session.access_revoke',
@@ -1039,6 +1162,11 @@ async function syncSessionGroups(req, res) {
       detail: `Sinkron ${result.syncedCount} grup WhatsApp`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'group', action: 'synced', count: Number(result.syncedCount || 0) },
+      { scope: 'session', sessionId }
+    );
     return res.json({ success: true, data: result });
   } catch (err) {
     return res.status(409).json({ success: false, error: sanitizeClientErrorMessage(err) });
@@ -1064,6 +1192,11 @@ async function deleteSessionGroup(req, res) {
       detail: `Hapus grup tersinkron ${groupTarget}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'group', action: 'deleted', count: result.deletedCount || 1 },
+      { scope: 'session', sessionId }
+    );
     return res.json({ success: true, message: 'Grup dihapus dari daftar tersinkron' });
   } catch (err) {
     return sendServerError(res, err);
@@ -1101,6 +1234,11 @@ async function bulkDeleteSessionGroups(req, res) {
       detail: `Hapus ${result.deletedCount} grup tersinkron`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'contacts:changed',
+      { session_id: sessionId, kind: 'group', action: 'deleted', count: Number(result.deletedCount || 0) },
+      { scope: 'session', sessionId }
+    );
     return res.json({
       success: true,
       data: result,
@@ -1247,6 +1385,20 @@ async function retrySessionWebhookLog(req, res) {
     if (!replay.ok) {
       return res.status(replay.code || 400).json({ success: false, error: replay.error });
     }
+    RealtimeBus.emitRealtime(
+      'webhook:delivery_updated',
+      {
+        session_id: sessionId,
+        logId: logRow.id,
+        endpointId: logRow.endpoint_id || null,
+        event: logRow.event || 'webhook.retry',
+        status: replay.data?.delivered ? 'delivered' : 'dead_letter',
+        http_status: replay.data?.status || null,
+        attempt: Number(logRow.attempt || 0) + 1,
+        action: 'replay',
+      },
+      { scope: 'session', sessionId }
+    );
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'webhook.log_retry',
@@ -1321,6 +1473,17 @@ async function retryBulkSessionWebhookLogs(req, res) {
       detail: `Replay ${targets.length} webhook logs: ${deliveredCount} delivered, ${failedCount} failed`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'webhook:delivery_updated',
+      {
+        session_id: sessionId,
+        action: 'retry_bulk',
+        total: targets.length,
+        deliveredCount,
+        failedCount,
+      },
+      { scope: 'session', sessionId }
+    );
 
     return res.json({
       success: true,
@@ -1515,6 +1678,12 @@ async function updateSessionWaProfile(req, res) {
       pictureMime: body.pictureMime,
       deletePicture: db.parseStrictBoolean(body.deletePicture, false) === true,
     });
+    const fresh = db.getSessionById(sessionId);
+    if (fresh) {
+      const qStats = await QueueService.getStats(sessionId).catch(() => ({ queues: {} }));
+      const safeSess = RealtimeBus.buildSafeSessionPayload(SessionManager.getSessionView(fresh, qStats.queues));
+      RealtimeBus.emitRealtime('session:updated', safeSess, { scope: 'session', sessionId });
+    }
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'session.wa_profile_update',
@@ -1566,6 +1735,11 @@ async function createSessionWebhookEndpoint(req, res) {
       timeout_ms: req.body?.timeout_ms ?? 5000,
     });
     const { secret: _sec, ...safe } = created;
+    RealtimeBus.emitRealtime(
+      'webhook:delivery_updated',
+      { session_id: sessionId, action: 'endpoint_created', endpointId: safe.id },
+      { scope: 'session', sessionId }
+    );
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'webhook_endpoint.create',
@@ -1606,6 +1780,11 @@ async function updateSessionWebhookEndpoint(req, res) {
       return res.status(404).json({ success: false, error: 'Endpoint webhook tidak ditemukan' });
     }
     const { secret: _sec, ...safe } = updated;
+    RealtimeBus.emitRealtime(
+      'webhook:delivery_updated',
+      { session_id: sessionId, action: 'endpoint_updated', endpointId: safe.id },
+      { scope: 'session', sessionId }
+    );
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'webhook_endpoint.update',
@@ -1626,6 +1805,11 @@ async function deleteSessionWebhookEndpoint(req, res) {
     if (!deleted) {
       return res.status(404).json({ success: false, error: 'Endpoint webhook tidak ditemukan' });
     }
+    RealtimeBus.emitRealtime(
+      'webhook:delivery_updated',
+      { session_id: sessionId, action: 'endpoint_deleted', endpointId: Number(endpointId) },
+      { scope: 'session', sessionId }
+    );
     db.createAuditLog({
       actor: req.auth.actor || 'system',
       action: 'webhook_endpoint.delete',

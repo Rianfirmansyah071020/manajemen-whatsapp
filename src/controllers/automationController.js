@@ -5,6 +5,20 @@ const AutoReplySmartEngine = require('../services/AutoReplySmartEngine');
 const SessionManager = require('../services/SessionManager');
 const SchedulerService = require('../services/SchedulerService');
 const QueueService = require('../services/QueueService');
+const RealtimeBus = require('../services/RealtimeBus');
+
+function resolveAutomationEmitOpts(item = {}) {
+  if (item?.session_id) {
+    return { scope: 'session', sessionId: item.session_id };
+  }
+  if (item?.is_shared === true || item?.is_shared === 1) {
+    return { scope: 'all' };
+  }
+  if (item?.owner_user_id) {
+    return { scope: 'user', userId: item.owner_user_id, includeMaster: true };
+  }
+  return { scope: 'master' };
+}
 const { isAdminOrMaster, canAccessTemplate, hasMinSessionPermission } = require('../middlewares/authMiddleware');
 const mediaStore = require('../utils/mediaStore');
 const { streamCsvExport } = require('../utils/csvStream');
@@ -306,6 +320,17 @@ async function createTemplate(req, res) {
       detail: `${title} (${session_id || 'global'})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      {
+        type: 'template',
+        action: 'created',
+        id: created.id,
+        session_id: created.session_id || null,
+        is_shared: Boolean(created.is_shared),
+      },
+      resolveAutomationEmitOpts(created)
+    );
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
     return sendServerError(res, err);
@@ -371,6 +396,18 @@ async function updateTemplate(req, res) {
       detail: updated?.title || existing.title,
       ip_address: req.ip || null,
     });
+    const tplTarget = updated || existing;
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      {
+        type: 'template',
+        action: 'updated',
+        id,
+        session_id: tplTarget.session_id || null,
+        is_shared: Boolean(tplTarget.is_shared),
+      },
+      resolveAutomationEmitOpts(tplTarget)
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -398,6 +435,17 @@ async function deleteTemplate(req, res) {
       detail: existing.title,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      {
+        type: 'template',
+        action: 'deleted',
+        id,
+        session_id: existing.session_id || null,
+        is_shared: Boolean(existing.is_shared),
+      },
+      resolveAutomationEmitOpts(existing)
+    );
     return res.json({ success: true, message: 'Template dihapus' });
   } catch (err) {
     return sendServerError(res, err);
@@ -462,6 +510,17 @@ async function createMessageToken(req, res) {
       detail: `Tambah kata kunci "${created.label}" -> ${created.token_text.slice(0, 80)}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      {
+        type: 'token',
+        action: 'created',
+        id: created.id,
+        session_id: created.session_id || null,
+        is_shared: Boolean(created.is_shared),
+      },
+      resolveAutomationEmitOpts(created)
+    );
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
     return sendServerError(res, err);
@@ -496,6 +555,18 @@ async function updateMessageToken(req, res) {
       detail: `Ubah kata kunci #${id} "${updated.label}"`,
       ip_address: req.ip || null,
     });
+    const tokTarget = updated || existing;
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      {
+        type: 'token',
+        action: 'updated',
+        id,
+        session_id: tokTarget.session_id || null,
+        is_shared: Boolean(tokTarget.is_shared),
+      },
+      resolveAutomationEmitOpts(tokTarget)
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -526,6 +597,17 @@ async function deleteMessageToken(req, res) {
       detail: `Hapus kata kunci #${id} "${existing.label}"`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      {
+        type: 'token',
+        action: 'deleted',
+        id,
+        session_id: existing.session_id || null,
+        is_shared: Boolean(existing.is_shared),
+      },
+      resolveAutomationEmitOpts(existing)
+    );
     return res.json({ success: true, message: 'Kata kunci dihapus' });
   } catch (err) {
     return sendServerError(res, err);
@@ -548,6 +630,11 @@ async function restoreDefaultMessageTokens(req, res) {
       detail: `Pulihkan ${result.addedCount} kata kunci bawaan`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      { type: 'token', action: 'restored', session_id: null, is_shared: true },
+      { scope: 'all' }
+    );
     return res.json({ success: true, data: result });
   } catch (err) {
     return sendServerError(res, err);
@@ -685,6 +772,11 @@ async function createAutoReply(req, res) {
       detail: `Keyword "${keyword}"`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      { type: 'auto_reply', action: 'created', id: created?.id || null, session_id },
+      { scope: 'session', sessionId: session_id }
+    );
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
     mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
@@ -806,6 +898,11 @@ async function updateAutoReply(req, res) {
       detail: `Update aturan #${id} (${updated.keyword})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      { type: 'auto_reply', action: 'updated', id, session_id: existing.session_id },
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
@@ -843,6 +940,11 @@ async function deleteAutoReply(req, res) {
       detail: `Hapus aturan #${id} (${existing.keyword})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      { type: 'auto_reply', action: 'deleted', id, session_id: existing.session_id },
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, message: 'Aturan auto-reply dihapus' });
   } catch (err) {
     return sendServerError(res, err);
@@ -1075,6 +1177,11 @@ async function cloneSchedule(req, res) {
       detail: `Duplikat jadwal #${id} -> #${created.id} (${source.target_number})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'schedule:updated',
+      RealtimeBus.buildSafeSchedulePayload(created, { action: 'created' }),
+      { scope: 'session', sessionId: source.session_id }
+    );
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
     return sendServerError(res, err);
@@ -1153,6 +1260,11 @@ async function createSchedule(req, res) {
       detail: `Untuk ${target_number} pada ${scheduled_at}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'schedule:updated',
+      RealtimeBus.buildSafeSchedulePayload(created, { action: 'created' }),
+      { scope: 'session', sessionId: session_id }
+    );
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
     mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
@@ -1298,6 +1410,11 @@ async function updateSchedule(req, res) {
       detail: `Edit jadwal #${id}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'schedule:updated',
+      RealtimeBus.buildSafeSchedulePayload(updated || existing, { action: 'updated' }),
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
@@ -1330,6 +1447,11 @@ async function cancelSchedule(req, res) {
       detail: `Batalkan jadwal #${id} (${existing.target_number})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'schedule:updated',
+      RealtimeBus.buildSafeSchedulePayload(updated || existing, { action: 'cancelled' }),
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -1360,6 +1482,11 @@ async function deleteSchedule(req, res) {
       detail: `Hapus jadwal #${id} (${existing.target_number})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'schedule:updated',
+      RealtimeBus.buildSafeSchedulePayload(existing, { action: 'deleted' }),
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, message: 'Jadwal pesan dihapus' });
   } catch (err) {
     return sendServerError(res, err);
@@ -1610,6 +1737,11 @@ async function createCampaign(req, res) {
       detail: `${title} (${target_mode}, ${recurrence}, ${total_targets} target)`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'campaign:updated',
+      RealtimeBus.buildSafeCampaignPayload(created, { action: 'created' }),
+      { scope: 'session', sessionId: session_id }
+    );
 
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
@@ -1743,6 +1875,11 @@ async function createFlow(req, res) {
       detail: `${row.name} (${row.steps.length} langkah)`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      { type: 'flow', action: 'created', id: row.id, session_id: cleanSid },
+      { scope: 'session', sessionId: cleanSid }
+    );
     return res.status(201).json({ success: true, data: row });
   } catch (err) {
     return sendServerError(res, err);
@@ -1844,6 +1981,11 @@ async function clearFlowState(req, res) {
       detail: `Reset ${cleared} state aktif flow #${id}${peer ? ` (peer: ${peer})` : ''}`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'flow:session_updated',
+      { session_id: flow.session_id, flow_id: id, action: 'state_cleared', peer: peer || null, cleared },
+      { scope: 'session', sessionId: flow.session_id }
+    );
     return res.json({ success: true, data: { cleared } });
   } catch (err) {
     return sendServerError(res, err);
@@ -1882,6 +2024,11 @@ async function updateFlow(req, res) {
       detail: `Edit flow #${id} (${updated?.name || existing.name})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      { type: 'flow', action: 'updated', id, session_id: existing.session_id },
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -1905,6 +2052,11 @@ async function deleteFlow(req, res) {
       detail: `Hapus flow #${id} (${existing.name})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      { type: 'flow', action: 'deleted', id, session_id: existing.session_id },
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, data: { deleted: true } });
   } catch (err) {
     return sendServerError(res, err);
@@ -1982,6 +2134,11 @@ async function createSmartSynonym(req, res) {
       detail: `${created.canonical_key} (${synArr.length} sinonim)`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      { type: 'synonym', action: 'created', id: created.id, session_id: cleanSid || null, is_shared: !cleanSid },
+      cleanSid ? { scope: 'session', sessionId: cleanSid } : { scope: 'all' }
+    );
     return res.status(201).json({ success: true, data: created });
   } catch (err) {
     return sendServerError(res, err);
@@ -2009,6 +2166,11 @@ async function updateSmartSynonym(req, res) {
       detail: `Edit sinonim #${id} (${updated?.canonical_key || existing.canonical_key})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      { type: 'synonym', action: 'updated', id, session_id: existing.session_id || null, is_shared: !existing.session_id },
+      existing.session_id ? { scope: 'session', sessionId: existing.session_id } : { scope: 'all' }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -2036,6 +2198,11 @@ async function deleteSmartSynonym(req, res) {
       detail: `Hapus sinonim #${id} (${existing.canonical_key})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'automation:changed',
+      { type: 'synonym', action: 'deleted', id, session_id: existing.session_id || null, is_shared: !existing.session_id },
+      existing.session_id ? { scope: 'session', sessionId: existing.session_id } : { scope: 'all' }
+    );
     return res.json({ success: true, data: { deleted: true } });
   } catch (err) {
     return sendServerError(res, err);
@@ -2123,6 +2290,11 @@ async function pauseCampaign(req, res) {
       detail: `Jeda campaign #${id} (${existing.title})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'campaign:updated',
+      RealtimeBus.buildSafeCampaignPayload(updated || existing, { action: 'paused' }),
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -2156,6 +2328,11 @@ async function resumeCampaign(req, res) {
       detail: `Lanjutkan campaign #${id} (${existing.title})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'campaign:updated',
+      RealtimeBus.buildSafeCampaignPayload(updated || existing, { action: 'resumed' }),
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -2191,6 +2368,11 @@ async function cancelCampaign(req, res) {
       detail: `Batalkan campaign #${id} (${existing.title})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'campaign:updated',
+      RealtimeBus.buildSafeCampaignPayload(updated || existing, { action: 'cancelled' }),
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     return sendServerError(res, err);
@@ -2224,6 +2406,11 @@ async function deleteCampaign(req, res) {
       detail: `Hapus campaign #${id} (${existing.title})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'campaign:updated',
+      RealtimeBus.buildSafeCampaignPayload(existing, { action: 'deleted' }),
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, message: 'Campaign dihapus' });
   } catch (err) {
     return sendServerError(res, err);
@@ -2466,6 +2653,11 @@ async function updateCampaign(req, res) {
       detail: `Edit campaign #${id} (${updated.title})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'campaign:updated',
+      RealtimeBus.buildSafeCampaignPayload(updated || existing, { action: 'updated' }),
+      { scope: 'session', sessionId: existing.session_id }
+    );
     return res.json({ success: true, data: updated });
   } catch (err) {
     mediaStore.deleteLocalMediaFiles(newlyCreatedRefs);
@@ -2525,6 +2717,11 @@ async function cloneCampaign(req, res) {
       detail: `Duplikat campaign #${id} -> #${cloned.id} (${nextTitle})`,
       ip_address: req.ip || null,
     });
+    RealtimeBus.emitRealtime(
+      'campaign:updated',
+      RealtimeBus.buildSafeCampaignPayload(cloned, { action: 'created' }),
+      { scope: 'session', sessionId: source.session_id }
+    );
     return res.status(201).json({ success: true, data: cloned });
   } catch (err) {
     return sendServerError(res, err);
